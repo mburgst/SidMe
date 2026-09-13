@@ -577,8 +577,14 @@ return failed == 0 ? 0 : 1;
 
 static string? FindTune()
 {
-    foreach (string root in new[] { @"C:\C64\C64Music", AppContext.BaseDirectory })
+    // Use the same probe the app does, so this works off Windows too instead of
+    // only looking at a hardcoded C:\C64\C64Music.
+    string?[] roots = [AppConfigStore.DefaultHvscRootFolder, AppContext.BaseDirectory];
+
+    foreach (string? candidate in roots)
     {
+        if (string.IsNullOrEmpty(candidate)) continue;
+        string root = candidate;
         if (!Directory.Exists(root)) continue;
         try
         {

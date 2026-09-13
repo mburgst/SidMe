@@ -148,35 +148,6 @@ function Copy-WindowsNativeDependencies([string]$nativeOut) {
     }
 }
 
-function Copy-UnixNativeDependencies([string]$nativeOut, [string]$runtime) {
-    $nativeBuild = Join-Path $root "native/build-unix"
-    $sidfpPrefix = if ($env:SIDFP_PREFIX) { $env:SIDFP_PREFIX } else { Join-Path $HOME ".local/sidfp" }
-
-    if ($runtime.StartsWith("osx-")) {
-        $bridge = Join-Path $nativeBuild "libsidfpbridge.dylib"
-        Assert-FileExists $bridge "Native macOS bridge was not found. Build it first on macOS: ./scripts/build-native-unix.sh"
-        Copy-Item $bridge $nativeOut -Force
-
-        $libDir = Join-Path $sidfpPrefix "lib"
-        if (Test-Path $libDir) {
-            Get-ChildItem $libDir -Filter "libsidplayfp*.dylib" -ErrorAction SilentlyContinue | Copy-Item -Destination $nativeOut -Force
-            Get-ChildItem $libDir -Filter "libresidfp*.dylib" -ErrorAction SilentlyContinue | Copy-Item -Destination $nativeOut -Force
-        }
-    } elseif ($runtime.StartsWith("linux-")) {
-        $bridge = Join-Path $nativeBuild "libsidfpbridge.so"
-        Assert-FileExists $bridge "Native Linux bridge was not found. Build it first on Linux: ./scripts/build-native-unix.sh"
-        Copy-Item $bridge $nativeOut -Force
-
-        $libDir = Join-Path $sidfpPrefix "lib"
-        if (Test-Path $libDir) {
-            Get-ChildItem $libDir -Filter "libsidplayfp*.so*" -ErrorAction SilentlyContinue | Copy-Item -Destination $nativeOut -Force
-            Get-ChildItem $libDir -Filter "libresidfp*.so*" -ErrorAction SilentlyContinue | Copy-Item -Destination $nativeOut -Force
-        }
-    } else {
-        throw "Unsupported runtime for Unix native dependency copy: $runtime"
-    }
-}
-
 if (-not (Test-Path $project -PathType Leaf)) {
     throw "Project file not found: $project"
 }
@@ -222,10 +193,12 @@ New-Item -ItemType Directory -Force $nativeOut | Out-Null
 
 if ($Runtime.StartsWith("win-")) {
     Copy-WindowsNativeDependencies $nativeOut
-} elseif ($Runtime.StartsWith("linux-") -or $Runtime.StartsWith("osx-")) {
-    Copy-UnixNativeDependencies $nativeOut $Runtime
 } else {
-    throw "Unsupported Runtime '$Runtime'. Use win-x64, linux-x64, osx-x64, osx-arm64, etc."
+    # Packaging for Linux or macOS has to happen on those platforms: the shared
+    # libraries are a mix of real files and version symlinks that Windows cannot
+    # copy faithfully, the executable bit has to survive, and the bridge links
+    # against the local audio stack.
+    throw "Runtime '$Runtime' is not packaged from Windows. Run scripts/build-release-unix.sh on the target platform."
 }
 
 $romsOut = Join-Path $publishDir "roms"

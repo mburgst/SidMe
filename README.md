@@ -221,12 +221,23 @@ Linux and by install name on macOS, so the sibling copies satisfy the bridge
 whatever paths were recorded at link time. No `patchelf` or `install_name_tool`
 step is needed.
 
-Verified on Ubuntu 26.04 under WSL: with the build prefix renamed away, the bridge
-loads and all 26 checks pass. The macOS equivalent is untested; if you have access
-to a Mac, running the check suite there would confirm it.
+Verified on Ubuntu 26.04 under WSL. With the build prefix renamed away, `ldd` on
+the shipped bridge still reports `libresidfp.so.0 => not found`, and the app loads
+it anyway and passes all 29 checks. The macOS equivalent is untested; running the
+check suite on a Mac would confirm it.
 
-The release archive for a non-Windows runtime is written with Unix permissions, so
-the app host and the shared libraries extract as `0755` with no `chmod` needed.
+### Building a Linux or macOS package
+
+```bash
+./scripts/build-release-unix.sh [--self-contained] [--include-roms] [--zip]
+```
+
+Packaging for these platforms has to happen on them: the libraries are a mix of
+real files and version symlinks, the executable bit has to survive, and the bridge
+links against the local audio stack. `build-release.ps1` covers Windows only and
+refuses other runtimes with a pointer here. Both scripts refuse to package a bridge
+older than its sources, and both run the check suite against the exact payload
+before creating the archive.
 
 Cross-compiling the whole app from Windows to Linux/macOS is not recommended for this project because the native bridge depends on each OS's compiler, dynamic loader, and audio backend. Use a Linux/macOS machine or CI runner for those builds.
 
