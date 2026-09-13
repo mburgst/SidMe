@@ -2,6 +2,7 @@ using SidFpNet10Player;
 using SidFpNet10Player.Config;
 using SidFpNet10Player.Hvsc;
 using SidFpNet10Player.Model;
+using SidFpNet10Player.Text;
 using SidFpNet10Player.Tui;
 
 // This is a full-screen TUI driven by Console.ReadKey, so it needs a real console.
@@ -1175,7 +1176,9 @@ static void WriteAt(int row, string text, ConsoleColor foreground, int keyLength
     ClearCurrentLine();
     Console.SetCursorPosition(0, row);
 
-    string clipped = ClipToWidth(text);
+    // Sanitise at the single point where text reaches the terminal. Tune metadata,
+    // STIL entries and file names all arrive from files and all pass through here.
+    string clipped = ClipToWidth(SidCharset.ForDisplay(text));
     if (keyLength <= 0)
     {
         Console.ForegroundColor = foreground;

@@ -275,6 +275,8 @@ only managed version to keep current is the .NET SDK itself.
 - Loading a tune prerenders it into memory so `M` and `←/→` work immediately. `K` additionally writes a WAV and tells you where; nothing is written to disk otherwise.
 - The bridge and the managed app share a settings struct passed by raw pointer, so they must be rebuilt together. `sidfp_abi_version` plus a struct-size check make a mismatch fail at startup with a clear message instead of corrupting memory.
 - miniaudio is pinned to tag `0.11.25`. A branch ref made every CMake configure hit the network and fail when offline.
+- A `.sid` file is untrusted input. Its header strings reach the screen, so every control character is replaced before anything is drawn; otherwise a crafted tune could clear the terminal, recolour it or rewrite its title. Files larger than 1 MB are refused by length without being read, since libsidplayfp caps a tune at 65662 bytes.
+- ROM buffers are only handed to libsidplayfp at exactly the size it copies, 8192/8192/4096. It takes no length, so a shorter buffer would be a heap over-read.
 - HVSC text and PSID header strings are ISO-8859-1, not UTF-8. Decoding them as UTF-8 turns every accented character into a replacement character, so the encoding is stated explicitly wherever they are read.
 - The second and third SID address options apply only to tunes that do not declare their own bases. A tune that declares one always wins.
 - The release archive leaves the ROMs out. Pass `-IncludeRoms` to `build-release.ps1` only if you have the right to redistribute them.

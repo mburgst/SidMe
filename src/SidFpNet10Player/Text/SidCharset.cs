@@ -19,6 +19,47 @@ public static class SidCharset
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
     /// <summary>
+    /// Replaces control characters with a dot so text taken from a file cannot
+    /// drive the terminal. PSID title/author/released fields are 32 raw bytes that
+    /// libsidplayfp passes through verbatim, so a crafted tune could otherwise
+    /// embed escape sequences that clear the screen, recolour it, move the cursor
+    /// or rewrite the window title. STIL text and file names are the same problem.
+    /// </summary>
+    public static string ForDisplay(string text)
+    {
+        if (text.Length == 0)
+            return text;
+
+        int first = -1;
+        for (int i = 0; i < text.Length; i++)
+        {
+            if (IsUnsafeForTerminal(text[i]))
+            {
+                first = i;
+                break;
+            }
+        }
+
+        if (first < 0)
+            return text;
+
+        return string.Create(text.Length, (text, first), static (span, state) =>
+        {
+            state.text.CopyTo(span);
+            for (int i = state.first; i < span.Length; i++)
+            {
+                if (IsUnsafeForTerminal(span[i]))
+                    span[i] = '.';
+            }
+        });
+    }
+
+    // C0, DEL and the C1 range. Tab is included: it moves the cursor and breaks
+    // the fixed-column layout.
+    private static bool IsUnsafeForTerminal(char c) =>
+        c < ' ' || c == '\u007F' || (c >= '\u0080' && c <= '\u009F');
+
+    /// <summary>
     /// Decodes a PSID/RSID header string. libsidplayfp hands these through as the
     /// raw header bytes with no conversion, and the file format specifies
     /// ISO-8859-1. UTF-8 is tried first anyway because some modern converters

@@ -1,3 +1,5 @@
+using SidFpNet10Player.Text;
+
 namespace SidFpNet10Player.Tui;
 
 public static class FileBrowser
@@ -332,7 +334,7 @@ public static class FileBrowser
 
             // Clip rather than let a long path wrap: a wrapped line pushes the
             // header off the top and the list stops lining up with the cursor.
-            string line = $"{prefix,-5} {entry.Text}";
+            string line = SidCharset.ForDisplay($"{prefix,-5} {entry.Text}");
             int maxWidth = Math.Max(10, Console.WindowWidth - 1);
             if (line.Length > maxWidth)
                 line = line[..(maxWidth - 1)] + "…";

@@ -12,6 +12,9 @@ public sealed class SidPlayer : IDisposable
     private SidTuneInfo _currentInfo = SidTuneInfo.Empty;
     private volatile bool _disposed;
 
+    /// <summary>Matches MaxSidDataLength in the bridge. libsidplayfp's own ceiling is 65662.</summary>
+    private const long MaxSidFileBytes = 1L << 20;
+
     public SidPlayer(RomSet romSet, int sampleRate = 48_000, bool stereo = true)
     {
         _sampleRate = sampleRate;
@@ -112,6 +115,16 @@ public sealed class SidPlayer : IDisposable
 
         if (!File.Exists(path))
             throw new FileNotFoundException("SID file was not found.", path);
+
+        // Reject by length before reading. libsidplayfp caps a tune at 65662 bytes,
+        // so a mis-named large file was read whole and copied again natively only to
+        // be refused; a 500 MB one took the process past a gigabyte.
+        long length = new FileInfo(path).Length;
+        if (length > MaxSidFileBytes)
+        {
+            throw new InvalidDataException(
+                $"\"{Path.GetFileName(path)}\" is {length:N0} bytes. A SID tune is at most {MaxSidFileBytes:N0}.");
+        }
 
         byte[] data = File.ReadAllBytes(path);
         int result = SidFpNative.sidfp_load_memory(_handle, data, data.Length, subtune);

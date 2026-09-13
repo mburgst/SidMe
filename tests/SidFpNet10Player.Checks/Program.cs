@@ -372,7 +372,9 @@ Check("a hostile .sid is rejected cleanly rather than crashing or hanging", () =
                 player.LoadSidFile(path);
                 player.Play();
             }
-            catch (InvalidOperationException) { /* the expected outcome */ }
+            // InvalidDataException for a file refused by length before it is read,
+            // InvalidOperationException for one the engine rejects.
+            catch (Exception ex) when (ex is InvalidOperationException or InvalidDataException) { }
             catch (Exception ex)
             {
                 Console.WriteLine($"          {name}: unexpected {ex.GetType().Name}");
@@ -393,7 +395,48 @@ Check("a hostile .sid is rejected cleanly rather than crashing or hanging", () =
     {
         try { Directory.Delete(dir, recursive: true); } catch { /* best effort */ }
     }
-}, "each case throws InvalidOperationException promptly, nothing else");
+}, "each case throws InvalidOperationException or InvalidDataException promptly");
+
+Check("tune metadata cannot drive the terminal with escape sequences", () =>
+{
+    // PSID title/author/released are 32 raw bytes that libsidplayfp passes through
+    // verbatim, so a crafted tune could clear the screen, recolour it, move the
+    // cursor or rewrite the window title when the info pane drew it.
+    string hostile = "\u001b[2J\u001b[31mPWNED\r\nrow2\u0007";
+    string safe = SidCharset.ForDisplay(hostile);
+
+    return !safe.Any(char.IsControl)
+        && safe.Length == hostile.Length
+        && SidCharset.ForDisplay("Ein Fall für Zwei") == "Ein Fall für Zwei";
+}, "control characters are replaced and ordinary accented text is untouched");
+
+Check("an oversized file is refused without being read into memory", () =>
+{
+    // A mis-named large file used to be read whole, copied again natively, and
+    // the native copy was never released when libsidplayfp rejected it.
+    string path = Path.Combine(Path.GetTempPath(), "sidfp-huge-" + Environment.ProcessId + ".sid");
+    try
+    {
+        using (var fs = new FileStream(path, FileMode.Create, FileAccess.Write))
+            fs.SetLength(8L * 1024 * 1024);
+
+        long before = GC.GetTotalMemory(true);
+        using var player = new SidPlayer(roms);
+        try
+        {
+            player.LoadSidFile(path);
+            return false;   // must not accept it
+        }
+        catch (InvalidDataException) { }
+
+        long after = GC.GetTotalMemory(true);
+        return after - before < 1L * 1024 * 1024;
+    }
+    finally
+    {
+        try { File.Delete(path); } catch { /* best effort */ }
+    }
+}, "the load is refused by length, before the file is read at all");
 
 // ----------------------------------------------------------------- live playback
 Section("Live playback");

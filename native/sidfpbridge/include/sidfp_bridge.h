@@ -117,7 +117,7 @@ typedef struct SidFpSettings
 // Result codes. Every int32_t-returning entry point returns 0 on success and a
 // negative value on failure; sidfp_last_error describes the most recent one.
 //   -1         invalid handle
-//   -10..-16   tune load and engine configuration
+//   -10..-17   tune load and engine configuration
 //   -20, -21   tune info
 //   -30..-33   playback start
 //   -40        stop and reset

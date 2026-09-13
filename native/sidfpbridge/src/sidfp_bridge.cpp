@@ -68,6 +68,16 @@ namespace
     // generous room so a write is never truncated.
     constexpr size_t PcmChunkHeadroom = 16384;
 
+    // What libsidplayfp's romBank<N>::set copies out of each ROM pointer.
+    constexpr size_t KernalRomBytes = 0x2000;
+    constexpr size_t BasicRomBytes = 0x2000;
+    constexpr size_t ChargenRomBytes = 0x1000;
+
+    // A SID tune is at most 65662 bytes by libsidplayfp's own ceiling. This is the
+    // point at which the bridge refuses to copy the caller's buffer at all, so a
+    // mis-named 500 MB file cannot be duplicated into the process first.
+    constexpr int32_t MaxSidDataLength = 1 << 20;
+
     /// Single-producer single-consumer ring of int16 samples.
     ///
     /// The device callback is the consumer and touches nothing but two atomics and a
@@ -417,7 +427,8 @@ namespace
         const std::vector<int16_t>& samples,
         int sampleRate,
         int channels,
-        std::string& error)
+        std::string& error,
+        const std::atomic<bool>* cancel = nullptr)
     {
         if (path.empty())
             return true;
@@ -461,9 +472,43 @@ namespace
         writeLE16(stream, bitsPerSample);
         stream.write("data", 4);
         writeLE32(stream, dataBytes);
-        if (!samples.empty())
-            stream.write(reinterpret_cast<const char*>(samples.data()), static_cast<std::streamsize>(dataBytes));
+        // Write in chunks and honour cancellation between them. A single blocking
+        // write of up to 691 MB made every caller of cancelCacheThread() -- the X
+        // key, loading a tune, changing subtune or settings, and shutdown -- block
+        // for its whole duration.
+        constexpr std::streamsize WavChunkBytes = 4 << 20;
+        bool cancelled = false;
+        for (std::streamsize offset = 0; offset < static_cast<std::streamsize>(dataBytes); )
+        {
+            if (cancel != nullptr && cancel->load(std::memory_order_acquire))
+            {
+                cancelled = true;
+                break;
+            }
 
+            const std::streamsize run = std::min(WavChunkBytes, static_cast<std::streamsize>(dataBytes) - offset);
+            stream.write(reinterpret_cast<const char*>(samples.data()) + offset, run);
+            if (!stream)
+                break;
+
+            offset += run;
+        }
+
+        if (cancelled)
+        {
+            // Close before removing: on Windows the delete fails while the handle
+            // is open, which would leave a truncated file whose header claims the
+            // full length.
+            stream.close();
+            std::error_code ignored;
+            std::filesystem::remove(std::filesystem::u8path(path), ignored);
+            error = "WAV export cancelled.";
+            return false;
+        }
+
+        // flush() forces the final buffer out; without it a full disk surfaced only
+        // when the stream was destroyed, long after this reported success.
+        stream.flush();
         if (!stream)
         {
             error = "Failed while writing WAV cache file: " + path;
@@ -532,8 +577,23 @@ namespace
             setRoms();
             initAudioDevice();
 
-            pcmThreadRun_.store(true, std::memory_order_release);
-            pcmThread_ = std::thread(&SidFpPlayer::pcmThreadMain, this);
+            // ma_device_init spawns a worker thread that holds &device_ until
+            // ma_device_uninit. If anything after it throws, the constructor never
+            // completes, so the destructor never runs, and sidfp_create's catch
+            // returns null while operator delete reclaims storage that thread is
+            // still reading. Uninit before letting the exception out.
+            try
+            {
+                pcmThreadRun_.store(true, std::memory_order_release);
+                pcmThread_ = std::thread(&SidFpPlayer::pcmThreadMain, this);
+            }
+            catch (...)
+            {
+                pcmThreadRun_.store(false, std::memory_order_release);
+                ma_device_uninit(&device_);
+                deviceInitialized_ = false;
+                throw;
+            }
         }
 
         ~SidFpPlayer()
@@ -563,6 +623,12 @@ namespace
             if (sidData == nullptr || sidDataLength <= 0)
                 return fail("No SID data was supplied.", -10);
 
+            // Refuse before copying. libsidplayfp caps a tune at 65662 bytes, so a
+            // mis-named large file was duplicated into the process only to be
+            // rejected, and the copy was never released.
+            if (sidDataLength > MaxSidDataLength)
+                return fail("File is far too large to be a SID tune.", -17);
+
             resetRuntimeState();
             tuneLoaded_ = false;
 
@@ -577,6 +643,16 @@ namespace
             engine_.load(nullptr);
 
             currentSidData_.assign(sidData, sidData + sidDataLength);
+
+            // Frees the copy on any failure below. clear() would keep the capacity,
+            // so the rejected file stayed resident for the life of the handle.
+            struct DataGuard
+            {
+                std::vector<uint8_t>* data;
+                bool keep = false;
+                ~DataGuard() { if (!keep) std::vector<uint8_t>().swap(*data); }
+            } dataGuard{&currentSidData_};
+
             tune_ = std::make_unique<SidTune>(currentSidData_.data(), static_cast<uint_least32_t>(currentSidData_.size()));
             if (!tune_->getStatus())
                 return fail(tune_->statusString(), -11);
@@ -606,6 +682,7 @@ namespace
             }
 
             tuneLoaded_ = true;
+            dataGuard.keep = true;
             clearLastError();
             return 0;
         }
@@ -1101,6 +1178,7 @@ namespace
                         {
                             // renderChunk already recorded why.
                             playing_.store(false, std::memory_order_release);
+                            endOfStream_.store(true, std::memory_order_release);
                         }
                     }
                 }
@@ -1109,6 +1187,17 @@ namespace
                 // browser used to cost 500 wakeups a second, each taking the mutex
                 // that every P/Invoke entry point also needs, with miniaudio holding
                 // the system timer at 1 ms resolution the whole time.
+                // Release the output device once playback has ended by itself.
+                // Without this it stayed in the started state forever, holding the
+                // stream open and, on Windows, the raised timer resolution.
+                if (endOfStream_.exchange(false, std::memory_order_acq_rel)
+                    && !playing_.load(std::memory_order_acquire))
+                {
+                    std::lock_guard<std::recursive_mutex> guard(mutex_);
+                    if (!playing_.load(std::memory_order_acquire))
+                        stopDevice();
+                }
+
                 if (!rendered)
                     std::this_thread::sleep_for(std::chrono::milliseconds(wanted ? 2 : 25));
             }
@@ -1146,6 +1235,9 @@ namespace
         std::thread pcmThread_;
         std::atomic<bool> pcmThreadRun_{false};
         std::atomic<uint64_t> underrunCount_{0};
+        // Raised when playback runs out on its own. The device callback must never
+        // call ma_device_stop itself; miniaudio documents that as a deadlock.
+        std::atomic<bool> endOfStream_{false};
 
         mutable std::mutex cacheMutex_;
         // Serialises starting and cancelling the render thread. mutex_ does not:
@@ -1229,7 +1321,10 @@ namespace
                 if (cacheReadSample_ >= cacheSamples_.size())
                 {
                     if (cacheComplete_.load(std::memory_order_acquire))
+                    {
                         playing_.store(false, std::memory_order_release);
+                        endOfStream_.store(true, std::memory_order_release);
+                    }
                     break;
                 }
 
@@ -1374,7 +1469,7 @@ namespace
                     // a full copy doubled peak memory and, worse, held cacheMutex_
                     // across a multi-megabyte memcpy that the device callback needs
                     // when it is playing from the cache.
-                    if (!writeWavFile(wavPath, cacheSamples_, sampleRate_, channels_, error))
+                    if (!writeWavFile(wavPath, cacheSamples_, sampleRate_, channels_, error, &cacheCancel_))
                         result = -96;
                 }
             }
@@ -1417,12 +1512,21 @@ namespace
             cacheRendering_.store(false, std::memory_order_release);
         }
 
+        /// Hands the ROMs to libsidplayfp, which copies a FIXED size from each
+        /// pointer and never sees a length: romBank<N>::set does memcpy(rom, src, N)
+        /// with N of 0x2000, 0x2000 and 0x1000. A buffer shorter than that is a heap
+        /// over-read, so anything the wrong size is passed as "absent" instead.
         void setRoms()
         {
             engine_.setRoms(
-                kernalRom_.empty() ? nullptr : kernalRom_.data(),
-                basicRom_.empty() ? nullptr : basicRom_.data(),
-                chargenRom_.empty() ? nullptr : chargenRom_.data());
+                romOrNull(kernalRom_, KernalRomBytes),
+                romOrNull(basicRom_, BasicRomBytes),
+                romOrNull(chargenRom_, ChargenRomBytes));
+        }
+
+        static const uint8_t* romOrNull(const std::vector<uint8_t>& rom, size_t expected)
+        {
+            return rom.size() == expected ? rom.data() : nullptr;
         }
 
         void recreateBuilder()
