@@ -79,7 +79,15 @@ try
         // showing the old exception as the active status line.
         string originalError = ex.Message;
         appConfig.Playback = new SidPlaybackSettings();
-        AppConfigStore.Save(appConfig);
+        try
+        {
+            AppConfigStore.Save(appConfig);
+        }
+        catch (Exception saveError) when (saveError is IOException or UnauthorizedAccessException)
+        {
+            // Recovering from a rejected config must not itself be fatal.
+            configWarning = $"Settings cannot be saved to {AppConfigStore.ConfigPath}: {saveError.Message}";
+        }
 
         try
         {
@@ -112,6 +120,12 @@ try
 
     while (!quit)
     {
+      // The key handler below has always been guarded. The render and poll half was
+      // not, so a native failure surfacing as -200, or an IOException from a console
+      // resize, exited the app through the "fatal startup error, the bridge is
+      // missing" handler, which is both wrong at that point and unrecoverable.
+      try
+      {
         if (Console.WindowWidth != lastWindowWidth || Console.WindowHeight != lastWindowHeight)
         {
             lastWindowWidth = Console.WindowWidth;
@@ -179,6 +193,14 @@ try
                 lastDebugDrawnUtc = DateTime.UtcNow;
             }
         }
+      }
+      catch (Exception ex)
+      {
+          lastError = ex;
+          status = null;
+          forceClear = true;
+          dirty = true;
+      }
 
         if (!Console.KeyAvailable)
         {
@@ -230,18 +252,30 @@ try
                         lastDirectory = Path.GetDirectoryName(selected) ?? lastDirectory;
                         appConfig.LastSidFile = selected;
                         appConfig.LastDirectory = lastDirectory;
-                        AppConfigStore.Save(appConfig);
 
                         player.Play();
 
+                        // After Play, so a config-write failure cannot leave the tune
+                        // loaded and silent.
+                        try
+                        {
+                            AppConfigStore.Save(appConfig);
+                        }
+                        catch (Exception saveError) when (saveError is IOException or UnauthorizedAccessException)
+                        {
+                            configWarning = $"Settings cannot be saved: {saveError.Message}";
+                        }
+
+                        // Prerender to memory only. Writing a WAV on every load filled
+                        // LocalAppData with tens of megabytes per tune that nothing
+                        // ever read back; K is the explicit export.
                         TimeSpan targetLength = ResolveCacheTargetLength(hvscMetadata, player.CurrentInfo.CurrentSong);
-                        string wavPath = BuildCacheWavPath(currentFile, player.CurrentInfo);
-                        player.StartCacheRender(targetLength, wavPath);
+                        player.StartCacheRender(targetLength, wavPath: null);
                         lastCacheInfo = player.CacheInfo;
 
                         status = lastCacheInfo.Complete
-                            ? $"SID loaded, playing; PCM/WAV render complete: {FormatTime(lastCacheInfo.Rendered)}. Press M for cache mode, ←/→ to seek."
-                            : $"SID loaded, playing; PCM/WAV renderer started: {FormatTime(targetLength)} target.";
+                            ? $"SID loaded, playing; PCM cache ready: {FormatTime(lastCacheInfo.Rendered)}. Press M for cache mode, ←/→ to seek."
+                            : $"SID loaded, playing; PCM cache rendering: {FormatTime(targetLength)} target. K writes a WAV.";
                     }
                     dirty = true;
                     break;
@@ -348,9 +382,11 @@ try
                         string wavPath = BuildCacheWavPath(currentFile, player.CurrentInfo);
                         player.StartCacheRender(targetLength, wavPath);
                         lastCacheInfo = player.CacheInfo;
+                        // Name the destination: it lands in LocalAppData, where nobody
+                        // would think to look for it.
                         status = lastCacheInfo.Complete
-                            ? $"PCM/WAV render complete: {FormatTime(lastCacheInfo.Rendered)}. Press M for cache mode, ←/→ to seek."
-                            : $"Background PCM/WAV render started: {FormatTime(targetLength)} target.";
+                            ? $"WAV written: {wavPath}"
+                            : $"Rendering {FormatTime(targetLength)} to {wavPath}";
                     }
                     dirty = true;
                     break;
@@ -648,8 +684,11 @@ static void RenderMain(SidPlayer player, string? currentFile, RomSet romSet, Hvs
     WriteInfo(ref row, lastInfoRow, "Data length", info.DataFileLength == 0 ? "-" : $"file {info.DataFileLength:N0} bytes, C64 payload {info.C64DataLength:N0} bytes");
     WriteInfo(ref row, lastInfoRow, "MD5", info.Md5);
 
-    int statusRow = Math.Max(0, Console.WindowHeight - 3);
-    int keysRow = Math.Max(0, Console.WindowHeight - 2);
+    // Floor these below the fixed block at rows 0-12. On a very short console they
+    // used to land on row 12, where UpdateCacheLine overwrites them twice a second,
+    // which silently destroyed the app's only error channel.
+    int statusRow = Math.Max(14, Console.WindowHeight - 3);
+    int keysRow = Math.Max(15, Console.WindowHeight - 2);
 
     if (lastError is not null)
         WriteAt(statusRow, "Status  Error: " + lastError.Message, ConsoleColor.Red);
@@ -892,7 +931,7 @@ static SidPlaybackSettings? ShowConfigScreen(SidPlaybackSettings original)
 {
     SidPlaybackSettings settings = original.Clone();
     int selected = 0;
-    const int optionCount = 19;
+    const int optionCount = SettingsLabels.ConfigOptionCount;
 
     // Clearing inside the render made the whole screen flash on every arrow key.
     // WriteAt already blanks each line it paints, so a clear is only needed when
@@ -966,33 +1005,58 @@ static void RenderConfigScreen(SidPlaybackSettings s, int selected)
     bool sidLite = s.EmulationEngine == 1;
     string ignored = sidLite ? "  (ignored by SIDLite)" : "  (ReSIDfp only)";
 
-    int row = 7;
-    WriteOption(row++, selected == 0, "SID emulation engine", SettingsLabels.EmulationEngines[Math.Clamp(s.EmulationEngine, 0, SettingsLabels.EmulationEngines.Length - 1)]);
-    WriteOption(row++, selected == 1, "Default C64 model", SettingsLabels.C64Models[Math.Clamp(s.DefaultC64Model, 0, SettingsLabels.C64Models.Length - 1)]);
-    WriteOption(row++, selected == 2, "Force C64 model", OnOff(s.ForceC64Model));
-    WriteOption(row++, selected == 3, "Default SID model", SettingsLabels.SidModels[Math.Clamp(s.DefaultSidModel, 0, SettingsLabels.SidModels.Length - 1)]);
-    WriteOption(row++, selected == 4, "Force SID model", OnOff(s.ForceSidModel));
-    WriteOption(row++, selected == 5, "DigiBoost on 8580", OnOff(s.DigiBoost) + (sidLite ? ignored : string.Empty));
-    WriteOption(row++, selected == 6, "CIA model", SettingsLabels.CiaModels[Math.Clamp(s.CiaModel, 0, SettingsLabels.CiaModels.Length - 1)]);
-    WriteOption(row++, selected == 7, "Sampling method", SettingsLabels.SamplingMethods[Math.Clamp(s.SamplingMethod, 0, SettingsLabels.SamplingMethods.Length - 1)] + (sidLite ? ignored : string.Empty));
-    WriteOption(row++, selected == 8, "Power-on delay", s.PowerOnDelay < 0 ? "libsidplayfp default/random" : $"{s.PowerOnDelay} cycles / ${s.PowerOnDelay:X4}");
-    WriteOption(row++, selected == 9, "2nd SID address", FormatOptionalAddress(s.SecondSidAddress));
-    WriteOption(row++, selected == 10, "3rd SID address", FormatOptionalAddress(s.ThirdSidAddress));
-    WriteOption(row++, selected == 11, "6581 filter curve", FormatUnit(s.Filter6581Curve) + ignored);
-    WriteOption(row++, selected == 12, "6581 filter range", FormatUnit(s.Filter6581Range) + ignored);
-    WriteOption(row++, selected == 13, "8580 filter curve", FormatUnit(s.Filter8580Curve) + ignored);
-    WriteOption(row++, selected == 14, "Old 6581 2200pF caps", OnOff(s.EnableOld6581Caps) + ignored);
-    WriteOption(row++, selected == 15, "Combined waveforms", SettingsLabels.CombinedWaveforms[Math.Clamp(s.CombinedWaveformsStrength, 0, SettingsLabels.CombinedWaveforms.Length - 1)] + ignored);
+    // Scroll rather than paint past the bottom. WriteAt silently drops any row at
+    // or past the window height, so on an 80x25 console the last option and the
+    // whole Notes block were invisible while the cursor still moved onto them.
+    const int firstRow = 7;
+    int visible = Math.Clamp(Console.WindowHeight - firstRow - 5, 3, SettingsLabels.ConfigOptionCount);
+    int firstOption = SettingsLabels.ConfigOptionCount <= visible
+        ? 0
+        : Math.Clamp(selected - (visible / 2), 0, SettingsLabels.ConfigOptionCount - visible);
+
+    int row = firstRow;
+    void Option(int index, string label, string value)
+    {
+        if (index < firstOption || index >= firstOption + visible)
+            return;
+
+        WriteOption(row++, selected == index, label, value);
+    }
+
+    Option(0, "SID emulation engine", SettingsLabels.EmulationEngines[Math.Clamp(s.EmulationEngine, 0, SettingsLabels.EmulationEngines.Length - 1)]);
+    Option(1, "Default C64 model", SettingsLabels.C64Models[Math.Clamp(s.DefaultC64Model, 0, SettingsLabels.C64Models.Length - 1)]);
+    Option(2, "Force C64 model", OnOff(s.ForceC64Model));
+    Option(3, "Default SID model", SettingsLabels.SidModels[Math.Clamp(s.DefaultSidModel, 0, SettingsLabels.SidModels.Length - 1)]);
+    Option(4, "Force SID model", OnOff(s.ForceSidModel));
+    Option(5, "DigiBoost on 8580", OnOff(s.DigiBoost) + (sidLite ? ignored : string.Empty));
+    Option(6, "CIA model", SettingsLabels.CiaModels[Math.Clamp(s.CiaModel, 0, SettingsLabels.CiaModels.Length - 1)]);
+    Option(7, "Sampling method", SettingsLabels.SamplingMethods[Math.Clamp(s.SamplingMethod, 0, SettingsLabels.SamplingMethods.Length - 1)] + (sidLite ? ignored : string.Empty));
+    Option(8, "Power-on delay", s.PowerOnDelay < 0 ? "libsidplayfp default/random" : $"{s.PowerOnDelay} cycles / ${s.PowerOnDelay:X4}");
+    Option(9, "2nd SID address", FormatOptionalAddress(s.SecondSidAddress));
+    Option(10, "3rd SID address", FormatOptionalAddress(s.ThirdSidAddress));
+    Option(11, "6581 filter curve", FormatUnit(s.Filter6581Curve) + ignored);
+    Option(12, "6581 filter range", FormatUnit(s.Filter6581Range) + ignored);
+    Option(13, "8580 filter curve", FormatUnit(s.Filter8580Curve) + ignored);
+    Option(14, "Old 6581 2200pF caps", OnOff(s.EnableOld6581Caps) + ignored);
+    Option(15, "Combined waveforms", SettingsLabels.CombinedWaveforms[Math.Clamp(s.CombinedWaveformsStrength, 0, SettingsLabels.CombinedWaveforms.Length - 1)] + ignored);
 
     string tunableSuffix = sidLite ? ignored
         : SidPlayer.HasReSidFp31Tunables ? "  (ReSIDfp only)" : "  (needs libsidplayfp 3.1+)";
-    WriteOption(row++, selected == 16, "6581 DAC leakage", FormatUnit(s.DacLeakage) + tunableSuffix);
-    WriteOption(row++, selected == 17, "6581 wave offset", FormatUnit(s.Offset6581) + tunableSuffix);
-    WriteOption(row++, selected == 18, "DC-blocker resistance", FormatUnit(s.DcbRes) + tunableSuffix);
+    Option(16, "6581 DAC leakage", FormatUnit(s.DacLeakage) + tunableSuffix);
+    Option(17, "6581 wave offset", FormatUnit(s.Offset6581) + tunableSuffix);
+    Option(18, "DC-blocker resistance", FormatUnit(s.DcbRes) + tunableSuffix);
 
-    // Anchor the notes below the last option instead of at a fixed offset from the
-    // bottom, so they stop painting over the final rows on a short console.
-    int notesRow = Math.Max(row + 1, Console.WindowHeight - 4);
+    // Blank whatever the previous, possibly longer, page left behind.
+    for (int blank = row; blank < firstRow + visible; blank++)
+        WriteAt(blank, string.Empty, ConsoleColor.Gray);
+
+    int notesRow = firstRow + visible;
+    if (SettingsLabels.ConfigOptionCount > visible)
+    {
+        int lastOption = Math.Min(firstOption + visible, SettingsLabels.ConfigOptionCount);
+        WriteAt(notesRow++, $"  showing {firstOption + 1}-{lastOption} of {SettingsLabels.ConfigOptionCount}, ↑/↓ scrolls", ConsoleColor.DarkCyan);
+    }
+
     WriteAt(notesRow, "Notes", ConsoleColor.Cyan);
     WriteAt(notesRow + 1, sidLite
         ? "SIDLite/cRSID is the lightweight backend. It ignores digiboost, the sampling method and every filter/DAC option below."

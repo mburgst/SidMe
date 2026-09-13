@@ -142,7 +142,15 @@ typedef struct SidFpSettings
 #define SIDFP_ABI_VERSION 5
 
 SIDFP_API int32_t sidfp_abi_version(void);
+
+// Sizes of every struct that crosses this boundary by raw pointer. The managed
+// side compares each against Marshal.SizeOf at startup, because the bridge fills
+// them with a memset plus field writes and a layout disagreement would otherwise
+// scribble past the end of a CLR-allocated struct with nothing reporting it.
 SIDFP_API int32_t sidfp_settings_size(void);
+SIDFP_API int32_t sidfp_tune_info_size(void);
+SIDFP_API int32_t sidfp_debug_info_size(void);
+SIDFP_API int32_t sidfp_cache_info_size(void);
 
 // Why the most recent sidfp_create returned null. That call cannot report through
 // sidfp_last_error, because the failure destroys the object that owns the error

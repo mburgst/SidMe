@@ -12,6 +12,7 @@
 #include <vector>
 #include <thread>
 #include <fstream>
+#include <filesystem>
 
 #include <sidplayfp/sidplayfp.h>
 #include <sidplayfp/SidConfig.h>
@@ -37,6 +38,9 @@
 // The managed NativeSidSettings mirrors this layout field for field.
 static_assert(sizeof(SidFpSettings) == 96, "SidFpSettings ABI changed - update NativeSidSettings.cs and SIDFP_ABI_VERSION");
 static_assert(offsetof(SidFpSettings, dacLeakage) == 72, "SidFpSettings tail moved - update NativeSidSettings.cs");
+static_assert(sizeof(SidFpTuneInfo) == 1684, "SidFpTuneInfo ABI changed - update NativeTuneInfo.cs and SIDFP_ABI_VERSION");
+static_assert(sizeof(SidFpDebugInfo) == 304, "SidFpDebugInfo ABI changed - update NativeDebugInfo.cs and SIDFP_ABI_VERSION");
+static_assert(sizeof(SidFpCacheInfo) == 824, "SidFpCacheInfo ABI changed - update NativeCacheInfo.cs and SIDFP_ABI_VERSION");
 
 #define MINIAUDIO_IMPLEMENTATION
 #include "miniaudio.h"
@@ -425,7 +429,12 @@ namespace
             return false;
         }
 
-        std::ofstream stream(path, std::ios::binary | std::ios::trunc);
+        // The managed side marshals this as UTF-8, but a narrow std::ofstream goes
+        // through fopen, which reads the bytes in the process ANSI code page. On a
+        // profile such as C:\Users\Mueller (with an umlaut) the open simply failed.
+        // A filesystem::path carries the wide form on Windows, and is a no-op
+        // everywhere else.
+        std::ofstream stream(std::filesystem::u8path(path), std::ios::binary | std::ios::trunc);
         if (!stream)
         {
             error = "Could not create WAV cache file: " + path;
@@ -1758,6 +1767,21 @@ SIDFP_API int32_t sidfp_abi_version(void)
 SIDFP_API int32_t sidfp_settings_size(void)
 {
     return static_cast<int32_t>(sizeof(SidFpSettings));
+}
+
+SIDFP_API int32_t sidfp_tune_info_size(void)
+{
+    return static_cast<int32_t>(sizeof(SidFpTuneInfo));
+}
+
+SIDFP_API int32_t sidfp_debug_info_size(void)
+{
+    return static_cast<int32_t>(sizeof(SidFpDebugInfo));
+}
+
+SIDFP_API int32_t sidfp_cache_info_size(void)
+{
+    return static_cast<int32_t>(sizeof(SidFpCacheInfo));
 }
 
 SIDFP_API int32_t sidfp_has_residfp31_tunables(void)

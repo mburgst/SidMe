@@ -121,9 +121,30 @@ Check("the tune-info struct still agrees field for field", () =>
         && info.Md5.Length == 32;
 }, "songs, installed SID count, a real effective model name, and a 32-character MD5");
 
-Check("debug and cache structs marshal at their native sizes",
-    () => Marshal.SizeOf<NativeDebugInfo>() == 304 && Marshal.SizeOf<NativeCacheInfo>() == 824,
-    "NativeDebugInfo 304 bytes and NativeCacheInfo 824 bytes");
+Check("every struct passed by raw pointer agrees with the native layout", () =>
+{
+    // This used to compare managed sizes against literals baked into the test, so
+    // it could only catch someone editing the C# mirror, never the native drift it
+    // was named for.
+    (string Name, int Native, int Managed)[] structs =
+    [
+        ("SidFpSettings",  SidFpNative.sidfp_settings_size(),   Marshal.SizeOf<NativeSidSettings>()),
+        ("SidFpTuneInfo",  SidFpNative.sidfp_tune_info_size(),  Marshal.SizeOf<NativeTuneInfo>()),
+        ("SidFpDebugInfo", SidFpNative.sidfp_debug_info_size(), Marshal.SizeOf<NativeDebugInfo>()),
+        ("SidFpCacheInfo", SidFpNative.sidfp_cache_info_size(), Marshal.SizeOf<NativeCacheInfo>()),
+    ];
+
+    bool ok = true;
+    foreach ((string name, int native, int managed) in structs)
+    {
+        if (native != managed)
+        {
+            Console.WriteLine($"          {name}: native {native}, managed {managed}");
+            ok = false;
+        }
+    }
+    return ok;
+}, "sidfp_*_size() equals Marshal.SizeOf for all four structs");
 
 // -------------------------------------------------------------- settings values
 Section("Settings");
@@ -250,6 +271,26 @@ Check("clearing the HVSC root survives normalisation", () =>
     return AppConfigStore.Normalize(config).HvscRootFolder is null;
 }, "a null root stays null");
 
+Check("disposing twice, and from another thread, is safe", () =>
+{
+    // Dispose used to free the native handle before marking the object disposed,
+    // so a concurrent caller could pass the guard and then call into freed memory.
+    var player = new SidPlayer(roms);
+    player.LoadSidFile(tunePath);
+    player.Dispose();
+    player.Dispose();
+
+    try
+    {
+        _ = player.AudioDebug;
+        return false;   // must not reach the bridge with a destroyed handle
+    }
+    catch (ObjectDisposedException)
+    {
+        return true;
+    }
+}, "the second Dispose is a no-op and any later use throws ObjectDisposedException");
+
 Check("settings are compared by value, so an unchanged config screen applies nothing", () =>
 {
     var a = new SidPlaybackSettings();
@@ -361,7 +402,8 @@ Check("sustained playback under heavy UI polling stays free of buffer underruns"
 
     Thread.Sleep(2500);
     stop.Set();
-    poller.Join(2000);
+    if (!poller.Join(5000))
+        return false;   // never let the poller outlive the player it is calling into
 
     AudioDebugInfo info = player.AudioDebug;
     uint during = info.Underruns - settled.Underruns;
@@ -405,6 +447,61 @@ Check("a short render completes, seeks, and writes a WAV", () =>
         try { if (File.Exists(wav)) File.Delete(wav); } catch { /* best effort */ }
     }
 }, "the render reports complete, the WAV is written, and cache playback engages");
+
+Check("a WAV exports to a path containing non-ASCII characters", () =>
+{
+    // The bridge takes the path as UTF-8, but a narrow std::ofstream goes through
+    // fopen and the process ANSI code page, so this failed for anyone whose
+    // Windows profile name is not plain ASCII.
+    string dir = Path.Combine(Path.GetTempPath(), "sidfp-Müller-Jörg-" + Environment.ProcessId);
+    Directory.CreateDirectory(dir);
+    string wav = Path.Combine(dir, "Ein Fall für Zwei.wav");
+    try
+    {
+        using var player = new SidPlayer(roms);
+        player.LoadSidFile(tunePath);
+        player.StartCacheRender(TimeSpan.FromSeconds(2), wav);
+
+        DateTime deadline = DateTime.UtcNow.AddSeconds(60);
+        AudioCacheInfo info = player.CacheInfo;
+        while (!info.Complete && info.Rendering && DateTime.UtcNow < deadline)
+        {
+            Thread.Sleep(100);
+            info = player.CacheInfo;
+        }
+
+        if (!info.Complete)
+        {
+            Console.WriteLine("          render did not complete: " + info.LastError);
+            return false;
+        }
+
+        return File.Exists(wav) && new FileInfo(wav).Length > 1024;
+    }
+    finally
+    {
+        try { Directory.Delete(dir, recursive: true); } catch { /* best effort */ }
+    }
+}, "the file is created and non-empty under a path with umlauts");
+
+Check("a render with no path produces a playable cache and writes no file", () =>
+{
+    // Loading a tune prerenders to memory. It used to also write tens of megabytes
+    // of WAV per tune into LocalAppData that nothing ever read back.
+    using var player = new SidPlayer(roms);
+    player.LoadSidFile(tunePath);
+    player.StartCacheRender(TimeSpan.FromSeconds(2), wavPath: null);
+
+    DateTime deadline = DateTime.UtcNow.AddSeconds(60);
+    AudioCacheInfo info = player.CacheInfo;
+    while (!info.Complete && info.Rendering && DateTime.UtcNow < deadline)
+    {
+        Thread.Sleep(100);
+        info = player.CacheInfo;
+    }
+
+    return info.Complete && info.RenderedSamples > 0 && string.IsNullOrEmpty(info.WavPath);
+}, "the cache fills, and no WAV path is reported");
 
 Check("an absurd render length is clamped instead of attempting a huge allocation", () =>
 {

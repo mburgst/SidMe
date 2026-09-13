@@ -191,6 +191,12 @@ public sealed class SidPlaybackSettings
 
 public static class SettingsLabels
 {
+    /// <summary>
+    /// Rows in the configuration screen. Shared so the cursor bound and the
+    /// renderer cannot disagree about how many options exist.
+    /// </summary>
+    public const int ConfigOptionCount = 19;
+
     public static readonly string[] EmulationEngines = ["ReSIDfp / libresidfp", "SIDLite / cRSID"];
     public static readonly string[] C64Models = ["PAL", "NTSC", "Old NTSC", "Drean PAL-N", "PAL-M"];
     public static readonly string[] SidModels = ["MOS 6581", "MOS 8580"];

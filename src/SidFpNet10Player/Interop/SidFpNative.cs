@@ -149,6 +149,15 @@ internal static unsafe class SidFpNative
     internal static extern int sidfp_settings_size();
 
     [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int sidfp_tune_info_size();
+
+    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int sidfp_debug_info_size();
+
+    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int sidfp_cache_info_size();
+
+    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
     internal static extern int sidfp_has_residfp31_tunables();
 
     [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]

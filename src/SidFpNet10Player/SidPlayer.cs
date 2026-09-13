@@ -10,7 +10,7 @@ public sealed class SidPlayer : IDisposable
     private readonly bool _stereo;
     private IntPtr _handle;
     private SidTuneInfo _currentInfo = SidTuneInfo.Empty;
-    private bool _disposed;
+    private volatile bool _disposed;
 
     public SidPlayer(RomSet romSet, int sampleRate = 48_000, bool stereo = true)
     {
@@ -77,17 +77,34 @@ public sealed class SidPlayer : IDisposable
                 $"this build expects version {SidFpNative.ExpectedAbiVersion} with {managedSize} bytes. " +
                 "Rebuild the native bridge and the managed app together.");
         }
+
+        // Every struct the bridge fills through a raw pointer, not just the settings.
+        // The bridge memsets each one to its own sizeof, so a layout disagreement
+        // writes past the end of the managed struct with nothing reporting it.
+        VerifyStructSize("SidFpTuneInfo", SidFpNative.sidfp_tune_info_size(), Marshal.SizeOf<NativeTuneInfo>());
+        VerifyStructSize("SidFpDebugInfo", SidFpNative.sidfp_debug_info_size(), Marshal.SizeOf<NativeDebugInfo>());
+        VerifyStructSize("SidFpCacheInfo", SidFpNative.sidfp_cache_info_size(), Marshal.SizeOf<NativeCacheInfo>());
+    }
+
+    private static void VerifyStructSize(string name, int nativeSize, int managedSize)
+    {
+        if (nativeSize == managedSize)
+            return;
+
+        throw new InvalidOperationException(
+            $"sidfpbridge ABI mismatch: {name} is {nativeSize} bytes natively but {managedSize} bytes in this build. " +
+            "Rebuild the native bridge and the managed app together.");
     }
 
     public int SampleRate => _sampleRate;
     public bool Stereo => _stereo;
     public SidTuneInfo CurrentInfo => _currentInfo;
     public bool HasTune => _currentInfo.Songs > 0;
-    public bool IsPlaying => NotDisposed(() => SidFpNative.sidfp_is_playing(_handle) != 0);
-    public TimeSpan CurrentTime => NotDisposed(() => TimeSpan.FromMilliseconds(SidFpNative.sidfp_time_ms(_handle)));
-    public AudioDebugInfo AudioDebug => NotDisposed(GetAudioDebugInfo);
-    public AudioCacheInfo CacheInfo => NotDisposed(GetCacheInfo);
-    public SidPlaybackSettings Settings => NotDisposed(GetSettings);
+    public bool IsPlaying { get { EnsureAlive(); return SidFpNative.sidfp_is_playing(_handle) != 0; } }
+    public TimeSpan CurrentTime { get { EnsureAlive(); return TimeSpan.FromMilliseconds(SidFpNative.sidfp_time_ms(_handle)); } }
+    public AudioDebugInfo AudioDebug { get { EnsureAlive(); return GetAudioDebugInfo(); } }
+    public AudioCacheInfo CacheInfo { get { EnsureAlive(); return GetCacheInfo(); } }
+    public SidPlaybackSettings Settings { get { EnsureAlive(); return GetSettings(); } }
 
     public void LoadSidFile(string path, int subtune = 0)
     {
@@ -262,11 +279,14 @@ public sealed class SidPlayer : IDisposable
         throw new InvalidOperationException(SidFpNative.GetLastError(_handle));
     }
 
-    private T NotDisposed<T>(Func<T> func)
-    {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        return func();
-    }
+    /// <summary>
+    /// Guard for the property getters. This replaced a NotDisposed(Func&lt;T&gt;)
+    /// helper that allocated a delegate on every read; the render loop reads four
+    /// of these per repaint and the check runner spins on three of them, so those
+    /// allocations were the most likely cause of a spurious gen0 pause inside the
+    /// very check that asserts zero audio underruns.
+    /// </summary>
+    private void EnsureAlive() => ObjectDisposedException.ThrowIf(_disposed, this);
 
     private static unsafe string FixedUtf8ToString(byte* buffer, int maxLength)
     {
@@ -279,17 +299,33 @@ public sealed class SidPlayer : IDisposable
             : System.Text.Encoding.UTF8.GetString(buffer, length);
     }
 
+    /// <summary>
+    /// Releases the native player. Idempotent and safe to call from any thread.
+    /// </summary>
+    /// <remarks>
+    /// The handle is taken atomically and _disposed is set BEFORE the native free,
+    /// so a concurrent caller sees the object as disposed rather than passing the
+    /// guard and then calling into memory sidfp_destroy has already deleted. The
+    /// bridge's asPlayer is a bare reinterpret_cast with no validity registry, so
+    /// there is no second line of defence over there.
+    /// </remarks>
     public void Dispose()
     {
-        if (_disposed)
-            return;
-
-        if (_handle != IntPtr.Zero)
-        {
-            SidFpNative.sidfp_destroy(_handle);
-            _handle = IntPtr.Zero;
-        }
-
         _disposed = true;
+        GC.SuppressFinalize(this);
+        DestroyHandle();
+    }
+
+    /// <summary>
+    /// Backstop for a player that was never disposed. Without it the miniaudio
+    /// device and the native render thread outlive the managed object.
+    /// </summary>
+    ~SidPlayer() => DestroyHandle();
+
+    private void DestroyHandle()
+    {
+        IntPtr handle = Interlocked.Exchange(ref _handle, IntPtr.Zero);
+        if (handle != IntPtr.Zero)
+            SidFpNative.sidfp_destroy(handle);
     }
 }
