@@ -333,6 +333,68 @@ Check("a cache file name falls back to the tune name when the MD5 is the '-' sen
     && SongLengthDatabase.IsMd5("0123456789abcdef0123456789abcdef"),
     "the sentinel and an empty string are rejected, a real hash accepted");
 
+// --------------------------------------------------------------- malformed input
+Section("Malformed input");
+
+Check("a hostile .sid is rejected cleanly rather than crashing or hanging", () =>
+{
+    // A .sid file is untrusted input. Every one of these must come back as a
+    // caught error with the player still usable, and none may take long enough to
+    // look like a hang.
+    string dir = Path.Combine(Path.GetTempPath(), "sidfp-malformed-" + Environment.ProcessId);
+    Directory.CreateDirectory(dir);
+    try
+    {
+        (string Name, byte[] Data)[] cases =
+        [
+            ("empty", []),
+            ("truncated magic", "PSID"u8.ToArray()),
+            ("header cut short", Psid(1, 1, 0x1000)[..40]),
+            ("no payload", Psid(1, 1, 0x1000)),
+            ("zero songs", Psid(0, 0, 0x1000, payload: 64)),
+            ("absurd song count", Psid(65535, 1, 0x1000, payload: 64)),
+            ("load address 0xffff", Psid(1, 1, 0xffff, payload: 64)),
+            ("wrong magic", Psid(1, 1, 0x1000, payload: 64, magic: "XXXX")),
+            ("unknown version", Psid(1, 1, 0x1000, payload: 64, version: 999)),
+            ("random bytes", RandomBytes(4096)),
+            ("oversized", new byte[64 * 1024 * 1024]),
+        ];
+
+        foreach ((string name, byte[] data) in cases)
+        {
+            string path = Path.Combine(dir, name.Replace(' ', '_') + ".sid");
+            File.WriteAllBytes(path, data);
+
+            long start = Environment.TickCount64;
+            try
+            {
+                using var player = new SidPlayer(roms);
+                player.LoadSidFile(path);
+                player.Play();
+            }
+            catch (InvalidOperationException) { /* the expected outcome */ }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"          {name}: unexpected {ex.GetType().Name}");
+                return false;
+            }
+
+            long elapsed = Environment.TickCount64 - start;
+            if (elapsed > 10_000)
+            {
+                Console.WriteLine($"          {name}: took {elapsed} ms");
+                return false;
+            }
+        }
+
+        return true;
+    }
+    finally
+    {
+        try { Directory.Delete(dir, recursive: true); } catch { /* best effort */ }
+    }
+}, "each case throws InvalidOperationException promptly, nothing else");
+
 // ----------------------------------------------------------------- live playback
 Section("Live playback");
 
@@ -574,6 +636,29 @@ Console.ForegroundColor = failed == 0 ? ConsoleColor.Green : ConsoleColor.Red;
 Console.WriteLine($"{passed} passed, {failed} failed");
 Console.ResetColor();
 return failed == 0 ? 0 : 1;
+
+/// <summary>Minimal PSID header, enough for libsidplayfp to try to parse it.</summary>
+static byte[] Psid(int songs, int startSong, ushort load, int payload = 0, string magic = "PSID", ushort version = 2)
+{
+    const int dataOffset = 0x7c;
+    byte[] b = new byte[dataOffset + Math.Max(0, payload)];
+    System.Text.Encoding.ASCII.GetBytes(magic).CopyTo(b, 0);
+    System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(b.AsSpan(4), version);
+    System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(b.AsSpan(6), dataOffset);
+    System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(b.AsSpan(8), load);
+    System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(b.AsSpan(10), load);
+    System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(b.AsSpan(12), (ushort)(load + 3));
+    System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(b.AsSpan(14), (ushort)songs);
+    System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(b.AsSpan(16), (ushort)startSong);
+    return b;
+}
+
+static byte[] RandomBytes(int count)
+{
+    byte[] b = new byte[count];
+    System.Security.Cryptography.RandomNumberGenerator.Fill(b);
+    return b;
+}
 
 static string? FindTune()
 {
