@@ -159,6 +159,18 @@ dotnet run --project src/SidFpNet10Player/SidFpNet10Player.csproj
 
 Yes, the project can be built on Linux and macOS. The managed part is normal .NET. The native bridge must be built on the target platform because it links to the platform's audio stack and native libsidplayfp/libresidfp libraries.
 
+This is tested under WSL. From an Ubuntu shell, with the project on the Windows
+drive, the same three scripts work unchanged:
+
+```bash
+cd /mnt/c/Projects/SidFpNet10Player
+./scripts/bootstrap-libsidplayfp-unix.sh
+./scripts/build-native-unix.sh
+dotnet run --project tests/SidFpNet10Player.Checks -- /mnt/c/C64/C64Music/<some>.sid
+```
+
+You need `autoconf automake libtool pkg-config xa ninja-build` and a .NET 10 SDK.
+
 A practical local source-build flow is:
 
 ```bash
@@ -194,13 +206,26 @@ LD_LIBRARY_PATH="src/SidFpNet10Player/bin/Debug/net10.0/native:${LD_LIBRARY_PATH
 
 On macOS use `DYLD_LIBRARY_PATH` similarly if needed. A polished macOS app bundle would additionally need install-name/RPATH cleanup for copied `.dylib` dependencies.
 
-Known limitation when packaging for Linux or macOS: the bootstrap scripts build
-libsidplayfp and libresidfp with an absolute install prefix, so the copied
-libraries still record their build-machine load paths. A package built this way
-resolves its libraries only on a machine that still has that prefix. Before
-distributing, rewrite them with `patchelf --set-rpath '$ORIGIN'` on Linux, or
-`install_name_tool` on macOS. A `.zip` also cannot carry the executable bit, so
-tell users to run `chmod +x SidFpNet10Player` after extracting.
+### Why a copied package still finds its libraries
+
+libtool bakes the absolute install prefix into `libsidplayfp`, and mangles any
+`$ORIGIN` rpath passed through `configure`. Worse, `DT_RUNPATH` is not inherited
+by a dependency's own dependencies, so even with `$ORIGIN` on the bridge,
+`libsidplayfp` could not find `libresidfp` once the build prefix was gone.
+
+The managed library resolver therefore loads `libresidfp` and then `libsidplayfp`
+out of the package's own `native/` folder before it loads the bridge. The platform
+loader matches a pending dependency against what is already mapped, by soname on
+Linux and by install name on macOS, so the sibling copies satisfy the bridge
+whatever paths were recorded at link time. No `patchelf` or `install_name_tool`
+step is needed.
+
+Verified on Ubuntu 26.04 under WSL: with the build prefix renamed away, the bridge
+loads and all 26 checks pass. The macOS equivalent is untested; if you have access
+to a Mac, running the check suite there would confirm it.
+
+The release archive for a non-Windows runtime is written with Unix permissions, so
+the app host and the shared libraries extract as `0755` with no `chmod` needed.
 
 Cross-compiling the whole app from Windows to Linux/macOS is not recommended for this project because the native bridge depends on each OS's compiler, dynamic loader, and audio backend. Use a Linux/macOS machine or CI runner for those builds.
 

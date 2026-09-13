@@ -33,7 +33,53 @@ public static class AppConfigStore
 
     public static string ConfigPath => Path.Combine(ConfigDirectory, "settings.json");
 
-    public static string? DefaultHvscRootFolder => OperatingSystem.IsWindows() ? @"C:\C64\C64Music" : null;
+    /// <summary>
+    /// First plausible HVSC location that exists, or null. Non-Windows used to get
+    /// nothing at all, so a Linux or macOS user had to set the root by hand before
+    /// any song length or STIL text appeared.
+    /// </summary>
+    public static string? DefaultHvscRootFolder
+    {
+        get
+        {
+            foreach (string candidate in DefaultHvscRootCandidates())
+            {
+                if (!string.IsNullOrWhiteSpace(candidate) && Directory.Exists(candidate))
+                    return Path.TrimEndingDirectorySeparator(candidate);
+            }
+
+            // Nothing found. Keep the conventional Windows path as the suggestion so
+            // the UI has something to show; elsewhere there is no such convention.
+            return OperatingSystem.IsWindows() ? @"C:\C64\C64Music" : null;
+        }
+    }
+
+    private static IEnumerable<string> DefaultHvscRootCandidates()
+    {
+        string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+
+        if (OperatingSystem.IsWindows())
+        {
+            yield return @"C:\C64\C64Music";
+            yield return @"C:\HVSC\C64Music";
+            if (home.Length > 0)
+                yield return Path.Combine(home, "C64Music");
+            yield break;
+        }
+
+        if (home.Length > 0)
+        {
+            yield return Path.Combine(home, "C64Music");
+            yield return Path.Combine(home, "HVSC", "C64Music");
+            yield return Path.Combine(home, ".local", "share", "C64Music");
+        }
+
+        yield return "/usr/share/sidplayfp/C64Music";
+        yield return "/usr/local/share/C64Music";
+
+        // A Windows HVSC reached through a WSL mount.
+        yield return "/mnt/c/C64/C64Music";
+    }
 
     internal static AppConfiguration Normalize(AppConfiguration configuration)
     {

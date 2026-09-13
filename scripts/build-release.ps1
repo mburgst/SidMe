@@ -60,6 +60,27 @@ function Copy-IfExists([string]$path, [string]$destination) {
     }
 }
 
+function Set-UnixZipHost([string]$zipPath) {
+    $bytes = [System.IO.File]::ReadAllBytes($zipPath)
+    $patched = 0
+
+    # Central directory header: 0x02014b50, then "version made by" at offset 4..5
+    # whose high byte is the host system.
+    for ($i = 0; $i -lt $bytes.Length - 5; $i++) {
+        if ($bytes[$i] -eq 0x50 -and $bytes[$i + 1] -eq 0x4B -and
+            $bytes[$i + 2] -eq 0x01 -and $bytes[$i + 3] -eq 0x02) {
+            $bytes[$i + 5] = 3
+            $patched++
+        }
+    }
+
+    if ($patched -eq 0) {
+        throw "Could not find any central directory headers in $zipPath."
+    }
+
+    [System.IO.File]::WriteAllBytes($zipPath, $bytes)
+}
+
 function Get-7ZipPath {
     $cmd = Get-Command "7z" -ErrorAction SilentlyContinue
     if ($cmd) {
@@ -237,8 +258,8 @@ ROMs:
   They are not included here. Do not redistribute ROMs unless you have the rights.
 
 Linux/macOS:
-  A .zip cannot carry the executable bit, so run this once after extracting:
-    chmod +x SidFpNet10Player
+  The archive records the executable bit, so no chmod is needed.
+  If your extraction tool drops it anyway: chmod +x SidFpNet10Player
 
 HVSC:
   Configure the HVSC root in the app with H.
@@ -300,7 +321,38 @@ if (Test-Path $archivePath) {
 }
 
 if ($Archive -eq "zip") {
-    Compress-Archive -Path $stageDir -DestinationPath $archivePath -CompressionLevel Optimal
+    if ($Runtime.StartsWith("win-")) {
+        Compress-Archive -Path $stageDir -DestinationPath $archivePath -CompressionLevel Optimal
+    } else {
+        # Compress-Archive cannot record Unix permissions, so a linux/osx package
+        # extracts without the executable bit and will not run. Write the zip
+        # directly so the app host and the shared libraries keep mode 0755.
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $zip = [System.IO.Compression.ZipFile]::Open($archivePath, [System.IO.Compression.ZipArchiveMode]::Create)
+        try {
+            $stageParent = Split-Path -Parent $stageDir
+            foreach ($file in Get-ChildItem $stageDir -Recurse -File) {
+                $relative = $file.FullName.Substring($stageParent.Length + 1).Replace('\', '/')
+                $entry = [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+                    $zip, $file.FullName, $relative, [System.IO.Compression.CompressionLevel]::Optimal)
+
+                # 0100755 for the app host and anything loadable, 0100644 otherwise.
+                $executable = ($file.Name -eq "SidFpNet10Player") -or ($file.Name -like "*.so*") -or ($file.Name -like "*.dylib")
+                $mode = if ($executable) { 0x81ED } else { 0x81A4 }
+                $entry.ExternalAttributes = $mode -shl 16
+            }
+        }
+        finally {
+            $zip.Dispose()
+        }
+        # .NET stamps "version made by" as Windows, and unzip only honours the
+        # Unix mode bits when that host field says Unix. Patch the high byte of
+        # each central directory header to 3 (UNIX); verified by extracting on
+        # Linux and checking the modes.
+        Set-UnixZipHost $archivePath
+
+        Write-Host "Wrote $archivePath with Unix permissions preserved."
+    }
 } else {
     $sevenZip = Get-7ZipPath
     if (-not $sevenZip) {
