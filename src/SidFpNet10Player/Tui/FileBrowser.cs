@@ -353,14 +353,47 @@ public static class FileBrowser
         Console.WriteLine();
         Console.Write("> ");
 
-        string? raw = Console.ReadLine();
+        // The main screen hides the cursor, so without this the user types blind.
+        bool cursorWasVisible = false;
+        try
+        {
+            cursorWasVisible = OperatingSystem.IsWindows() && Console.CursorVisible;
+            Console.CursorVisible = true;
+        }
+        catch (IOException)
+        {
+            // Some terminals refuse; typing still works.
+        }
+
+        string? raw;
+        try
+        {
+            raw = Console.ReadLine();
+        }
+        finally
+        {
+            try { Console.CursorVisible = cursorWasVisible; } catch (IOException) { }
+        }
+
         if (string.IsNullOrWhiteSpace(raw))
             return null;
 
         string path = raw.Trim().Trim('"');
-        if (!Path.IsPathRooted(path))
-            path = Path.Combine(currentDirectory, path);
+        try
+        {
+            if (!Path.IsPathRooted(path))
+                path = Path.Combine(currentDirectory, path);
 
-        return Path.GetFullPath(path);
+            return Path.GetFullPath(path);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            // A malformed path threw out of the browser entirely. Treat it as a
+            // cancelled entry so the user stays where they were.
+            ConsoleTheme.WriteError($"That is not a usable path: {ex.Message}");
+            Console.WriteLine("Press any key.");
+            Console.ReadKey(intercept: true);
+            return null;
+        }
     }
 }
