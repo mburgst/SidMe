@@ -1,0 +1,495 @@
+using System.Runtime.InteropServices;
+using System.Text.Json;
+using SidFpNet10Player;
+using SidFpNet10Player.Config;
+using SidFpNet10Player.Hvsc;
+using SidFpNet10Player.Interop;
+using SidFpNet10Player.Model;
+using SidFpNet10Player.Text;
+
+// Console check runner for the parts of this project that break silently:
+// the managed/native settings struct agreement, the builder lifetime across an
+// emulation-engine switch, settings clamping, old-config migration, and the PCM
+// cache render. Run it after building the native bridge:
+//
+//   dotnet run --project tests/SidFpNet10Player.Checks -- [path\to\tune.sid]
+//
+// Exit code 0 all passed, 1 something failed, 2 prerequisites missing.
+
+int passed = 0;
+int failed = 0;
+
+void Check(string name, Func<bool> body, string? expectation = null)
+{
+    bool ok;
+    string? detail = null;
+    try
+    {
+        ok = body();
+    }
+    catch (Exception ex)
+    {
+        ok = false;
+        detail = ex.GetType().Name + ": " + ex.Message;
+    }
+
+    if (ok) passed++; else failed++;
+    Console.ForegroundColor = ok ? ConsoleColor.Green : ConsoleColor.Red;
+    Console.Write(ok ? "  PASS  " : "  FAIL  ");
+    Console.ResetColor();
+    Console.WriteLine(name);
+    if (!ok && expectation is not null) Console.WriteLine("          expected: " + expectation);
+    if (detail is not null) Console.WriteLine("          " + detail);
+}
+
+void Section(string title)
+{
+    Console.WriteLine();
+    Console.ForegroundColor = ConsoleColor.Cyan;
+    Console.WriteLine(title);
+    Console.ResetColor();
+}
+
+RomSet roms = RomLocator.Locate();
+if (roms.Kernal is null || roms.Basic is null || roms.Chargen is null)
+{
+    Console.WriteLine($"Skipped: no C64 ROMs in {roms.SourceDirectory}.");
+    Console.WriteLine("Put kernal/basic/chargen there, or build the app so its roms folder is copied.");
+    return 2;
+}
+
+string? tunePath = args.Length > 0 ? args[0] : FindTune();
+if (tunePath is null)
+{
+    Console.WriteLine("Skipped: no .sid file. Pass one as the first argument.");
+    return 2;
+}
+
+Console.WriteLine($"ROMs : {roms.SourceDirectory}");
+Console.WriteLine($"Tune : {tunePath}");
+
+// Nothing below works against a mismatched bridge, and the resulting stack trace
+// buries the one line that says what to do about it.
+try
+{
+    using (new SidPlayer(roms)) { }
+}
+catch (InvalidOperationException ex)
+{
+    Console.WriteLine();
+    Console.ForegroundColor = ConsoleColor.Red;
+    Console.WriteLine("Cannot create a player: " + ex.Message);
+    Console.ResetColor();
+    Console.WriteLine("Build the native bridge and the managed app together, then run this again.");
+    return 2;
+}
+
+// ---------------------------------------------------------------- ABI agreement
+Section("Native ABI");
+
+Check("bridge loads and reports the expected ABI version",
+    () => SidFpNative.sidfp_abi_version() == SidFpNative.ExpectedAbiVersion,
+    $"sidfp_abi_version() == {SidFpNative.ExpectedAbiVersion}");
+
+Check("native and managed settings structs are the same size",
+    () => SidFpNative.sidfp_settings_size() == Marshal.SizeOf<NativeSidSettings>(),
+    $"sidfp_settings_size() == Marshal.SizeOf<NativeSidSettings>() (managed is {Marshal.SizeOf<NativeSidSettings>()})");
+
+Check("the ReSIDfp 3.1 tunables are compiled in",
+    () => SidFpNative.sidfp_has_residfp31_tunables() != 0,
+    "the bridge was built against libsidplayfp 3.1 or newer");
+
+Check("the new tunables sit at the end of the struct",
+    () => (int)Marshal.OffsetOf<NativeSidSettings>(nameof(NativeSidSettings.DacLeakage)) == 72,
+    "DacLeakage at offset 72, so every pre-existing field keeps its offset");
+
+Check("the tune-info struct still agrees field for field", () =>
+{
+    // SidFpTuneInfo is passed by raw pointer too, and grew a tail in ABI 5. If the
+    // layouts drifted, the appended fields read adjacent memory rather than failing.
+    using var probe = new SidPlayer(roms);
+    probe.LoadSidFile(tunePath);
+    SidTuneInfo info = probe.CurrentInfo;
+
+    Console.WriteLine($"          songs={info.Songs} declared={info.SidChips} installed={info.InstalledSids} " +
+        $"requested={info.SidModel1} effective={info.EffectiveSidModel1} md5len={info.Md5.Length}");
+
+    return info.Songs > 0
+        && info.InstalledSids > 0
+        && info.InstalledSids <= 3
+        && info.EffectiveSidModel1 is "6581" or "8580"
+        && info.Md5.Length == 32;
+}, "songs, installed SID count, a real effective model name, and a 32-character MD5");
+
+Check("debug and cache structs marshal at their native sizes",
+    () => Marshal.SizeOf<NativeDebugInfo>() == 304 && Marshal.SizeOf<NativeCacheInfo>() == 824,
+    "NativeDebugInfo 304 bytes and NativeCacheInfo 824 bytes");
+
+// -------------------------------------------------------------- settings values
+Section("Settings");
+
+using (var player = new SidPlayer(roms))
+{
+    player.LoadSidFile(tunePath);
+
+    Check("a fresh bridge reports ReSIDfpBuilder's own defaults", () =>
+    {
+        SidPlaybackSettings s = player.Settings;
+        return s.DacLeakage == 1.0 && s.Offset6581 == 1.0 && s.DcbRes == 0.0;
+    }, "DacLeakage 1.0, Offset6581 1.0, DcbRes 0.0, matching libsidplayfp");
+
+    Check("settings round-trip through the native bridge unchanged", () =>
+    {
+        SidPlaybackSettings s = player.Settings;
+        s.DacLeakage = 0.35;
+        s.Offset6581 = 0.70;
+        s.DcbRes = 0.90;
+        s.Filter6581Curve = 0.25;
+        player.ApplySettings(s);
+
+        SidPlaybackSettings back = player.Settings;
+        return back.DacLeakage == 0.35 && back.Offset6581 == 0.70
+            && back.DcbRes == 0.90 && back.Filter6581Curve == 0.25;
+    }, "every value read back exactly as written");
+
+    Check("out-of-range values are clamped, not passed through", () =>
+    {
+        SidPlaybackSettings s = player.Settings;
+        s.DacLeakage = 5.0;
+        s.Offset6581 = -2.0;
+        s.DcbRes = 42.0;
+        player.ApplySettings(s);
+
+        SidPlaybackSettings back = player.Settings;
+        return back.DacLeakage == 1.0 && back.Offset6581 == 0.0 && back.DcbRes == 1.0;
+    }, "clamped into 0.0..1.0");
+
+    Check("an unsupported extra-SID address is rejected", () =>
+        SidPlaybackSettings.NormalizeExtraSidAddress(0xd410) == 0
+        && SidPlaybackSettings.NormalizeExtraSidAddress(0xc000) == 0
+        && SidPlaybackSettings.NormalizeExtraSidAddress(0xd420) == 0xd420
+        && SidPlaybackSettings.NormalizeExtraSidAddress(0xdf00) == 0xdf00,
+        "only $d400-$d7ff and $de00-$dfff on 0x20 boundaries, which is what libsidplayfp's c64::addExtraSid accepts");
+}
+
+// ------------------------------------------------ builder lifetime, engine switch
+Section("Emulation engine switching");
+
+// recreateBuilder() used to free the outgoing sidbuilder while libsidplayfp's
+// Player still held sidemu pointers into it. The next Player::config then ran
+// sidRelease() -> s->builder()->unlock(s) over freed memory. Both reachable
+// orderings are driven here.
+Check("switching the engine with a tune loaded keeps a working engine", () =>
+{
+    using var player = new SidPlayer(roms);
+    player.LoadSidFile(tunePath);
+    for (int i = 0; i < 6; i++)
+    {
+        SidPlaybackSettings s = player.Settings;
+        s.EmulationEngine = i % 2 == 0 ? 1 : 0;
+        player.ApplySettings(s);
+        if (player.AudioDebug.InstalledSids == 0) return false;
+    }
+    return true;
+}, "installedSids stays above zero after every switch");
+
+Check("switching the engine before loading a tune keeps a working engine", () =>
+{
+    using var player = new SidPlayer(roms);
+    for (int i = 0; i < 4; i++)
+    {
+        SidPlaybackSettings s = player.Settings;
+        s.EmulationEngine = i % 2;
+        player.ApplySettings(s);
+        player.LoadSidFile(tunePath);
+        if (player.AudioDebug.InstalledSids == 0) return false;
+    }
+    return true;
+}, "installedSids stays above zero after every load");
+
+// --------------------------------------------------------------- config migration
+Section("Saved configuration");
+
+Check("a settings.json written before the 3.1 tunables existed keeps their defaults", () =>
+{
+    // Exactly the shape an older build wrote: no DacLeakage/Offset6581/DcbRes keys.
+    const string legacy = """
+    {
+      "Playback": {
+        "EmulationEngine": 0, "DefaultC64Model": 0, "ForceC64Model": false,
+        "DefaultSidModel": 1, "ForceSidModel": false, "DigiBoost": true,
+        "CiaModel": 1, "SamplingMethod": 1, "PowerOnDelay": -1,
+        "SecondSidAddress": 0, "ThirdSidAddress": 0,
+        "Filter6581Curve": 0.5, "Filter6581Range": 0.5, "Filter8580Curve": 0.5,
+        "EnableOld6581Caps": false, "CombinedWaveformsStrength": 0
+      }
+    }
+    """;
+
+    var options = new JsonSerializerOptions { PropertyNameCaseInsensitive = true };
+    AppConfiguration? loaded = JsonSerializer.Deserialize<AppConfiguration>(legacy, options);
+    SidPlaybackSettings p = loaded!.Playback;
+
+    // Absent members fall back to the C# property initializers, which is the only
+    // thing standing between an old config and a silently changed sound.
+    return p.DacLeakage == 1.0 && p.Offset6581 == 1.0 && p.DcbRes == 0.0
+        && p.DigiBoost && p.DefaultSidModel == 1;
+}, "DacLeakage 1.0, Offset6581 1.0, DcbRes 0.0, and the existing values preserved");
+
+Check("an explicit zero is honoured rather than rescued to the default", () =>
+{
+    var s = JsonSerializer.Deserialize<SidPlaybackSettings>("""{"DacLeakage":0.0}""")!;
+    return SidPlaybackSettings.Normalize(s).DacLeakage == 0.0;
+}, "0.0 is a legal user choice and Normalize must not overwrite it");
+
+Check("clearing the HVSC root survives normalisation", () =>
+{
+    // Normalize used to rewrite a cleared root back to the built-in default, which
+    // made the browser's clear action and its [C] entry dead.
+    var config = new AppConfiguration { HvscRootFolder = null };
+    return AppConfigStore.Normalize(config).HvscRootFolder is null;
+}, "a null root stays null");
+
+Check("settings are compared by value, so an unchanged config screen applies nothing", () =>
+{
+    var a = new SidPlaybackSettings();
+    var b = a.Clone();
+    if (!a.ValuesEqual(b)) return false;
+
+    b.DcbRes = 0.5;
+    if (a.ValuesEqual(b)) return false;
+
+    // Every field must participate, or a changed setting is silently discarded.
+    var c = a.Clone();
+    c.ThirdSidAddress = 0xdf00;
+    return !a.ValuesEqual(c);
+}, "identical clones compare equal and any single change compares unequal");
+
+Check("a corrupt settings.json is moved aside rather than overwritten", () =>
+{
+    // A blanket catch used to make a malformed file look like "no config yet", and
+    // the caller then saved defaults straight over it.
+    string dir = Path.Combine(Path.GetTempPath(), "sidfp-cfg-" + Environment.ProcessId);
+    Directory.CreateDirectory(dir);
+    string path = Path.Combine(dir, "settings.json");
+    try
+    {
+        File.WriteAllText(path, "{ this is not json");
+        (_, AppConfigStore.ConfigLoadResult result) = AppConfigStore.LoadFrom(path);
+        return result == AppConfigStore.ConfigLoadResult.Corrupt
+            && !File.Exists(path)
+            && File.Exists(path + ".bad");
+    }
+    finally
+    {
+        try { Directory.Delete(dir, recursive: true); } catch { /* best effort */ }
+    }
+}, "the result is Corrupt and the original is renamed to settings.json.bad");
+
+Check("a cache file name falls back to the tune name when the MD5 is the '-' sentinel", () =>
+    SongLengthDatabase.IsMd5("-") == false
+    && SongLengthDatabase.IsMd5("") == false
+    && SongLengthDatabase.IsMd5("0123456789abcdef0123456789abcdef"),
+    "the sentinel and an empty string are rejected, a real hash accepted");
+
+// ----------------------------------------------------------------- live playback
+Section("Live playback");
+
+Check("play starts, the device callback runs, and the clock advances", () =>
+{
+    using var player = new SidPlayer(roms);
+    player.LoadSidFile(tunePath);
+    player.Play();
+
+    AudioDebugInfo first = player.AudioDebug;
+    Thread.Sleep(600);
+    AudioDebugInfo later = player.AudioDebug;
+
+    if (!player.IsPlaying) return false;
+    if (later.CallbackCount <= first.CallbackCount) return false;
+    if (later.RenderChunkCount == 0) return false;
+    if (player.CurrentTime <= TimeSpan.Zero) return false;
+    return string.IsNullOrEmpty(later.LastError);
+}, "IsPlaying true, callback and chunk counters rising, CurrentTime above zero, no native error");
+
+Check("polling the UI properties while playing does not stall or fault the audio thread", () =>
+{
+    using var player = new SidPlayer(roms);
+    player.LoadSidFile(tunePath);
+    player.Play();
+
+    // The TUI reads these every frame. They used to contend with the device
+    // callback for the same lock, and the callback did the emulation inside it.
+    ulong before = player.AudioDebug.CallbackCount;
+    for (int i = 0; i < 400; i++)
+    {
+        _ = player.CurrentTime;
+        _ = player.AudioDebug;
+        _ = player.CacheInfo;
+        _ = player.Settings;
+    }
+    Thread.Sleep(300);
+
+    return player.IsPlaying && player.AudioDebug.CallbackCount > before;
+}, "the callback keeps running while the UI polls hard");
+
+Check("sustained playback under heavy UI polling stays free of buffer underruns", () =>
+{
+    using var player = new SidPlayer(roms);
+    player.LoadSidFile(tunePath);
+    player.Play();
+
+    // The render thread must keep the ring ahead of the device for the whole run,
+    // even while another thread hammers the lock the renderer needs.
+    var stop = new ManualResetEventSlim();
+    var poller = new Thread(() =>
+    {
+        while (!stop.IsSet)
+        {
+            _ = player.AudioDebug;
+            _ = player.CurrentTime;
+            _ = player.Settings;
+        }
+    }) { IsBackground = true };
+    poller.Start();
+
+    // Let the device settle first. A few underruns can occur while the backend
+    // opens a stream, especially with several devices already opened and closed in
+    // this process. What matters is that none accumulate afterwards.
+    Thread.Sleep(500);
+    AudioDebugInfo settled = player.AudioDebug;
+
+    Thread.Sleep(2500);
+    stop.Set();
+    poller.Join(2000);
+
+    AudioDebugInfo info = player.AudioDebug;
+    uint during = info.Underruns - settled.Underruns;
+    Console.WriteLine($"          buffered={info.QueueSamples} samples, underruns {settled.Underruns} at start then +{during}, callbacks={info.CallbackCount}");
+
+    return during == 0
+        && info.CallbackCount > settled.CallbackCount
+        && info.QueueSamples > 10_000;
+}, "no new underruns during 2.5 seconds of steady playback, with the ring staying well ahead");
+
+// ------------------------------------------------------------------- cache render
+Section("PCM cache render");
+
+Check("a short render completes, seeks, and writes a WAV", () =>
+{
+    using var player = new SidPlayer(roms);
+    player.LoadSidFile(tunePath);
+
+    string wav = Path.Combine(Path.GetTempPath(), "sidfp-check-" + Environment.ProcessId + ".wav");
+    try
+    {
+        player.StartCacheRender(TimeSpan.FromSeconds(3), wav);
+
+        DateTime deadline = DateTime.UtcNow.AddSeconds(60);
+        AudioCacheInfo info = player.CacheInfo;
+        while (!info.Complete && info.Rendering && DateTime.UtcNow < deadline)
+        {
+            Thread.Sleep(100);
+            info = player.CacheInfo;
+        }
+
+        if (!info.Complete) return false;
+        if (!File.Exists(wav) || new FileInfo(wav).Length < 1024) return false;
+
+        player.SetCachePlayback(true);
+        player.SeekCache(TimeSpan.FromSeconds(1));
+        return player.CacheInfo.PlayingFromCache;
+    }
+    finally
+    {
+        try { if (File.Exists(wav)) File.Delete(wav); } catch { /* best effort */ }
+    }
+}, "the render reports complete, the WAV is written, and cache playback engages");
+
+Check("an absurd render length is clamped instead of attempting a huge allocation", () =>
+{
+    using var player = new SidPlayer(roms);
+    player.LoadSidFile(tunePath);
+
+    // Without the upper clamp this asks for roughly 800 GB of int16 samples.
+    player.StartCacheRender(TimeSpan.FromMilliseconds(uint.MaxValue), null);
+    AudioCacheInfo info = player.CacheInfo;
+    player.CancelCacheRender();
+
+    return info.Total <= TimeSpan.FromHours(1);
+}, "the reported total length is at most one hour");
+
+// ------------------------------------------------------------------------- HVSC
+string hvscRoot = AppConfigStore.DefaultHvscRootFolder ?? string.Empty;
+string stilPath = Path.Combine(hvscRoot, "DOCUMENTS", "STIL.txt");
+
+if (File.Exists(stilPath))
+{
+    Section("HVSC databases");
+
+    Check("STIL.txt is read as ISO-8859-1, not UTF-8", () =>
+    {
+        // The real STIL.txt is not valid UTF-8. Read as UTF-8 every accented
+        // character becomes U+FFFD, which is how it used to reach the screen.
+        string accented = File.ReadLines(stilPath, SidCharset.HvscDocuments)
+            .FirstOrDefault(l => l.Contains("Ein Fall f", StringComparison.Ordinal)) ?? string.Empty;
+        return accented.Contains('ü') && !accented.Contains('�');
+    }, "the title reads \"Ein Fall für Zwei\" with no replacement characters");
+
+    Check("a tune with only a folder-level STIL comment still reports one", () =>
+    {
+        string folder = Path.Combine(hvscRoot, "DEMOS", "Commodore");
+        if (!Directory.Exists(folder)) return true;   // not this HVSC layout, skip
+
+        string? tune = Directory.EnumerateFiles(folder, "*.sid").FirstOrDefault();
+        if (tune is null) return true;
+
+        using var player = new SidPlayer(roms);
+        player.LoadSidFile(tune);
+        var metadata = HvscTuneMetadata.Load(tune, player.CurrentInfo, hvscRoot);
+
+        // /DEMOS/Commodore/ carries a directory comment that applies to every tune
+        // in it; tunes with no entry of their own used to report "no STIL entry".
+        return metadata.Stil is not null && metadata.Stil.DirectoryLines.Count > 0;
+    }, "StilInfo.DirectoryLines carries the folder comment");
+
+    Check("changing subtune re-slices the loaded STIL entry instead of reloading it", () =>
+    {
+        string? tune = Directory.EnumerateFiles(hvscRoot, "*.sid", SearchOption.AllDirectories).FirstOrDefault();
+        if (tune is null) return true;
+
+        using var player = new SidPlayer(roms);
+        player.LoadSidFile(tune);
+        var metadata = HvscTuneMetadata.Load(tune, player.CurrentInfo, hvscRoot);
+
+        // A full reload re-hashes the .sid and rescans both multi-megabyte
+        // databases; the re-slice touches only what is already in memory.
+        long start = Environment.TickCount64;
+        for (int i = 0; i < 50; i++)
+            metadata = metadata.WithSubtune((i % 4) + 1);
+        return Environment.TickCount64 - start < 250;
+    }, "50 subtune changes complete in well under a second");
+}
+
+// ------------------------------------------------------------------------ summary
+Console.WriteLine();
+Console.ForegroundColor = failed == 0 ? ConsoleColor.Green : ConsoleColor.Red;
+Console.WriteLine($"{passed} passed, {failed} failed");
+Console.ResetColor();
+return failed == 0 ? 0 : 1;
+
+static string? FindTune()
+{
+    foreach (string root in new[] { @"C:\C64\C64Music", AppContext.BaseDirectory })
+    {
+        if (!Directory.Exists(root)) continue;
+        try
+        {
+            string? hit = Directory.EnumerateFiles(root, "*.sid", SearchOption.AllDirectories).FirstOrDefault();
+            if (hit is not null) return hit;
+        }
+        catch (UnauthorizedAccessException) { /* keep looking */ }
+        catch (IOException) { /* keep looking */ }
+    }
+    return null;
+}

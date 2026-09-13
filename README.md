@@ -1,0 +1,246 @@
+# SidFpNet10Player
+
+A .NET 10 console/TUI SID player prototype using:
+
+- C#/.NET 10 for the UI and app control
+- a native C ABI bridge for interop
+- libsidplayfp for SID/RSID loading and C64 playback
+- libresidfp through `ReSIDfpBuilder` for high-quality SID emulation
+- optional SIDLite/cRSID backend from libsidplayfp
+- miniaudio for cross-platform audio output
+
+The C# side never talks to C++ classes directly. It calls `sidfpbridge` through P/Invoke.
+
+## Layout
+
+```text
+src/SidFpNet10Player/          .NET 10 TUI app
+native/sidfpbridge/            C++ bridge using libsidplayfp + miniaudio
+tests/SidFpNet10Player.Checks/ console check runner for the interop contract
+scripts/                       Windows/MSYS2 + Unix helper scripts
+```
+
+## Library versions
+
+The two native libraries are pinned, and they have to move together:
+
+```text
+libresidfp    v1.2.2
+libsidplayfp  v3.1.1
+```
+
+Do not build against libresidfp `main`. After v1.2.2 it replaced
+`enableOld6581caps(bool)` with `set6581caps(CapsType)`, and libsidplayfp still
+calls the old one unconditionally, so `main` does not compile against any
+released libsidplayfp.
+
+libsidplayfp 3.1 added three ReSIDfp tunables (DAC leakage, 6581 wave offset,
+DC-blocker resistance). It only forwards them when it was itself built against
+libresidfp 1.2 or newer; against an older one they link fine and silently do
+nothing. That is why libresidfp is always built and installed first, and why
+`bootstrap-libsidplayfp-msys2.sh` refuses to continue if the installed
+libresidfp is older than 1.2.
+
+## Runtime controls
+
+```text
+B/O       browse and load a .sid file
+Space     play / pause
+S         stop and reset to tune start
+N/P       next / previous subtune
++/-       volume
+K         render the tune to a PCM/WAV cache
+M         toggle playback source between live emulation and the PCM cache
+←/→       seek within the PCM cache
+X         cancel a running cache render
+I         HVSC info screen (STIL text, song lengths) for the loaded tune
+H         pick the HVSC root folder
+C         configuration screen for libsidplayfp/libresidfp options
+R         re-probe local roms folder
+Q/Esc     quit
+```
+
+## ROMs
+
+ROM lookup is deliberately restricted to the app-local `roms` folder beside the executable:
+
+```text
+bin/Debug/net10.0/roms/
+```
+
+For development, place the ROMs in the project source folder:
+
+```text
+src/SidFpNet10Player/roms/
+```
+
+The `.csproj` copies them to the output folder on build.
+
+Recommended VICE filenames:
+
+```text
+kernal-901227-03.bin
+basic-901226-01.bin
+chargen-901225-01.bin
+```
+
+The code also accepts common `kernal`, `basic`, `chargen`, `.bin`, and `.rom` variants, but it does not probe VICE/MSYS2/system paths anymore.
+
+Do not redistribute Commodore ROMs unless you have the rights to do so.
+
+## Windows build prerequisites
+
+Recommended: MSYS2 UCRT64 for the native part and normal .NET SDK for the C# part.
+
+You need:
+
+```text
+.NET 10 SDK
+MSYS2 UCRT64
+cmake
+ninja
+gcc/g++
+pkg-config/pkgconf
+autoconf/automake/libtool/make/git
+xa or xa65 for libsidplayfp's generated 6502 code
+```
+
+## Windows: build libsidplayfp/libresidfp
+
+From an MSYS2 UCRT64 shell:
+
+```bash
+./scripts/bootstrap-libsidplayfp-msys2.sh
+```
+
+This checks out the pinned tags and installs `libresidfp` and `libsidplayfp`
+into `/ucrt64`. It reuses existing checkouts under your MSYS2 home if they are
+there, and clones them if they are not. `make distclean` runs before switching
+refs, because `autoreconf` on a tree still carrying generated files from a
+previous ref fails in confusing ways.
+
+To try different versions:
+
+```bash
+LIBRESIDFP_REF=v1.2.2 LIBSIDPLAYFP_REF=v3.1.1 ./scripts/bootstrap-libsidplayfp-msys2.sh
+```
+
+## Windows: build native bridge
+
+From an MSYS2 UCRT64 shell:
+
+```bash
+./scripts/build-native-msys2.sh
+```
+
+The script copies `sidfpbridge.dll` and common MinGW/libsidplayfp runtime DLLs to:
+
+```text
+src/SidFpNet10Player/bin/Debug/net10.0/native
+```
+
+## Windows: build and run C# app
+
+From PowerShell:
+
+```powershell
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
+./scripts/build-dotnet.ps1
+./scripts/run.ps1
+```
+
+Or directly:
+
+```powershell
+dotnet run --project src/SidFpNet10Player/SidFpNet10Player.csproj
+```
+
+## Linux/macOS build
+
+Yes, the project can be built on Linux and macOS. The managed part is normal .NET. The native bridge must be built on the target platform because it links to the platform's audio stack and native libsidplayfp/libresidfp libraries.
+
+A practical local source-build flow is:
+
+```bash
+./scripts/bootstrap-libsidplayfp-unix.sh
+./scripts/build-native-unix.sh
+dotnet build src/SidFpNet10Player/SidFpNet10Player.csproj
+dotnet run --project src/SidFpNet10Player/SidFpNet10Player.csproj
+```
+
+The Unix bootstrap pins the same two tags and takes the same
+`LIBRESIDFP_REF` / `LIBSIDPLAYFP_REF` overrides as the MSYS2 one.
+
+Default Unix prefix:
+
+```text
+$HOME/.local/sidfp
+```
+
+You can override it:
+
+```bash
+export SIDFP_PREFIX=/opt/sidfp
+./scripts/bootstrap-libsidplayfp-unix.sh
+./scripts/build-native-unix.sh
+```
+
+For local development, if the dynamic loader cannot find copied dependencies, run with:
+
+```bash
+LD_LIBRARY_PATH="src/SidFpNet10Player/bin/Debug/net10.0/native:${LD_LIBRARY_PATH:-}" \
+  dotnet run --project src/SidFpNet10Player/SidFpNet10Player.csproj
+```
+
+On macOS use `DYLD_LIBRARY_PATH` similarly if needed. A polished macOS app bundle would additionally need install-name/RPATH cleanup for copied `.dylib` dependencies.
+
+Known limitation when packaging for Linux or macOS: the bootstrap scripts build
+libsidplayfp and libresidfp with an absolute install prefix, so the copied
+libraries still record their build-machine load paths. A package built this way
+resolves its libraries only on a machine that still has that prefix. Before
+distributing, rewrite them with `patchelf --set-rpath '$ORIGIN'` on Linux, or
+`install_name_tool` on macOS. A `.zip` also cannot carry the executable bit, so
+tell users to run `chmod +x SidFpNet10Player` after extracting.
+
+Cross-compiling the whole app from Windows to Linux/macOS is not recommended for this project because the native bridge depends on each OS's compiler, dynamic loader, and audio backend. Use a Linux/macOS machine or CI runner for those builds.
+
+## Checks
+
+The managed and native sides share a settings struct passed by raw pointer, so a
+one-sided rebuild used to corrupt memory silently. That contract, plus the pieces
+that fail quietly rather than loudly, is covered by a console check runner:
+
+```bash
+dotnet run --project tests/SidFpNet10Player.Checks
+```
+
+Run it after building the native bridge. It picks up the bridge and ROMs from the
+app's build output and finds a tune under the HVSC root, or takes one as its first
+argument. It exits 0 when everything passed, 1 on a failure, and 2 when the ROMs
+or a tune are missing. It uses no test framework, keeping the zero-dependency
+property of the app itself.
+
+`build-release.ps1` runs the same checks against the payload it is about to
+package, and refuses to package if the native bridge is older than its sources.
+
+## NuGet
+
+There are none. The managed project has no `PackageReference` and restores an
+empty dependency graph; everything it needs is in the base class library. The
+only managed version to keep current is the .NET SDK itself.
+
+## Notes
+
+- The realtime audio callback stays native, and does no locking, allocation or emulation. A render thread fills a lock-free ring buffer and the callback only copies out of it, so a UI frame can never stall the audio device. Underruns are counted and shown on the debug line.
+- The main TUI uses fixed-position drawing to avoid scroll/flicker.
+- The configuration screen exposes the current runtime libsidplayfp/ReSIDfp options wired through the native bridge.
+- Prerendering and seeking are implemented: `K` renders the tune into a PCM/WAV cache, `M` switches playback to it, and `←/→` seek inside it.
+- The bridge and the managed app share a settings struct passed by raw pointer, so they must be rebuilt together. `sidfp_abi_version` plus a struct-size check make a mismatch fail at startup with a clear message instead of corrupting memory.
+- miniaudio is pinned to tag `0.11.25`. A branch ref made every CMake configure hit the network and fail when offline.
+- HVSC text and PSID header strings are ISO-8859-1, not UTF-8. Decoding them as UTF-8 turns every accented character into a replacement character, so the encoding is stated explicitly wherever they are read.
+- The second and third SID address options apply only to tunes that do not declare their own bases. A tune that declares one always wins.
+- The release archive leaves the ROMs out. Pass `-IncludeRoms` to `build-release.ps1` only if you have the right to redistribute them.
+- The default release package is framework-dependent and needs the .NET 10 runtime installed. Use `-SelfContained` for one that does not.
+- The bridge builds with `-Wall -Wextra` and is warning-clean. miniaudio is compiled with its decoders, encoders, resource manager, node graph and engine excluded, since the bridge only opens a playback device.
+- Pressing `R` re-probes the ROM folder for display only. The emulator receives its ROMs once, when the player is created, so a changed set needs a restart.
+- libsidplayfp/libresidfp are GPL-licensed. If you distribute this player linked against them, your distribution needs to comply with GPL terms.

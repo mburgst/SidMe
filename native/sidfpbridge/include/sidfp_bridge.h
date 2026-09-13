@@ -1,0 +1,192 @@
+#pragma once
+
+#include <stdint.h>
+
+#if defined(_WIN32)
+    #define SIDFP_API extern "C" __declspec(dllexport)
+#else
+    #define SIDFP_API extern "C" __attribute__((visibility("default")))
+#endif
+
+typedef void* SidFpHandle;
+
+typedef struct SidFpTuneInfo
+{
+    int32_t valid;
+
+    char title[256];
+    char author[256];
+    char released[256];
+    char format[128];
+    char clock[32];
+    char compatibility[32];
+    char sidModel1[32];
+    char sidModel2[32];
+    char sidModel3[32];
+    char md5[40];
+    char speed[64];
+    char kernalRom[128];
+    char basicRom[128];
+    char chargenRom[128];
+
+    int32_t songs;
+    int32_t startSong;
+    int32_t currentSong;
+    int32_t sidChips;
+
+    uint16_t sidBase1;
+    uint16_t sidBase2;
+    uint16_t sidBase3;
+    uint16_t loadAddress;
+    uint16_t initAddress;
+    uint16_t playAddress;
+
+    uint32_t dataFileLength;
+    uint32_t c64DataLength;
+
+    // What the engine actually installed, as opposed to what the tune asked for.
+    // A large share of HVSC declares UNKNOWN or ANY, so the requested models alone
+    // do not tell you what you are hearing. Appended at the end, keeping every
+    // existing offset.
+    int32_t installedSids;
+    char effectiveSidModel1[32];
+    char effectiveSidModel2[32];
+    char effectiveSidModel3[32];
+} SidFpTuneInfo;
+
+
+typedef struct SidFpDebugInfo
+{
+    uint64_t callbackCount;
+    uint64_t renderChunkCount;
+    int32_t lastPlayFrames;
+    int32_t lastMixedSamples;
+    int32_t lastBufferBytes;
+    int32_t lastDeviceStartResult;
+    int32_t playing;
+    uint32_t installedSids;
+    uint32_t queueSamples;   // samples buffered in the PCM ring
+    uint32_t underruns;      // device callbacks that found too little buffered audio
+    char lastError[256];
+} SidFpDebugInfo;
+
+typedef struct SidFpCacheInfo
+{
+    int32_t enabled;
+    int32_t rendering;
+    int32_t complete;
+    int32_t playingFromCache;
+    uint32_t renderedMs;
+    uint32_t totalMs;
+    uint32_t positionMs;
+    uint64_t renderedSamples;
+    uint64_t totalSamples;
+    int32_t lastResult;
+    char wavPath[512];
+    char lastError[256];
+} SidFpCacheInfo;
+
+
+typedef struct SidFpSettings
+{
+    int32_t emulationEngine;            // 0 ReSIDfp/libresidfp, 1 SIDLite/cRSID
+    int32_t defaultC64Model;             // 0 PAL, 1 NTSC, 2 OLD_NTSC, 3 DREAN, 4 PAL_M
+    int32_t forceC64Model;
+    int32_t defaultSidModel;             // 0 MOS6581, 1 MOS8580
+    int32_t forceSidModel;
+    int32_t digiBoost;
+    int32_t ciaModel;                    // 0 MOS6526, 1 MOS8521, 2 MOS6526W4485
+    int32_t samplingMethod;              // 0 INTERPOLATE, 1 RESAMPLE_INTERPOLATE
+    int32_t powerOnDelay;                // -1 libsidplayfp default/random, otherwise 0..0x1fff
+    uint16_t secondSidAddress;           // 0 = tune/default
+    uint16_t thirdSidAddress;            // 0 = tune/default
+    double filter6581Curve;              // 0.0 dark .. 1.0 bright
+    double filter6581Range;              // 0.0 dark .. 1.0 bright
+    double filter8580Curve;              // 0.0 dark .. 1.0 bright
+    int32_t enableOld6581Caps;
+    int32_t combinedWaveformsStrength;   // 0 average, 1 weak, 2 strong
+    // ReSIDfp tunables added in libsidplayfp 3.1 (needs libresidfp >= 1.2).
+    // Appended at the end on purpose: every field above keeps its old offset,
+    // so a half-rebuilt tree misreads only this tail instead of corrupting
+    // enableOld6581Caps/combinedWaveformsStrength.
+    double dacLeakage;                   // 0.0 none .. 1.0 standard leakage (default 1.0)
+    double offset6581;                   // 0.0 average digis .. 1.0 loud digis (default 1.0)
+    double dcbRes;                       // 0.0 ~1.6Hz .. 1.0 ~16Hz DC blocker (default 0.0)
+} SidFpSettings;
+
+// Result codes. Every int32_t-returning entry point returns 0 on success and a
+// negative value on failure; sidfp_last_error describes the most recent one.
+//   -1         invalid handle
+//   -10..-16   tune load and engine configuration
+//   -20, -21   tune info
+//   -30..-33   playback start
+//   -40        stop and reset
+//   -50..-53   subtune selection
+//   -60        debug info
+//   -70..-72   settings
+//   -80..-85   PCM cache API
+//   -200       a C++ exception was caught at the ABI boundary
+//
+// SidFpCacheInfo.lastResult is a SEPARATE space filled by the render worker, with
+// SidFpCacheInfo.lastError carrying the text:
+//   0          success
+//   1          cancelled by the caller
+//   -90..-96   render worker failures (tune parse, load, config, play, mix overrun,
+//              no samples, WAV write)
+//   -97, -98   out of memory, unknown exception
+#define SIDFP_RESULT_EXCEPTION (-200)
+
+// ABI handshake. Bumped whenever a struct passed across this boundary changes
+// shape. The managed side checks it once at startup so a stale bridge DLL next
+// to the executable fails loudly instead of reading past the end of a struct.
+#define SIDFP_ABI_VERSION 5
+
+SIDFP_API int32_t sidfp_abi_version(void);
+SIDFP_API int32_t sidfp_settings_size(void);
+
+// Why the most recent sidfp_create returned null. That call cannot report through
+// sidfp_last_error, because the failure destroys the object that owns the error
+// buffer. The usual cause is that no audio output device could be opened.
+SIDFP_API const char* sidfp_last_create_error(void);
+
+// Non-zero when the bridge was compiled against a libsidplayfp that actually
+// has the 3.1 ReSIDfp tunables (dacLeakage/offset6581/dcbRes). When zero, those
+// three settings still round-trip but have no effect on the sound.
+SIDFP_API int32_t sidfp_has_residfp31_tunables(void);
+
+SIDFP_API SidFpHandle sidfp_create(
+    int32_t sampleRate,
+    int32_t stereo,
+    const uint8_t* kernalRom,
+    int32_t kernalLength,
+    const uint8_t* basicRom,
+    int32_t basicLength,
+    const uint8_t* chargenRom,
+    int32_t chargenLength);
+
+SIDFP_API void sidfp_destroy(SidFpHandle handle);
+
+SIDFP_API int32_t sidfp_load_memory(
+    SidFpHandle handle,
+    const uint8_t* sidData,
+    int32_t sidDataLength,
+    int32_t subtune);
+
+SIDFP_API int32_t sidfp_get_tune_info(SidFpHandle handle, SidFpTuneInfo* info);
+SIDFP_API int32_t sidfp_play(SidFpHandle handle);
+SIDFP_API int32_t sidfp_pause(SidFpHandle handle);
+SIDFP_API int32_t sidfp_stop(SidFpHandle handle);
+SIDFP_API int32_t sidfp_set_subtune(SidFpHandle handle, int32_t subtune);
+SIDFP_API int32_t sidfp_is_playing(SidFpHandle handle);
+SIDFP_API uint32_t sidfp_time_ms(SidFpHandle handle);
+SIDFP_API void sidfp_set_volume(SidFpHandle handle, float volume);
+SIDFP_API int32_t sidfp_get_debug_info(SidFpHandle handle, SidFpDebugInfo* info);
+SIDFP_API int32_t sidfp_get_settings(SidFpHandle handle, SidFpSettings* settings);
+SIDFP_API int32_t sidfp_set_settings(SidFpHandle handle, const SidFpSettings* settings);
+SIDFP_API int32_t sidfp_cache_start(SidFpHandle handle, uint32_t targetMs, const char* wavPath);
+SIDFP_API int32_t sidfp_cache_cancel(SidFpHandle handle);
+SIDFP_API int32_t sidfp_cache_get_info(SidFpHandle handle, SidFpCacheInfo* info);
+SIDFP_API int32_t sidfp_cache_seek_ms(SidFpHandle handle, uint32_t positionMs);
+SIDFP_API int32_t sidfp_cache_set_playback(SidFpHandle handle, int32_t enabled);
+
+SIDFP_API const char* sidfp_last_error(SidFpHandle handle);

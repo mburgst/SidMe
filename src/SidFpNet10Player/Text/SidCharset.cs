@@ -1,0 +1,41 @@
+using System.Text;
+
+namespace SidFpNet10Player.Text;
+
+/// <summary>
+/// Character-set handling for text that comes from the C64 world rather than from
+/// .NET. None of it is UTF-8, and decoding it as UTF-8 silently replaces every
+/// accented character with U+FFFD.
+/// </summary>
+public static class SidCharset
+{
+    /// <summary>
+    /// The HVSC documents (STIL.txt, Songlengths.md5) are ISO-8859-1. The real
+    /// STIL.txt carries thousands of high bytes and is not valid UTF-8, so the
+    /// encoding has to be stated explicitly when reading them.
+    /// </summary>
+    public static Encoding HvscDocuments => Encoding.Latin1;
+
+    private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+
+    /// <summary>
+    /// Decodes a PSID/RSID header string. libsidplayfp hands these through as the
+    /// raw header bytes with no conversion, and the file format specifies
+    /// ISO-8859-1. UTF-8 is tried first anyway because some modern converters
+    /// write it, and ASCII decodes identically either way.
+    /// </summary>
+    public static string DecodeTuneText(ReadOnlySpan<byte> bytes)
+    {
+        if (bytes.IsEmpty)
+            return string.Empty;
+
+        try
+        {
+            return StrictUtf8.GetString(bytes);
+        }
+        catch (DecoderFallbackException)
+        {
+            return Encoding.Latin1.GetString(bytes);
+        }
+    }
+}

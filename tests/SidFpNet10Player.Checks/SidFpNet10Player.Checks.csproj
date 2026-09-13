@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>SidFpNet10Player.Checks</AssemblyName>
+    <RootNamespace>SidFpNet10Player.Checks</RootNamespace>
+    <!-- No test framework on purpose: the app itself has no NuGet dependencies and
+         these checks need a real native bridge, real ROMs and a real .sid file, so
+         they are a console runner that skips cleanly when those are absent. -->
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\SidFpNet10Player\SidFpNet10Player.csproj" />
+  </ItemGroup>
+
+  <!-- The native bridge is produced by scripts/build-native-*.sh and copied next to
+       the app, not by MSBuild, so pull it in after the reference has been resolved. -->
+  <Target Name="CopyNativeBridge" AfterTargets="Build">
+    <ItemGroup>
+      <BridgeFiles Include="..\..\src\SidFpNet10Player\bin\$(Configuration)\$(TargetFramework)\native\**\*.*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(BridgeFiles)"
+          DestinationFolder="$(OutDir)native\%(RecursiveDir)"
+          SkipUnchangedFiles="true"
+          Condition="'@(BridgeFiles)' != ''" />
+    <Message Importance="normal"
+             Text="No native bridge found next to the app. Run scripts/build-native-msys2.sh, then rebuild."
+             Condition="'@(BridgeFiles)' == ''" />
+  </Target>
+</Project>

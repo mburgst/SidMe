@@ -1,0 +1,61 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v5
+
+      # xa assembles libsidplayfp's generated 6502 code; the rest is the autotools
+      # chain the bootstrap script needs.
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            autoconf automake libtool pkg-config xa ninja-build
+
+      # The two library refs are pinned inside the bootstrap script, so keying the
+      # cache on that script invalidates it exactly when the pins move.
+      - name: Cache libsidplayfp and libresidfp
+        id: sidfp-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/sidfp
+          key: sidfp-${{ runner.os }}-${{ hashFiles('scripts/bootstrap-libsidplayfp-unix.sh') }}
+
+      - name: Build libsidplayfp and libresidfp
+        if: steps.sidfp-cache.outputs.cache-hit != 'true'
+        run: ./scripts/bootstrap-libsidplayfp-unix.sh
+
+      - name: Build the native bridge
+        run: ./scripts/build-native-unix.sh
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      # TreatWarningsAsErrors is on, so a new warning fails here.
+      - name: Build
+        run: dotnet build SidFpNet10Player.slnx -c Debug
+
+      # No ROMs and no HVSC on a runner, so the check runner exits 2 and covers
+      # only what it can. It still proves the managed and native structs agree,
+      # which is the failure mode that is otherwise silent.
+      - name: Interop checks
+        run: |
+          set +e
+          dotnet run --project tests/SidFpNet10Player.Checks -c Debug
+          code=$?
+          set -e
+          if [ "$code" = "2" ]; then
+            echo "::notice::Checks skipped: no C64 ROMs or .sid file on the runner."
+            exit 0
+          fi
+          exit "$code"

@@ -1,0 +1,17 @@
+bin/
+obj/
+.vs/
+.idea/
+*.user
+native/build*/
+artifacts/
+runtimes/
+*.zip
+
+# Commodore ROMs are copyrighted and must not be redistributed. Keep your local
+# copies here; the app loads them from the build output and build-release.ps1
+# leaves them out of the package.
+src/SidFpNet10Player/roms/
+
+# Local HVSC database copies.
+src/SidFpNet10Player/databases/

@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Run this from an MSYS2 UCRT64 shell, not from plain cmd.exe:
+#   cd /c/path/to/SidFpNet10Player
+#   ./scripts/build-native-msys2.sh
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+BUILD_DIR="$ROOT_DIR/native/build-ucrt64"
+PUBLISH_NATIVE_DIR="$ROOT_DIR/src/SidFpNet10Player/bin/Debug/net10.0/native"
+PREFIX="${SIDFP_PREFIX:-/ucrt64}"
+
+export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
+
+if [ "${MSYSTEM:-}" != "UCRT64" ]; then
+  echo "Warning: MSYSTEM is '${MSYSTEM:-unset}', expected UCRT64. Start the 'MSYS2 UCRT64' shell." >&2
+fi
+
+sidplayfp_version="$(pkg-config --modversion libsidplayfp)"
+residfp_version="$(pkg-config --modversion libresidfp)"
+echo "Building against libsidplayfp $sidplayfp_version + libresidfp $residfp_version"
+
+# pkg_check_modules results are cached, so a CMake cache produced against an older
+# libsidplayfp keeps using the old include and link flags after an upgrade. Drop the
+# cache when the detected versions no longer match what it recorded. The fetched
+# miniaudio source under _deps is left alone so this stays cheap.
+cache="$BUILD_DIR/CMakeCache.txt"
+if [ -f "$cache" ]; then
+  cached_sidplayfp="$(sed -n 's/^SIDPLAYFP_VERSION:INTERNAL=//p' "$cache" | head -1)"
+  cached_residfp="$(sed -n 's/^LIBRESIDFP_VERSION:INTERNAL=//p' "$cache" | head -1)"
+  if [ "$cached_sidplayfp" != "$sidplayfp_version" ] || [ "$cached_residfp" != "$residfp_version" ]; then
+    echo "Library versions changed since the last configure (was ${cached_sidplayfp:-none} / ${cached_residfp:-none}). Clearing the CMake cache."
+    rm -rf "$BUILD_DIR/CMakeCache.txt" "$BUILD_DIR/CMakeFiles"
+  fi
+fi
+
+cmake -S "$ROOT_DIR/native/sidfpbridge" -B "$BUILD_DIR" -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build "$BUILD_DIR" --config Release
+
+mkdir -p "$PUBLISH_NATIVE_DIR"
+
+# CMake emits libsidfpbridge.dll on MinGW; the managed resolver looks for sidfpbridge.dll.
+if [ -f "$BUILD_DIR/libsidfpbridge.dll" ]; then
+  cp "$BUILD_DIR/libsidfpbridge.dll" "$PUBLISH_NATIVE_DIR/sidfpbridge.dll"
+elif [ -f "$BUILD_DIR/sidfpbridge.dll" ]; then
+  cp "$BUILD_DIR/sidfpbridge.dll" "$PUBLISH_NATIVE_DIR/sidfpbridge.dll"
+else
+  echo "Build produced no sidfpbridge DLL in $BUILD_DIR" >&2
+  exit 1
+fi
+
+# Copy common runtime dependencies when they are installed dynamically.
+for dll in \
+  "$PREFIX"/bin/libsidplayfp*.dll \
+  "$PREFIX"/bin/libresidfp*.dll \
+  "$PREFIX"/bin/libgcc_s_seh-1.dll \
+  "$PREFIX"/bin/libstdc++-6.dll \
+  "$PREFIX"/bin/libwinpthread-1.dll; do
+  if [ -e "$dll" ]; then
+    cp "$dll" "$PUBLISH_NATIVE_DIR/"
+  fi
+done
+
+echo "Native bridge copied to: $PUBLISH_NATIVE_DIR"
+ls -1 "$PUBLISH_NATIVE_DIR"
+echo
+echo "Next, from PowerShell: ./scripts/build-dotnet.ps1"
+echo "(it rebuilds bin/ from scratch and re-copies these DLLs itself, so the order is safe)"
