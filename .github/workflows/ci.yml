@@ -13,13 +13,13 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      # xa assembles libsidplayfp's generated 6502 code; the rest is the autotools
-      # chain the bootstrap script needs.
+      # The xa65 package provides /usr/bin/xa, which assembles libsidplayfp's
+      # generated 6502 code; the rest is the autotools chain the bootstrap needs.
       - name: Install build tools
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            autoconf automake libtool pkg-config xa ninja-build
+            autoconf automake libtool pkg-config xa65 ninja-build
 
       # The two library refs are pinned inside the bootstrap script, so keying the
       # cache on that script invalidates it exactly when the pins move.

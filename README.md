@@ -169,7 +169,8 @@ cd /mnt/c/Projects/SidFpNet10Player
 dotnet run --project tests/SidFpNet10Player.Checks -- /mnt/c/C64/C64Music/<some>.sid
 ```
 
-You need `autoconf automake libtool pkg-config xa ninja-build` and a .NET 10 SDK.
+You need `autoconf automake libtool pkg-config xa65 ninja-build` and a .NET 10 SDK.
+The `xa65` package is what provides `/usr/bin/xa`.
 
 A practical local source-build flow is:
 
@@ -247,6 +248,7 @@ property of the app itself.
 
 `build-release.ps1` runs the same checks against the payload it is about to
 package, and refuses to package if the native bridge is older than its sources.
+A GitHub Actions workflow runs the Linux build and the checks on every push.
 
 ## NuGet
 
@@ -259,7 +261,7 @@ only managed version to keep current is the .NET SDK itself.
 - The realtime audio callback stays native, and does no locking, allocation or emulation. A render thread fills a lock-free ring buffer and the callback only copies out of it, so a UI frame can never stall the audio device. Underruns are counted and shown on the debug line.
 - The main TUI uses fixed-position drawing to avoid scroll/flicker.
 - The configuration screen exposes the current runtime libsidplayfp/ReSIDfp options wired through the native bridge.
-- Prerendering and seeking are implemented: `K` renders the tune into a PCM/WAV cache, `M` switches playback to it, and `←/→` seek inside it.
+- Loading a tune prerenders it into memory so `M` and `←/→` work immediately. `K` additionally writes a WAV and tells you where; nothing is written to disk otherwise.
 - The bridge and the managed app share a settings struct passed by raw pointer, so they must be rebuilt together. `sidfp_abi_version` plus a struct-size check make a mismatch fail at startup with a clear message instead of corrupting memory.
 - miniaudio is pinned to tag `0.11.25`. A branch ref made every CMake configure hit the network and fail when offline.
 - HVSC text and PSID header strings are ISO-8859-1, not UTF-8. Decoding them as UTF-8 turns every accented character into a replacement character, so the encoding is stated explicitly wherever they are read.
