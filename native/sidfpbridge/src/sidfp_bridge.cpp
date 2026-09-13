@@ -1391,6 +1391,7 @@ namespace
                     else
                     {
                         std::vector<int16_t> temp;
+                        std::vector<int16_t> mixBuffer;
                         temp.reserve(static_cast<size_t>(std::min<uint64_t>(totalSamples, 48000ull * static_cast<uint64_t>(channels_))));
 
                         {
@@ -1426,8 +1427,15 @@ namespace
                                 if (producedFrames == 0)
                                     break;
 
+                                // Grow only when needed, and do not re-zero. This
+                                // allocated and zero-filled a fresh buffer on every
+                                // inner iteration of a render that runs thousands of
+                                // them. mix() writes what it reports, and nothing
+                                // reads beyond mixedSamples.
                                 const size_t capacity = static_cast<size_t>(producedFrames) * static_cast<size_t>(channels_) + 64u;
-                                std::vector<int16_t> mixBuffer(capacity, 0);
+                                if (mixBuffer.size() < capacity)
+                                    mixBuffer.resize(capacity);
+
                                 unsigned int mixedSamples = renderEngine.mix(mixBuffer.data(), static_cast<unsigned int>(producedFrames));
                                 if (mixedSamples > mixBuffer.size())
                                 {
