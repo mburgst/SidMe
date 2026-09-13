@@ -261,6 +261,15 @@ property of the app itself.
 package, and refuses to package if the native bridge is older than its sources.
 A GitHub Actions workflow runs the Linux build and the checks on every push.
 
+The screen itself is checked with `scripts/tui-drive.sh`, which runs the real app
+in a tmux pty at a chosen size, sends keys to it, and prints what it actually
+painted. That is how the layout is verified at awkward sizes without a human
+watching:
+
+```bash
+./scripts/tui-drive.sh 80 25 C Down Down
+```
+
 ## NuGet
 
 There are none. The managed project has no `PackageReference` and restores an

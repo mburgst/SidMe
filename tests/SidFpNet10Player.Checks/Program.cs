@@ -503,21 +503,30 @@ Check("sustained playback under heavy UI polling stays free of buffer underruns"
     // opens a stream, especially with several devices already opened and closed in
     // this process. What matters is that none accumulate afterwards.
     Thread.Sleep(500);
-    AudioDebugInfo settled = player.AudioDebug;
+    AudioDebugInfo settled = player.AudioDebug with { CurrentTimeAtSample = player.CurrentTime };
 
     Thread.Sleep(2500);
     stop.Set();
     if (!poller.Join(5000))
         return false;   // never let the poller outlive the player it is calling into
 
-    AudioDebugInfo info = player.AudioDebug;
+    AudioDebugInfo info = player.AudioDebug with { CurrentTimeAtSample = player.CurrentTime };
     uint during = info.Underruns - settled.Underruns;
+
+    // The reported clock must track what has been HEARD. engine_.timeMs() is
+    // emulated time, i.e. the last sample rendered, and the ring holds over a
+    // second of it, so without the buffered-lead subtraction this runs ahead.
+    TimeSpan playedByClock = info.CurrentTimeAtSample - settled.CurrentTimeAtSample;
+    TimeSpan wallElapsed = TimeSpan.FromMilliseconds(2500);
+    TimeSpan drift = (playedByClock - wallElapsed).Duration();
+    Console.WriteLine($"          clock advanced {playedByClock.TotalSeconds:0.00}s over {wallElapsed.TotalSeconds:0.00}s wall, drift {drift.TotalSeconds:0.00}s");
     Console.WriteLine($"          buffered={info.QueueSamples} samples, underruns {settled.Underruns} at start then +{during}, callbacks={info.CallbackCount}");
 
     return during == 0
         && info.CallbackCount > settled.CallbackCount
-        && info.QueueSamples > 10_000;
-}, "no new underruns during 2.5 seconds of steady playback, with the ring staying well ahead");
+        && info.QueueSamples > 10_000
+        && drift < TimeSpan.FromMilliseconds(600);
+}, "no new underruns over 2.5 s, the ring stays ahead, and the clock tracks wall time");
 
 // ------------------------------------------------------------------- cache render
 Section("PCM cache render");

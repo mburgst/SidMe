@@ -13,6 +13,12 @@ public sealed record AudioDebugInfo(
     uint Underruns,
     string LastError)
 {
+    /// <summary>
+    /// Filled by callers that want the playback clock sampled alongside the rest,
+    /// so the two cannot drift apart between reads. Not part of the native struct.
+    /// </summary>
+    public TimeSpan CurrentTimeAtSample { get; init; }
+
     public static AudioDebugInfo Empty { get; } = new(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, string.Empty);
 
     public string ToShortString() =>
