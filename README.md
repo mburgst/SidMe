@@ -25,14 +25,20 @@ scripts/                       Windows/MSYS2 + Unix helper scripts
 The two native libraries are pinned, and they have to move together:
 
 ```text
-libresidfp    v1.2.2
+libresidfp    v1.2.3
 libsidplayfp  v3.1.1
 ```
 
-Do not build against libresidfp `main`. After v1.2.2 it replaced
-`enableOld6581caps(bool)` with `set6581caps(CapsType)`, and libsidplayfp still
-calls the old one unconditionally, so `main` does not compile against any
-released libsidplayfp.
+Both are the newest releases. Do not build against libresidfp `main`: after the
+1.2 line it replaced `enableOld6581caps(bool)` with `set6581caps(CapsType)`.
+libsidplayfp `master` has since adopted `set6581caps` and deprecated the old
+call, but no libsidplayfp release carries that yet, so libresidfp `main` still
+does not compile against v3.1.1.
+
+That pin lifts when libsidplayfp 3.2 ships. Its `master` already adds the 330pF
+caps and noise-level tunables, SID version 5 support with up to fifteen panned
+chips, and linear mixer gains above three chips. Worth revisiting then; all of it
+would need new settings wired through the bridge.
 
 libsidplayfp 3.1 added three ReSIDfp tunables (DAC leakage, 6581 wave offset,
 DC-blocker resistance). It only forwards them when it was itself built against
@@ -122,7 +128,7 @@ previous ref fails in confusing ways.
 To try different versions:
 
 ```bash
-LIBRESIDFP_REF=v1.2.2 LIBSIDPLAYFP_REF=v3.1.1 ./scripts/bootstrap-libsidplayfp-msys2.sh
+LIBRESIDFP_REF=v1.2.3 LIBSIDPLAYFP_REF=v3.1.1 ./scripts/bootstrap-libsidplayfp-msys2.sh
 ```
 
 ## Windows: build native bridge

@@ -6,10 +6,11 @@ set -euo pipefail
 #
 # The two refs are PINNED and must be upgraded together:
 #
-#   libresidfp v1.2.2 is the newest tag that still exports enableOld6581caps(bool).
-#   Anything after it (main, the future 1.3.0) replaced that with set6581caps(CapsType),
-#   and libsidplayfp still calls enableOld6581caps unconditionally, so main does not
-#   compile against any released libsidplayfp.
+#   libresidfp v1.2.3 is the newest release on the 1.2 line. It still exports
+#   enableOld6581caps(bool), which every RELEASED libsidplayfp calls. libresidfp main
+#   (the future 1.3.0) replaced that with set6581caps(CapsType); libsidplayfp master
+#   has since adopted set6581caps, but has no release carrying it yet, so pairing
+#   libresidfp main with libsidplayfp v3.1.1 still does not compile.
 #
 #   libsidplayfp v3.1.1 added the dacLeakage / offset6581 / dcbRes tunables. It only
 #   forwards them to ReSIDfp when it was itself built against libresidfp >= 1.2 --
@@ -18,7 +19,7 @@ set -euo pipefail
 #
 # Override with:  LIBRESIDFP_REF=... LIBSIDPLAYFP_REF=... ./scripts/bootstrap-libsidplayfp-msys2.sh
 
-LIBRESIDFP_REF="${LIBRESIDFP_REF:-v1.2.2}"
+LIBRESIDFP_REF="${LIBRESIDFP_REF:-v1.2.3}"
 LIBSIDPLAYFP_REF="${LIBSIDPLAYFP_REF:-v3.1.1}"
 PREFIX="${SIDFP_PREFIX:-/ucrt64}"
 WORK_DIR="${SIDFP_WORK:-${1:-$HOME}}"

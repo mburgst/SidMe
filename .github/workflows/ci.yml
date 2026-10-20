@@ -11,7 +11,7 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       # The xa65 package provides /usr/bin/xa, which assembles libsidplayfp's
       # generated 6502 code; the rest is the autotools chain the bootstrap needs.
@@ -25,7 +25,7 @@ jobs:
       # cache on that script invalidates it exactly when the pins move.
       - name: Cache libsidplayfp and libresidfp
         id: sidfp-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.local/sidfp
           key: sidfp-${{ runner.os }}-${{ hashFiles('scripts/bootstrap-libsidplayfp-unix.sh') }}
@@ -37,7 +37,7 @@ jobs:
       - name: Build the native bridge
         run: ./scripts/build-native-unix.sh
 
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@v6
         with:
           global-json-file: global.json
 
