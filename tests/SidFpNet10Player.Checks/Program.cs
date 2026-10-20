@@ -74,13 +74,20 @@ try
 {
     using (new SidPlayer(roms)) { }
 }
-catch (InvalidOperationException ex)
+// DllNotFoundException when the bridge is absent from this project's output,
+// EntryPointNotFound when it predates an export, InvalidOperationException for a
+// version or struct-size mismatch. All three mean the same thing to the reader.
+catch (Exception ex) when (ex is InvalidOperationException or DllNotFoundException or EntryPointNotFoundException)
 {
     Console.WriteLine();
     Console.ForegroundColor = ConsoleColor.Red;
     Console.WriteLine("Cannot create a player: " + ex.Message);
     Console.ResetColor();
-    Console.WriteLine("Build the native bridge and the managed app together, then run this again.");
+    Console.WriteLine("Build the native bridge FIRST, then the managed app:");
+    Console.WriteLine("  ./scripts/build-native-unix.sh      (or build-native-msys2.sh on Windows)");
+    Console.WriteLine($"  dotnet build {Path.Combine("tests", "SidFpNet10Player.Checks")}");
+    Console.WriteLine("The bridge is copied into this project's output by a post-build step, so");
+    Console.WriteLine("building the checks before the bridge exists leaves nothing to load.");
     return 2;
 }
 
