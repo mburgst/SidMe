@@ -139,7 +139,7 @@ function Copy-WindowsNativeDependencies([string]$nativeOut) {
     # sources produces an app that aborts on the downloader's machine.
     $bridgeBuilt = (Get-Item (Join-Path $nativeOut "sidfpbridge.dll")).LastWriteTime
     $newestSource = Get-ChildItem (Join-Path $root "native/sidfpbridge") -Recurse -File |
-        Where-Object { $_.Extension -in ".cpp", ".h", ".txt" } |
+        Where-Object { $_.Extension -in ".c", ".cpp", ".h", ".txt" } |
         Sort-Object LastWriteTime -Descending |
         Select-Object -First 1
 

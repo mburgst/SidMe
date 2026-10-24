@@ -34,20 +34,23 @@ if [ -f "$cache" ]; then
   fi
 fi
 
-cmake -S "$ROOT_DIR/native/sidfpbridge" -B "$BUILD_DIR" -G Ninja -DCMAKE_BUILD_TYPE=Release
+# SIDFP_WERROR=ON turns compiler warnings into errors, as CI does.
+cmake -S "$ROOT_DIR/native/sidfpbridge" -B "$BUILD_DIR" -G Ninja -DCMAKE_BUILD_TYPE=Release -DSIDFP_WERROR="${SIDFP_WERROR:-OFF}"
 cmake --build "$BUILD_DIR" --config Release
 
 mkdir -p "$PUBLISH_NATIVE_DIR"
 
 # CMake emits libsidfpbridge.dll on MinGW; the managed resolver looks for sidfpbridge.dll.
 if [ -f "$BUILD_DIR/libsidfpbridge.dll" ]; then
-  cp "$BUILD_DIR/libsidfpbridge.dll" "$PUBLISH_NATIVE_DIR/sidfpbridge.dll"
+  built="$BUILD_DIR/libsidfpbridge.dll"
 elif [ -f "$BUILD_DIR/sidfpbridge.dll" ]; then
-  cp "$BUILD_DIR/sidfpbridge.dll" "$PUBLISH_NATIVE_DIR/sidfpbridge.dll"
+  built="$BUILD_DIR/sidfpbridge.dll"
 else
   echo "Build produced no sidfpbridge DLL in $BUILD_DIR" >&2
   exit 1
 fi
+"$ROOT_DIR/scripts/check-bridge-exports.sh" "$built"
+cp "$built" "$PUBLISH_NATIVE_DIR/sidfpbridge.dll"
 
 # Copy common runtime dependencies when they are installed dynamically.
 for dll in \

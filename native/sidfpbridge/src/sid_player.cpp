@@ -1,0 +1,717 @@
+#include "sid_player.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cstring>
+#include <exception>
+#include <stdexcept>
+#include <utility>
+
+#include <sidplayfp/SidInfo.h>
+#include <sidplayfp/SidTune.h>
+#include <sidplayfp/SidTuneInfo.h>
+#include <sidplayfp/sidbuilder.h>
+
+#include "tune_info.h"
+
+namespace sidfp::detail
+{
+    namespace
+    {
+        /// subtune <= 0 means the tune's start song. Rejects rather than letting
+        /// SidTune::selectSong clamp: that silently replaces an out-of-range
+        /// request with the start song and returns it, never 0, so a check on its
+        /// return value can never fire and a bad index used to report success
+        /// while a different song played.
+        bool resolveSubtune(const SidTuneInfo& info, int32_t subtune, unsigned int& resolved)
+        {
+            resolved = subtune <= 0 ? info.startSong() : static_cast<unsigned int>(subtune);
+            return resolved != 0 && resolved <= info.songs();
+        }
+    }
+
+    SidFpPlayer::SidFpPlayer(int sampleRate, bool stereo, RomImages roms)
+        : format_{sampleRate > 0 ? sampleRate : 48000, stereo ? 2 : 1},
+          roms_(std::move(roms)),
+          cache_(format_)
+    {
+        recreateBuilder();
+        roms_.applyTo(engine_);
+
+        const int result = audio_.init(format_, &SidFpPlayer::audioCallback, this);
+        lastDeviceStartResult_.store(result, std::memory_order_release);
+        if (result != 0)
+            throw std::runtime_error("miniaudio could not open an output device (ma_device_init returned " + std::to_string(result) + ").");
+
+        // miniaudio's worker thread holds the device from init until uninit. If
+        // anything after it throws, the constructor never completes, so the
+        // destructor never runs, and sidfp_create's catch returns null while
+        // operator delete reclaims storage that thread is still reading. Release
+        // the device before letting the exception out.
+        try
+        {
+            pcmThreadRun_.store(true, std::memory_order_release);
+            pcmThread_ = std::thread(&SidFpPlayer::pcmThreadMain, this);
+        }
+        catch (...)
+        {
+            pcmThreadRun_.store(false, std::memory_order_release);
+            audio_.uninit();
+            throw;
+        }
+    }
+
+    SidFpPlayer::~SidFpPlayer()
+    {
+        cache_.cancel();
+        stopDevice();
+
+        // Stop the producer before anything it touches goes away.
+        pcmThreadRun_.store(false, std::memory_order_release);
+        if (pcmThread_.joinable())
+            pcmThread_.join();
+
+        audio_.uninit();
+    }
+
+    int SidFpPlayer::loadMemory(const uint8_t* sidData, int32_t sidDataLength, int32_t subtune)
+    {
+        cache_.cancel();
+        cache_.clear();
+        stopDevice();
+        std::lock_guard<std::recursive_mutex> guard(mutex_);
+
+        if (sidData == nullptr || sidDataLength <= 0)
+            return fail("No SID data was supplied.", -10);
+
+        // Refuse before copying. libsidplayfp caps a tune at 65662 bytes, so a
+        // mis-named large file was duplicated into the process only to be
+        // rejected, and the copy was never released.
+        if (sidDataLength > MaxSidDataLength)
+            return fail("File is far too large to be a SID tune.", -17);
+
+        resetRuntimeState();
+        tuneLoaded_ = false;
+
+        // Detach the previous tune before loading the next one.
+        //
+        // sidbuilder::remove() is not callable: class sidbuilder carries no
+        // SID_EXTERN, so none of its out-of-line members are exported from the
+        // DLL and linking against remove() fails. Note also that this does NOT
+        // release the installed SIDs -- Player::load returns immediately for a
+        // null tune. The engine keeps its sidemu pointers until the next
+        // Player::config, which is why builders are retired rather than freed.
+        engine_.load(nullptr);
+
+        currentSidData_.assign(sidData, sidData + sidDataLength);
+
+        // Frees the copy on any failure below. clear() would keep the capacity,
+        // so the rejected file stayed resident for the life of the handle.
+        struct DataGuard
+        {
+            std::vector<uint8_t>* data;
+            bool keep = false;
+            ~DataGuard() { if (!keep) std::vector<uint8_t>().swap(*data); }
+        } dataGuard{&currentSidData_};
+
+        tune_ = std::make_unique<SidTune>(currentSidData_.data(), static_cast<uint_least32_t>(currentSidData_.size()));
+        if (!tune_->getStatus())
+            return fail(tune_->statusString(), -11);
+
+        const SidTuneInfo* info = tune_->getInfo();
+        if (info == nullptr)
+            return fail("SidTune returned no metadata.", -12);
+
+        unsigned int requested = 0;
+        if (!resolveSubtune(*info, subtune, requested))
+            return fail("Invalid subtune selection.", -16);
+
+        currentSubtune_ = tune_->selectSong(requested);
+
+        const int result = loadAndConfigure(-13);
+        if (result < 0)
+            return result;
+
+        tuneLoaded_ = true;
+        dataGuard.keep = true;
+        lastError_.clear();
+        return 0;
+    }
+
+    int SidFpPlayer::getTuneInfo(SidFpTuneInfo* target)
+    {
+        std::lock_guard<std::recursive_mutex> guard(mutex_);
+
+        if (target == nullptr)
+            return fail("SidFpTuneInfo target was null.", -20);
+
+        std::memset(target, 0, sizeof(SidFpTuneInfo));
+
+        if (!tune_ || !tuneLoaded_)
+            return 0;
+
+        const SidTuneInfo* info = tune_->getInfo();
+        if (info == nullptr)
+            return fail("SidTune returned no active tune info.", -21);
+
+        fillTuneInfo(*target, *tune_, *info, engine_.info());
+        return 0;
+    }
+
+    int SidFpPlayer::play()
+    {
+        {
+            std::lock_guard<std::recursive_mutex> guard(mutex_);
+
+            if (!tune_ || !tuneLoaded_)
+                return fail("No SID tune is loaded.", -30);
+
+            if (cache_.playbackActive())
+            {
+                if (!cache_.hasSamples())
+                    return fail("PCM cache is empty. Start cache rendering first.", -33);
+            }
+            else
+            {
+                // Prime the ring synchronously before the device starts. One chunk
+                // is only about 20 ms and the first few callbacks drained it before
+                // the render thread had woken, which showed up as startup
+                // underruns. Fill to PcmPrimeSamples instead.
+                //
+                // This is also where a dead engine is caught: if libsidplayfp is
+                // not producing PCM, play() fails here rather than reporting
+                // Playing while the device emits silence.
+                std::vector<int16_t> primer;
+                while (pcmRing_.available() < PcmPrimeSamples)
+                {
+                    if (!renderLive(primer))
+                        return -32;
+                    if (pcmRing_.write(primer.data(), primer.size()) < primer.size())
+                        break;
+                }
+            }
+
+            playing_.store(true, std::memory_order_release);
+        }
+
+        const int result = audio_.start();
+        lastDeviceStartResult_.store(result, std::memory_order_release);
+        if (result != 0)
+        {
+            playing_.store(false, std::memory_order_release);
+            return fail("ma_device_start failed.", -31);
+        }
+
+        return 0;
+    }
+
+    int SidFpPlayer::pause()
+    {
+        stopDevice();
+        return 0;
+    }
+
+    int SidFpPlayer::stop()
+    {
+        stopDevice();
+        std::lock_guard<std::recursive_mutex> guard(mutex_);
+        clearQueue();
+        cache_.setPlayback(false);
+        cache_.rewind();
+
+        if (tune_ && tuneLoaded_ && !engine_.reset())
+            return fail(engine_.error(), -40);
+
+        return 0;
+    }
+
+    int SidFpPlayer::setSubtune(int32_t subtune)
+    {
+        cache_.cancel();
+        cache_.clear();
+        stopDevice();
+        std::lock_guard<std::recursive_mutex> guard(mutex_);
+
+        if (!tune_ || !tuneLoaded_)
+            return fail("No SID tune is loaded.", -50);
+
+        resetRuntimeState();
+
+        const SidTuneInfo* info = tune_->getInfo();
+        if (info == nullptr)
+            return fail("SidTune returned no metadata.", -53);
+
+        unsigned int requested = 0;
+        if (!resolveSubtune(*info, subtune, requested))
+            return fail("Invalid subtune selection.", -51);
+
+        currentSubtune_ = tune_->selectSong(requested);
+
+        // A failed reload leaves the engine without a tune, so stop claiming one.
+        // This path used to keep tuneLoaded_ true, unlike a failed load or a failed
+        // settings change, and play() then rendered from the emptied engine.
+        const int result = loadAndConfigure(-52);
+        if (result < 0)
+        {
+            tuneLoaded_ = false;
+            return result;
+        }
+
+        lastError_.clear();
+        return 0;
+    }
+
+    int SidFpPlayer::isPlaying() const
+    {
+        return playing_.load(std::memory_order_acquire) ? 1 : 0;
+    }
+
+    uint32_t SidFpPlayer::timeMs() const
+    {
+        if (cache_.playbackActive())
+            return cache_.positionMs();
+
+        std::lock_guard<std::recursive_mutex> guard(mutex_);
+
+        // engine_.timeMs() is emulated C64 time, so it is the timestamp of the
+        // last sample written into the ring, not the last one played. With a ring
+        // holding over a second of audio the displayed clock would run that far
+        // ahead of what is audible.
+        const uint32_t rendered = engine_.timeMs();
+        const uint32_t buffered = format_.samplesToMs(static_cast<uint64_t>(pcmRing_.available()));
+        return rendered > buffered ? rendered - buffered : 0u;
+    }
+
+    void SidFpPlayer::setVolume(float volume)
+    {
+        volume_.store(std::clamp(volume, 0.0f, 1.5f), std::memory_order_release);
+    }
+
+    int SidFpPlayer::getSettings(SidFpSettings* target)
+    {
+        if (target == nullptr)
+            return fail("SidFpSettings target was null.", -70);
+
+        std::lock_guard<std::recursive_mutex> guard(mutex_);
+        *target = settings_;
+        return 0;
+    }
+
+    int SidFpPlayer::setSettings(const SidFpSettings* source)
+    {
+        if (source == nullptr)
+            return fail("SidFpSettings source was null.", -71);
+
+        const bool wasPlaying = playing_.load(std::memory_order_acquire);
+        cache_.cancel();
+        cache_.clear();
+        stopDevice();
+
+        std::lock_guard<std::recursive_mutex> guard(mutex_);
+        settings_ = normalizeSettings(*source);
+        clearQueue();
+
+        if (tune_ && tuneLoaded_)
+        {
+            // Re-load the current tune so C64/SID model and SID emulation backend
+            // changes are applied consistently. sidbuilder::remove() is not
+            // exported from the DLL, and this call releases no SIDs anyway; the
+            // retired-builder list is what keeps that safe.
+            engine_.load(nullptr);
+            tuneLoaded_ = false;
+            recreateBuilder();
+
+            const int result = loadAndConfigure(-72);
+            if (result < 0)
+                return result;
+
+            tuneLoaded_ = true;
+        }
+
+        lastError_.clear();
+        if (wasPlaying)
+            return play();
+
+        return 0;
+    }
+
+    int SidFpPlayer::startCacheRender(uint32_t targetMs, const char* wavPath)
+    {
+        cache_.cancel();
+
+        CacheRenderJob job;
+        job.wavPath = wavPath != nullptr ? wavPath : "";
+
+        {
+            std::lock_guard<std::recursive_mutex> guard(mutex_);
+            if (!tune_ || !tuneLoaded_ || currentSidData_.empty())
+                return fail("No SID tune is loaded.", -80);
+
+            job.sidData = currentSidData_;
+            job.roms = roms_;
+            job.settings = settings_;
+            job.subtune = currentSubtune_;
+        }
+
+        if (targetMs < 1000)
+            targetMs = 180000;
+        // Clamp upwards too. targetMs is uint32, so an unclamped value asks for
+        // roughly 800 GB of int16 samples and thrashes the machine until the
+        // worker's bad_alloc handler finally reports failure.
+        if (targetMs > MaxCacheRenderMs)
+            targetMs = MaxCacheRenderMs;
+
+        const uint64_t totalSamples = (static_cast<uint64_t>(targetMs) * static_cast<uint64_t>(format_.sampleRate) * static_cast<uint64_t>(format_.channels)) / 1000ull;
+        if (totalSamples == 0)
+            return fail("Invalid PCM cache target length.", -81);
+
+        job.targetMs = targetMs;
+        job.totalSamples = totalSamples;
+
+        if (!cache_.start(std::move(job)))
+            return fail("Could not start the PCM cache render thread.", -85);
+
+        lastError_.clear();
+        return 0;
+    }
+
+    int SidFpPlayer::cancelCache()
+    {
+        cache_.cancel();
+        cache_.setPlayback(false);
+        return 0;
+    }
+
+    int SidFpPlayer::getCacheInfo(SidFpCacheInfo* target)
+    {
+        if (target == nullptr)
+            return fail("SidFpCacheInfo target was null.", -82);
+
+        std::memset(target, 0, sizeof(SidFpCacheInfo));
+        cache_.fillInfo(*target);
+        return 0;
+    }
+
+    int SidFpPlayer::seekCacheMs(uint32_t positionMs)
+    {
+        if (!cache_.seekMs(positionMs))
+            return fail("PCM cache is empty. Start cache rendering first.", -83);
+
+        return 0;
+    }
+
+    int SidFpPlayer::setCachePlayback(int enabled)
+    {
+        if (!cache_.setPlayback(enabled != 0))
+            return fail("PCM cache is empty. Start cache rendering first.", -84);
+
+        return 0;
+    }
+
+    int SidFpPlayer::getDebugInfo(SidFpDebugInfo* target)
+    {
+        if (target == nullptr)
+            return fail("SidFpDebugInfo target was null.", -60);
+
+        std::lock_guard<std::recursive_mutex> guard(mutex_);
+        std::memset(target, 0, sizeof(SidFpDebugInfo));
+
+        target->callbackCount = callbackCount_.load(std::memory_order_acquire);
+        target->renderChunkCount = renderChunkCount_.load(std::memory_order_acquire);
+        target->lastPlayFrames = lastPlayFrames_.load(std::memory_order_acquire);
+        target->lastMixedSamples = lastMixedSamples_.load(std::memory_order_acquire);
+        target->lastBufferBytes = lastBufferBytes_.load(std::memory_order_acquire);
+        target->lastDeviceStartResult = lastDeviceStartResult_.load(std::memory_order_acquire);
+        target->playing = isPlaying();
+        target->installedSids = engine_.installedSIDs();
+        target->queueSamples = static_cast<uint32_t>(std::min<std::size_t>(pcmRing_.available(), UINT32_MAX));
+        target->underruns = static_cast<uint32_t>(std::min<uint64_t>(underrunCount_.load(std::memory_order_acquire), UINT32_MAX));
+        lastError_.copyTo(target->lastError);
+
+        return 0;
+    }
+
+    const char* SidFpPlayer::lastError() const
+    {
+        return lastError_.c_str();
+    }
+
+    void SidFpPlayer::reportException(const char* what) noexcept
+    {
+        if (what != nullptr && *what != '\0')
+            lastError_.set("Native exception: ", what);
+        else
+            lastError_.set("Unknown native exception.");
+    }
+
+    void SidFpPlayer::audioCallback(void* user, int16_t* out, uint32_t frameCount)
+    {
+        static_cast<SidFpPlayer*>(user)->fillDeviceBuffer(out, frameCount);
+    }
+
+    void SidFpPlayer::fillDeviceBuffer(int16_t* out, uint32_t frameCount)
+    {
+        callbackCount_.fetch_add(1, std::memory_order_acq_rel);
+
+        const size_t requestedSamples = static_cast<size_t>(frameCount) * static_cast<size_t>(format_.channels);
+        std::memset(out, 0, requestedSamples * sizeof(int16_t));
+
+        if (!playing_.load(std::memory_order_acquire))
+            return;
+
+        const float volume = volume_.load(std::memory_order_acquire);
+
+        if (cache_.playbackActive())
+        {
+            if (cache_.fill(out, requestedSamples, volume).reachedEnd)
+            {
+                playing_.store(false, std::memory_order_release);
+                endOfStream_.store(true, std::memory_order_release);
+            }
+            return;
+        }
+
+        // Realtime section: two atomics and a memcpy. No lock, no allocation, no
+        // emulation. The render thread keeps the ring fed.
+        const size_t read = pcmRing_.read(out, requestedSamples);
+        if (read < requestedSamples)
+            underrunCount_.fetch_add(1, std::memory_order_acq_rel);
+
+        if (volume != 1.0f)
+        {
+            for (size_t i = 0; i < read; i++)
+                out[i] = scaleSample(out[i], volume);
+        }
+
+        // Anything not filled stays as the silence memset above, so an underrun
+        // is a short gap rather than a stalled device.
+    }
+
+    /// Producer for pcmRing_. Runs for the life of the player and idles unless
+    /// the engine is actually the live audio source.
+    void SidFpPlayer::pcmThreadMain()
+    {
+        std::vector<int16_t> chunk;
+
+        while (pcmThreadRun_.load(std::memory_order_acquire))
+        {
+            bool rendered = false;
+            bool wanted = false;
+
+            // An exception leaving a std::thread's function calls std::terminate,
+            // which takes the whole .NET process with it. Every export is guarded;
+            // this thread must be too. bad_alloc from the chunk buffers is the
+            // realistic case. It ends playback the way a render failure does.
+            try
+            {
+                {
+                    std::lock_guard<std::recursive_mutex> guard(mutex_);
+
+                    // Re-checked under the lock: every mutation path clears
+                    // playing_ before taking this mutex, so once it holds it this
+                    // thread cannot append stale audio to a ring that was just
+                    // flushed.
+                    wanted = playing_.load(std::memory_order_acquire)
+                        && !cache_.playbackActive()
+                        && tune_ && tuneLoaded_;
+
+                    if (wanted && pcmRing_.space() >= PcmChunkHeadroom)
+                    {
+                        if (renderLive(chunk))
+                        {
+                            pcmRing_.write(chunk.data(), chunk.size());
+                            rendered = true;
+                        }
+                        else
+                        {
+                            // renderLive already recorded why.
+                            playing_.store(false, std::memory_order_release);
+                            endOfStream_.store(true, std::memory_order_release);
+                        }
+                    }
+                }
+
+                // Release the output device once playback has ended by itself.
+                // Without this it stayed in the started state forever, holding the
+                // stream open and, on Windows, the raised timer resolution.
+                if (endOfStream_.exchange(false, std::memory_order_acq_rel)
+                    && !playing_.load(std::memory_order_acquire))
+                {
+                    std::lock_guard<std::recursive_mutex> guard(mutex_);
+                    if (!playing_.load(std::memory_order_acquire))
+                        stopDevice();
+                }
+            }
+            catch (const std::exception& ex)
+            {
+                reportException(ex.what());
+                playing_.store(false, std::memory_order_release);
+                endOfStream_.store(true, std::memory_order_release);
+            }
+            catch (...)
+            {
+                reportException(nullptr);
+                playing_.store(false, std::memory_order_release);
+                endOfStream_.store(true, std::memory_order_release);
+            }
+
+            // Back off hard when there is nothing to do. Sitting in the file
+            // browser used to cost 500 wakeups a second, each taking the mutex
+            // that every P/Invoke entry point also needs, with miniaudio holding
+            // the system timer at 1 ms resolution the whole time.
+            if (!rendered)
+                std::this_thread::sleep_for(std::chrono::milliseconds(wanted ? 2 : 25));
+        }
+    }
+
+    bool SidFpPlayer::renderLive(std::vector<int16_t>& output)
+    {
+        renderChunkCount_.fetch_add(1, std::memory_order_acq_rel);
+
+        const int bufferBytes = engine_.getBufSize(RenderCyclesPerChunk);
+        lastBufferBytes_.store(bufferBytes, std::memory_order_release);
+        if (bufferBytes <= 0)
+        {
+            lastError_.set("libsidplayfp returned no mixer buffer size.");
+            return false;
+        }
+
+        RenderStats stats;
+        const RenderStatus status = renderChunk(engine_, format_.channels, renderBuffer_, output, &stats);
+        lastPlayFrames_.store(stats.lastPlayFrames, std::memory_order_release);
+        lastMixedSamples_.store(stats.lastMixedSamples, std::memory_order_release);
+
+        switch (status)
+        {
+            case RenderStatus::Ok:
+                return true;
+            case RenderStatus::PlayFailed:
+                lastError_.set(engine_.error());
+                return false;
+            case RenderStatus::MixOverrun:
+                lastError_.set("libsidplayfp mixed more samples than the allocated buffer.");
+                return false;
+            case RenderStatus::Empty:
+                lastError_.set("libsidplayfp produced zero PCM samples. Check installed SID emulation and config/load order.");
+                return false;
+        }
+
+        return false;
+    }
+
+    void SidFpPlayer::recreateBuilder()
+    {
+        if (activeEmulationEngine_ == settings_.emulationEngine && builder_)
+            return;
+
+        // Do not destroy the outgoing builder here. libsidplayfp's Player keeps
+        // raw sidemu pointers owned by it, and engine_.load(nullptr) does not
+        // release them: Player::load returns immediately for a null tune. They
+        // are released by the next Player::config, which starts with
+        // sidRelease() -> s->builder()->unlock(s) and so dereferences both the
+        // emu and the builder. Freeing it now is a use-after-free on the next
+        // config. Retire it instead and drop it once a config has installed
+        // emus from the new builder.
+        if (builder_)
+            retiredBuilders_.push_back(std::move(builder_));
+
+        builder_ = createSidBuilder(settings_);
+        activeEmulationEngine_ = settings_.emulationEngine;
+    }
+
+    // Frees retired builders the engine has actually let go of, rather than
+    // assuming a successful config() released them. sidbuilder::usedDevices() is
+    // inline in the public header, and sidbuilder::unlock() erases the emu from
+    // that list, so a count of zero is exactly "nothing points here any more".
+    void SidFpPlayer::releaseUnusedBuilders()
+    {
+        retiredBuilders_.erase(
+            std::remove_if(
+                retiredBuilders_.begin(),
+                retiredBuilders_.end(),
+                [](const std::unique_ptr<sidbuilder>& builder)
+                {
+                    return builder == nullptr || builder->usedDevices() == 0;
+                }),
+            retiredBuilders_.end());
+    }
+
+    int SidFpPlayer::loadAndConfigure(int loadFailCode)
+    {
+        if (!engine_.load(tune_.get()))
+            return fail(engine_.error(), loadFailCode);
+
+        return configureEngineForLoadedTune();
+    }
+
+    int SidFpPlayer::configureEngineForLoadedTune()
+    {
+        recreateBuilder();
+
+        // The cache worker builds its builder through the same functions, so the
+        // WAV cache renders with exactly the filter/DAC settings heard live.
+        applyReSidBuilderSettings(builder_.get(), settings_);
+
+        if (!engine_.config(makeSidConfig(settings_, format_.sampleRate, builder_.get())))
+        {
+            // A failed config runs sidRelease() in its own catch, so retired
+            // builders can usually be freed here too; prune rather than leak one
+            // per failed attempt.
+            releaseUnusedBuilders();
+            return fail(engine_.error(), -14);
+        }
+
+        releaseUnusedBuilders();
+
+        // New libsidplayfp mixer API: initMixer() must happen after the tune is loaded
+        // and after config() has installed the SID emulation instances.
+        engine_.initMixer(format_.channels == 2);
+
+        if (engine_.installedSIDs() == 0)
+            return fail("libsidplayfp installed zero SID emulation devices. The selected SID emulation backend could not be installed.", -15);
+
+        const int bufferBytes = engine_.getBufSize(RenderCyclesPerChunk);
+        lastBufferBytes_.store(bufferBytes, std::memory_order_release);
+        if (bufferBytes <= 0)
+            return fail("libsidplayfp mixer did not return a usable buffer size after initMixer().", -16);
+
+        return 0;
+    }
+
+    void SidFpPlayer::stopDevice()
+    {
+        playing_.store(false, std::memory_order_release);
+        audio_.stop();
+    }
+
+    /// Drops buffered audio. Safe only after stopDevice(), because ma_device_stop
+    /// blocks until the consumer callback has returned, and because every caller
+    /// holds mutex_, which keeps the render thread out.
+    void SidFpPlayer::clearQueue()
+    {
+        pcmRing_.clear();
+    }
+
+    void SidFpPlayer::resetRuntimeState()
+    {
+        clearQueue();
+        callbackCount_.store(0, std::memory_order_release);
+        renderChunkCount_.store(0, std::memory_order_release);
+        underrunCount_.store(0, std::memory_order_release);
+        lastPlayFrames_.store(0, std::memory_order_release);
+        lastMixedSamples_.store(0, std::memory_order_release);
+        lastBufferBytes_.store(0, std::memory_order_release);
+    }
+
+    int SidFpPlayer::fail(const char* message, int code)
+    {
+        lastError_.set(message);
+        return code;
+    }
+
+    int SidFpPlayer::fail(const std::string& message, int code)
+    {
+        lastError_.set(message);
+        return code;
+    }
+}

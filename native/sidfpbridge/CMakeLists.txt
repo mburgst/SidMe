@@ -44,7 +44,14 @@ else()
 endif()
 
 add_library(sidfpbridge SHARED
-    src/sidfp_bridge.cpp
+    src/exports.cpp            # the extern "C" surface, ABI asserts, exception guard
+    src/sid_player.cpp         # SidFpPlayer: live engine, render thread, device callback
+    src/pcm_cache.cpp          # prerendered PCM cache and its worker thread
+    src/engine_setup.cpp       # settings, builders, SidConfig, ROMs, chunk rendering
+    src/tune_info.cpp          # libsidplayfp tune metadata -> SidFpTuneInfo
+    src/wav_writer.cpp
+    src/audio_output.cpp       # miniaudio playback device wrapper
+    src/miniaudio_impl.c       # the one TU that compiles miniaudio itself, as C
 )
 
 target_include_directories(sidfpbridge PRIVATE
@@ -58,14 +65,20 @@ target_link_libraries(sidfpbridge PRIVATE
     PkgConfig::LIBRESIDFP
 )
 
-# This file is the entire crash surface of the app, and it is warning-clean today.
+# This library is the entire crash surface of the app, and it is warning-clean.
+# CI turns warnings into errors so it stays that way; a local build only warns,
+# because a newer compiler on someone's machine should not stop them building.
+option(SIDFP_WERROR "Treat compiler warnings as errors" OFF)
+set(SIDFP_GCC_LIKE $<OR:$<CXX_COMPILER_ID:GNU>,$<CXX_COMPILER_ID:Clang>,$<CXX_COMPILER_ID:AppleClang>>)
 target_compile_options(sidfpbridge PRIVATE
-    $<$<OR:$<CXX_COMPILER_ID:GNU>,$<CXX_COMPILER_ID:Clang>,$<CXX_COMPILER_ID:AppleClang>>:-Wall -Wextra>
+    $<${SIDFP_GCC_LIKE}:-Wall -Wextra>
+    $<$<AND:${SIDFP_GCC_LIKE},$<BOOL:${SIDFP_WERROR}>>:-Werror>
 )
 
 # The bridge only opens a playback device and pushes int16 frames at it. Excluding
 # the decoders, encoders, resource manager, node graph and engine removes a large
-# amount of dead code from the translation unit.
+# amount of dead code. These must stay target-wide: audio_output.cpp includes the
+# same header for its declarations, and the two must agree on the configuration.
 target_compile_definitions(sidfpbridge PRIVATE
     MA_NO_DECODING
     MA_NO_ENCODING
@@ -78,8 +91,11 @@ target_compile_definitions(sidfpbridge PRIVATE
     MA_NO_ENGINE
 )
 
-# Exports are marked explicitly in sidfp_bridge.h.
+# Exports are marked explicitly in sidfp_bridge.h. The C preset matters too:
+# miniaudio is compiled as C, and without it every ma_* function would be
+# exported from the shared library on Linux and macOS.
 set_target_properties(sidfpbridge PROPERTIES
+    C_VISIBILITY_PRESET hidden
     CXX_VISIBILITY_PRESET hidden
     VISIBILITY_INLINES_HIDDEN ON
 )
@@ -101,5 +117,6 @@ if (WIN32)
 elseif(APPLE)
     target_link_libraries(sidfpbridge PRIVATE "-framework CoreAudio" "-framework AudioToolbox" "-framework AudioUnit" "-framework CoreFoundation")
 else()
-    target_link_libraries(sidfpbridge PRIVATE pthread dl m)
+    find_package(Threads REQUIRED)
+    target_link_libraries(sidfpbridge PRIVATE Threads::Threads ${CMAKE_DL_LIBS} m)
 endif()

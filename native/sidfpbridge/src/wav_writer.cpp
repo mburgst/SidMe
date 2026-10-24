@@ -1,0 +1,128 @@
+#include "wav_writer.h"
+
+#include <algorithm>
+#include <filesystem>
+#include <fstream>
+#include <system_error>
+
+namespace sidfp::detail
+{
+    namespace
+    {
+        void writeLE16(std::ofstream& stream, uint16_t value)
+        {
+            char bytes[2]
+            {
+                static_cast<char>(value & 0xff),
+                static_cast<char>((value >> 8) & 0xff)
+            };
+            stream.write(bytes, sizeof(bytes));
+        }
+
+        void writeLE32(std::ofstream& stream, uint32_t value)
+        {
+            char bytes[4]
+            {
+                static_cast<char>(value & 0xff),
+                static_cast<char>((value >> 8) & 0xff),
+                static_cast<char>((value >> 16) & 0xff),
+                static_cast<char>((value >> 24) & 0xff)
+            };
+            stream.write(bytes, sizeof(bytes));
+        }
+
+        // Close before removing: on Windows the delete fails while the handle is
+        // open, which would leave a truncated file whose header claims the full
+        // length.
+        void discard(std::ofstream& stream, const std::string& path)
+        {
+            stream.close();
+            std::error_code ignored;
+            std::filesystem::remove(std::filesystem::u8path(path), ignored);
+        }
+    }
+
+    bool writeWavFile(
+        const std::string& path,
+        const std::vector<int16_t>& samples,
+        const AudioFormat& format,
+        std::string& error,
+        const std::atomic<bool>* cancel)
+    {
+        if (path.empty())
+            return true;
+
+        const uint64_t dataBytes64 = static_cast<uint64_t>(samples.size()) * sizeof(int16_t);
+        if (dataBytes64 > 0xffffffffull - 44ull)
+        {
+            error = "WAV export would exceed classic RIFF/WAV 4 GB size limit.";
+            return false;
+        }
+
+        // The managed side marshals this as UTF-8, but a narrow std::ofstream goes
+        // through fopen, which reads the bytes in the process ANSI code page. On a
+        // profile such as C:\Users\Mueller (with an umlaut) the open simply failed.
+        // A filesystem::path carries the wide form on Windows, and is a no-op
+        // everywhere else.
+        std::ofstream stream(std::filesystem::u8path(path), std::ios::binary | std::ios::trunc);
+        if (!stream)
+        {
+            error = "Could not create WAV cache file: " + path;
+            return false;
+        }
+
+        const uint32_t dataBytes = static_cast<uint32_t>(dataBytes64);
+        const uint32_t riffSize = 36u + dataBytes;
+        const uint16_t audioFormatPcm = 1;
+        const uint16_t bitsPerSample = 16;
+        const uint16_t blockAlign = static_cast<uint16_t>(format.channels * sizeof(int16_t));
+        const uint32_t byteRate = static_cast<uint32_t>(format.sampleRate * blockAlign);
+
+        stream.write("RIFF", 4);
+        writeLE32(stream, riffSize);
+        stream.write("WAVE", 4);
+        stream.write("fmt ", 4);
+        writeLE32(stream, 16);
+        writeLE16(stream, audioFormatPcm);
+        writeLE16(stream, static_cast<uint16_t>(format.channels));
+        writeLE32(stream, static_cast<uint32_t>(format.sampleRate));
+        writeLE32(stream, byteRate);
+        writeLE16(stream, blockAlign);
+        writeLE16(stream, bitsPerSample);
+        stream.write("data", 4);
+        writeLE32(stream, dataBytes);
+
+        // Write in chunks and honour cancellation between them. A single blocking
+        // write of up to 691 MB made every caller that cancels the render -- the X
+        // key, loading a tune, changing subtune or settings, and shutdown -- block
+        // for its whole duration.
+        constexpr std::streamsize WavChunkBytes = 4 << 20;
+        for (std::streamsize offset = 0; offset < static_cast<std::streamsize>(dataBytes) && stream; )
+        {
+            if (cancel != nullptr && cancel->load(std::memory_order_acquire))
+            {
+                discard(stream, path);
+                error = "WAV export cancelled.";
+                return false;
+            }
+
+            const std::streamsize run = std::min(WavChunkBytes, static_cast<std::streamsize>(dataBytes) - offset);
+            stream.write(reinterpret_cast<const char*>(samples.data()) + offset, run);
+            offset += run;
+        }
+
+        // flush() forces the final buffer out; without it a full disk surfaced only
+        // when the stream was destroyed, long after this reported success. A failed
+        // write is discarded like a cancelled one: the header was written first and
+        // claims the full length, so a partial file would look valid to other tools.
+        stream.flush();
+        if (!stream)
+        {
+            discard(stream, path);
+            error = "Failed while writing WAV cache file: " + path;
+            return false;
+        }
+
+        return true;
+    }
+}

@@ -5,29 +5,45 @@
 #   ./scripts/tui-drive.sh 80 25              just the opening screen
 #   ./scripts/tui-drive.sh 80 25 C Down Down  open the config screen and move down
 #   ./scripts/tui-drive.sh 100 34 B M         open the browser and the manual path prompt
+#   ./scripts/tui-drive.sh 100 40 B M /path/to/tune.sid Enter wait:5 I
+#                                             load a tune, give it time, open the info screen
 #
 # Key names are tmux send-keys names: C, Down, Enter, Escape, Space and so on.
+# Anything tmux does not know as a key is typed literally. wait:N pauses N
+# seconds without sending anything, for steps that block the UI (a tune load
+# reads the HVSC databases, which is slow over a WSL /mnt mount).
 set -u
-APP="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/src/SidFpNet10Player/bin/Debug/net10.0/SidFpNet10Player"
-COLS=${1:-80}; ROWS=${2:-25}; shift 2 || true
-S=sidfpdrive
+APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/src/SidFpNet10Player/bin/Debug/net10.0"
+COLS=${1:-80}
+ROWS=${2:-25}
+if [ $# -ge 2 ]; then shift 2; else shift $#; fi
 
-tmux kill-session -t $S 2>/dev/null
-tmux new-session -d -s $S -x "$COLS" -y "$ROWS" "cd $(dirname $APP) && ./SidFpNet10Player"
+# One session per run, so two drivers (or a driver and a human) never kill each
+# other's session.
+S="sidfpdrive-$$"
+trap 'tmux kill-session -t "$S" 2>/dev/null' EXIT
+
+tmux new-session -d -s "$S" -x "$COLS" -y "$ROWS" "cd '$APP_DIR' && ./SidFpNet10Player"
 sleep 4
 
 snap() {
   echo "======== $1 ($COLS x $ROWS) ========"
-  tmux capture-pane -t $S -p | nl -ba -w2 -s'| '
+  tmux capture-pane -t "$S" -p | nl -ba -w2 -s'| '
   echo "----------------------------------------"
 }
 
 snap "initial"
 
 for k in "$@"; do
-  tmux send-keys -t $S "$k"
-  sleep 1.5
-  snap "after $k"
+  case "$k" in
+    wait:*)
+      sleep "${k#wait:}"
+      snap "after $k"
+      ;;
+    *)
+      tmux send-keys -t "$S" "$k"
+      sleep 1.5
+      snap "after $k"
+      ;;
+  esac
 done
-
-tmux kill-session -t $S 2>/dev/null

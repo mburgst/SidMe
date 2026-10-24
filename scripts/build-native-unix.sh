@@ -30,27 +30,39 @@ if [ -f "$cache" ]; then
   fi
 fi
 
-cmake -S "$ROOT_DIR/native/sidfpbridge" -B "$BUILD_DIR" -G Ninja -DCMAKE_BUILD_TYPE=Release
+# SIDFP_WERROR=ON turns compiler warnings into errors, as CI does.
+cmake -S "$ROOT_DIR/native/sidfpbridge" -B "$BUILD_DIR" -G Ninja -DCMAKE_BUILD_TYPE=Release -DSIDFP_WERROR="${SIDFP_WERROR:-OFF}"
 cmake --build "$BUILD_DIR" --config Release
 
-mkdir -p "$PUBLISH_NATIVE_DIR"
-
 case "$(uname -s)" in
-  Darwin)
-    cp "$BUILD_DIR/libsidfpbridge.dylib" "$PUBLISH_NATIVE_DIR/"
-    if [ -d "$SIDFP_PREFIX/lib" ]; then
-      cp "$SIDFP_PREFIX"/lib/libsidplayfp*.dylib "$PUBLISH_NATIVE_DIR/" 2>/dev/null || true
-      cp "$SIDFP_PREFIX"/lib/libresidfp*.dylib "$PUBLISH_NATIVE_DIR/" 2>/dev/null || true
-    fi
-    ;;
-  *)
-    cp "$BUILD_DIR/libsidfpbridge.so" "$PUBLISH_NATIVE_DIR/"
-    if [ -d "$SIDFP_PREFIX/lib" ]; then
-      cp -P "$SIDFP_PREFIX"/lib/libsidplayfp*.so* "$PUBLISH_NATIVE_DIR/" 2>/dev/null || true
-      cp -P "$SIDFP_PREFIX"/lib/libresidfp*.so* "$PUBLISH_NATIVE_DIR/" 2>/dev/null || true
-    fi
-    ;;
+  Darwin) LIB_EXT=dylib ;;
+  *)      LIB_EXT=so ;;
 esac
+
+"$ROOT_DIR/scripts/check-bridge-exports.sh" "$BUILD_DIR/libsidfpbridge.$LIB_EXT"
+
+mkdir -p "$PUBLISH_NATIVE_DIR"
+cp "$BUILD_DIR/libsidfpbridge.$LIB_EXT" "$PUBLISH_NATIVE_DIR/"
+
+# Copy each library as the one real file its development symlink points at, plus
+# the symlinks that point at that same file. A plain glob also copied every older
+# version still lying in the prefix (make install never removes them), and the
+# managed preloader could then pick, say, libresidfp.so.0.2.2 over 0.2.3. Stale
+# copies already in the destination are removed for the same reason.
+copy_library() {
+  local stem="$1" target link
+  rm -f "$PUBLISH_NATIVE_DIR/$stem".*
+  [ -e "$SIDFP_PREFIX/lib/$stem.$LIB_EXT" ] || return 0
+  target="$(cd "$SIDFP_PREFIX/lib" && realpath "$stem.$LIB_EXT")"
+  cp "$target" "$PUBLISH_NATIVE_DIR/"
+  for link in "$SIDFP_PREFIX/lib/$stem".*; do
+    if [ -L "$link" ] && [ "$(realpath "$link")" = "$target" ]; then
+      cp -P "$link" "$PUBLISH_NATIVE_DIR/"
+    fi
+  done
+}
+copy_library libresidfp
+copy_library libsidplayfp
 
 echo "Native bridge copied to: $PUBLISH_NATIVE_DIR"
 echo "If the app cannot load libsidplayfp/libresidfp, run it with:"

@@ -1,0 +1,129 @@
+#pragma once
+
+#include <atomic>
+#include <cstdint>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include <sidplayfp/sidplayfp.h>
+
+#include "audio_output.h"
+#include "bridge_common.h"
+#include "engine_setup.h"
+#include "pcm_cache.h"
+#include "pcm_ring.h"
+#include "sidfp_bridge.h"
+
+class SidTune;
+class sidbuilder;
+
+namespace sidfp::detail
+{
+    /// The object behind a SidFpHandle. Every public method maps 1:1 onto an
+    /// export and returns that export's result code; see sidfp_bridge.h.
+    ///
+    /// Threads: P/Invoke callers (any thread), the render thread (pcmThreadMain),
+    /// miniaudio's device thread (audioCallback) and the cache worker inside
+    /// PcmCache. mutex_ guards the engine, the tune and the settings. The device
+    /// callback never takes it.
+    class SidFpPlayer
+    {
+    public:
+        SidFpPlayer(int sampleRate, bool stereo, RomImages roms);
+        ~SidFpPlayer();
+
+        SidFpPlayer(const SidFpPlayer&) = delete;
+        SidFpPlayer& operator=(const SidFpPlayer&) = delete;
+
+        int loadMemory(const uint8_t* sidData, int32_t sidDataLength, int32_t subtune);
+        int getTuneInfo(SidFpTuneInfo* target);
+        int play();
+        int pause();
+        int stop();
+        int setSubtune(int32_t subtune);
+        int isPlaying() const;
+        uint32_t timeMs() const;
+        void setVolume(float volume);
+        int getSettings(SidFpSettings* target);
+        int setSettings(const SidFpSettings* source);
+        int startCacheRender(uint32_t targetMs, const char* wavPath);
+        int cancelCache();
+        int getCacheInfo(SidFpCacheInfo* target);
+        int seekCacheMs(uint32_t positionMs);
+        int setCachePlayback(int enabled);
+        int getDebugInfo(SidFpDebugInfo* target);
+        const char* lastError() const;
+
+        /// Records a C++ exception caught at the ABI boundary. Never throws and
+        /// never allocates, because it runs inside a catch block.
+        void reportException(const char* what) noexcept;
+
+    private:
+        static void audioCallback(void* user, int16_t* out, uint32_t frameCount);
+        void fillDeviceBuffer(int16_t* out, uint32_t frameCount);
+        void pcmThreadMain();
+
+        /// Renders one live chunk. Must be called with mutex_ held. On failure the
+        /// reason is already in lastError_.
+        bool renderLive(std::vector<int16_t>& output);
+
+        void recreateBuilder();
+        void releaseUnusedBuilders();
+        int configureEngineForLoadedTune();
+        int loadAndConfigure(int loadFailCode);
+
+        void stopDevice();
+        void clearQueue();
+        void resetRuntimeState();
+
+        int fail(const char* message, int code);
+        int fail(const std::string& message, int code);
+
+        const AudioFormat format_;
+        const RomImages roms_;
+
+        sidplayfp engine_;
+        std::unique_ptr<sidbuilder> builder_;
+        // Builders the engine may still hold sidemu pointers into. Freed only once
+        // the engine has let go of every emu they created.
+        std::vector<std::unique_ptr<sidbuilder>> retiredBuilders_;
+        int activeEmulationEngine_ = -1;
+        std::unique_ptr<SidTune> tune_;
+        bool tuneLoaded_ = false;
+        std::vector<uint8_t> currentSidData_;
+        unsigned int currentSubtune_ = 0;
+        SidFpSettings settings_ = defaultSettings();
+
+        mutable std::recursive_mutex mutex_;
+        std::atomic<bool> playing_{false};
+        std::atomic<float> volume_{1.0f};
+
+        PcmRing pcmRing_{PcmRingCapacity};
+        std::vector<int16_t> renderBuffer_;
+        std::thread pcmThread_;
+        std::atomic<bool> pcmThreadRun_{false};
+        std::atomic<uint64_t> underrunCount_{0};
+        // Raised when playback runs out on its own. The device callback must never
+        // call ma_device_stop itself; miniaudio documents that as a deadlock.
+        std::atomic<bool> endOfStream_{false};
+
+        PcmCache cache_;
+
+        std::atomic<uint64_t> callbackCount_{0};
+        std::atomic<uint64_t> renderChunkCount_{0};
+        std::atomic<int> lastPlayFrames_{0};
+        std::atomic<int> lastMixedSamples_{0};
+        std::atomic<int> lastBufferBytes_{0};
+        std::atomic<int> lastDeviceStartResult_{0};
+
+        ErrorText lastError_;
+
+        // Declared last so it is constructed after, and destroyed before, every
+        // member the device callback reads. The destructor does not rely on that:
+        // it stops and releases the device explicitly, in order.
+        AudioOutput audio_;
+    };
+}
