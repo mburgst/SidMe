@@ -307,9 +307,22 @@ internal static partial class SidFpNative
 
     internal static string GetLastError(SidFpHandle handle)
     {
-        IntPtr ptr = sidfp_last_error(handle);
-        return ptr == IntPtr.Zero
-            ? "Unknown native libsidplayfp/miniaudio error."
-            : Marshal.PtrToStringUTF8(ptr) ?? "Unknown native libsidplayfp/miniaudio error.";
+        // The returned pointer is into the player. Hold a reference until the text
+        // is copied: the stub's own reference ends when the call returns, and a
+        // Dispose on another thread could destroy the player in between.
+        bool added = false;
+        try
+        {
+            handle.DangerousAddRef(ref added);
+            IntPtr ptr = sidfp_last_error(handle);
+            return ptr == IntPtr.Zero
+                ? "Unknown native libsidplayfp/miniaudio error."
+                : Marshal.PtrToStringUTF8(ptr) ?? "Unknown native libsidplayfp/miniaudio error.";
+        }
+        finally
+        {
+            if (added)
+                handle.DangerousRelease();
+        }
     }
 }

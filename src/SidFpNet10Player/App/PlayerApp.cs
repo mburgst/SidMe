@@ -116,6 +116,7 @@ internal sealed class PlayerApp
         if (!_commands.TryGetValue(key, out Command? command))
             return;
 
+        long renderGeneration = _session.RenderGeneration;
         try
         {
             if (command.NeedsTune && !_session.HasTune)
@@ -135,14 +136,22 @@ internal sealed class PlayerApp
             _status.Fail(ex);
         }
 
-        // A render the command itself started, cancelled or replaced is not news.
-        try
+        // A render the command itself started, replaced or cancelled is not news,
+        // so take the state it left as the new baseline. Only then: re-baselining
+        // after every command swallowed a render that finished on its own while
+        // the info screen or a browser was open, failures and K's "WAV written"
+        // included.
+        if (_session.RenderGeneration != renderGeneration)
         {
-            _renders.Reset(_session.Player.CacheInfo);
-        }
-        catch (Exception ex)
-        {
-            _status.Fail(ex);
+            try
+            {
+                _renders.Reset(_session.RenderBaseline ?? _session.Player.CacheInfo);
+            }
+            catch (Exception)
+            {
+                // The next poll reads it again; a failed read here must not replace
+                // the result of a command that worked.
+            }
         }
 
         _screen.Invalidate(clear: false);

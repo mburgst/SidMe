@@ -21,7 +21,9 @@ using SidFpNet10Player.Tui;
 // Before anything else: the checks drive the same session code as the TUI, and
 // that saves settings.json. Without this a check run replaced the user's real
 // settings with defaults.
-string realConfig = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "SidFpNet10Player", "settings.json");
+// Read through the app itself before the override, so an inherited
+// SIDFP_CONFIG_DIR or a missing ApplicationData folder resolve the same way.
+string realConfig = AppConfigStore.ConfigPath;
 DateTime? realConfigStamp = File.Exists(realConfig) ? File.GetLastWriteTimeUtc(realConfig) : null;
 string configSandbox = Directory.CreateTempSubdirectory("sidfp-checks-config-").FullName;
 Environment.SetEnvironmentVariable(AppConfigStore.ConfigDirectoryVariable, configSandbox);
@@ -502,9 +504,9 @@ Check("a render that ends on its own is reported once, naming the WAV when there
 
 Check("dialog text wraps at spaces, splits words longer than a line, and expands tabs", () =>
 {
-    List<string> wrapped = SidFpNet10Player.Tui.TextDialog.WrapLines(["alpha beta gamma", "", "x\tyyyyyyyyyyyy"], 11);
-    return wrapped.SequenceEqual(["alpha beta", "gamma", "", "x", "yyyyyyyyyyy", "y"]);
-}, "[alpha beta] [gamma] [] [x] [yyyyyyyyyyy] [y]");
+    List<string> wrapped = SidFpNet10Player.Tui.TextDialog.WrapLines(["alpha beta gamma", "", "x\tyyyyyyyyyyyy", "a\tb"], 11);
+    return wrapped.SequenceEqual(["alpha beta", "gamma", "", "x", "yyyyyyyyyyy", "y", "a    b"]);
+}, "[alpha beta] [gamma] [] [x] [yyyyyyyyyyy] [y] [a    b]: a tab is four spaces");
 
 Check("the SID and folder pickers keep their different keys", () =>
 {
@@ -579,6 +581,52 @@ Check("changing subtune or settings starts a fresh prerender, as loading does", 
     session.Player.CancelCacheRender();
     return afterLoad && afterSubtune && afterSettings;
 }, "the cache reports enabled after a load, a subtune change and a settings change");
+
+Check("only commands that start, replace or cancel a render move the render generation", () =>
+{
+    // The loop re-baselines its render watcher when this moves. Moving it for
+    // every command swallowed a render that finished while a dialog was open.
+    using var session = new PlayerSession(new SidPlayer(roms), new AppConfiguration(), roms);
+    long g0 = session.RenderGeneration;
+    session.LoadTune(tunePath);
+    long g1 = session.RenderGeneration;
+    session.TogglePlay();
+    session.AdjustVolume(+1);
+    session.ReprobeRoms();
+    session.ApplySettings(null);
+    long g2 = session.RenderGeneration;
+    session.StepSubtune(+1);
+    long g3 = session.RenderGeneration;
+    session.CancelRender();
+    long g4 = session.RenderGeneration;
+    return g1 > g0 && g2 == g1 && g3 > g2 && g4 > g3 && session.RenderBaseline is null;
+}, "load, subtune and cancel move it; play/pause, volume, ROM probe and an unchanged config do not");
+
+Check("a failed settings save is reported without claiming the settings were saved", () =>
+{
+    // Pointing the config directory at a file makes every save fail.
+    string blocker = Path.Combine(Path.GetTempPath(), "sidfp-not-a-dir-" + Environment.ProcessId);
+    File.WriteAllText(blocker, "");
+    string? previous = Environment.GetEnvironmentVariable(AppConfigStore.ConfigDirectoryVariable);
+    Environment.SetEnvironmentVariable(AppConfigStore.ConfigDirectoryVariable, blocker);
+    try
+    {
+        using var session = new PlayerSession(new SidPlayer(roms), new AppConfiguration(), roms);
+        string applied = session.ApplySettings(new SidPlaybackSettings { DigiBoost = true });
+        string root = session.SetHvscRoot(Path.GetTempPath());
+        Console.WriteLine($"          {applied}");
+        Console.WriteLine($"          {root}");
+        return applied.StartsWith("Settings applied. Settings not saved: ", StringComparison.Ordinal)
+            && root.StartsWith("HVSC root set: ", StringComparison.Ordinal)
+            && root.Contains(". Settings not saved: ", StringComparison.Ordinal)
+            && !applied.Contains("and saved", StringComparison.Ordinal);
+    }
+    finally
+    {
+        Environment.SetEnvironmentVariable(AppConfigStore.ConfigDirectoryVariable, previous);
+        File.Delete(blocker);
+    }
+}, "\"Settings applied. Settings not saved: ...\" and \"HVSC root set: X. Settings not saved: ...\"");
 
 Check("a load that fails before reaching the bridge keeps describing the tune still playing", () =>
 {

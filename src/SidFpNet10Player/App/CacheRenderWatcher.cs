@@ -10,8 +10,8 @@ internal sealed class CacheRenderWatcher
 
     /// <summary>
     /// Takes a fresh state as the baseline without reporting anything. Called after
-    /// every command, so a render the command itself started, cancelled or
-    /// replaced is not reported as finishing on its own.
+    /// a command that started, cancelled or replaced a render, so that render is
+    /// not reported as finishing on its own, and after no other command.
     /// </summary>
     public void Reset(AudioCacheInfo now) => _last = now;
 

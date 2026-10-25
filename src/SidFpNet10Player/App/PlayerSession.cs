@@ -37,6 +37,24 @@ internal sealed class PlayerSession : IDisposable
     public float Volume { get; private set; } = 1.0f;
     public bool HasTune => Player.HasTune;
 
+    /// <summary>
+    /// Moves whenever a command started, replaced or cancelled a PCM cache render,
+    /// including the bridge discarding the cache on a load, subtune or settings
+    /// change. The loop compares it around each command: a render the command
+    /// itself ended is not news, but one that finished on its own while a dialog
+    /// was open must still be reported.
+    /// </summary>
+    public long RenderGeneration { get; private set; }
+
+    /// <summary>The cache state the most recent render change left, when the command read it.</summary>
+    public AudioCacheInfo? RenderBaseline { get; private set; }
+
+    private void RenderChanged(AudioCacheInfo? state = null)
+    {
+        RenderGeneration++;
+        RenderBaseline = state;
+    }
+
     public string SidBrowserStart => Paths.FirstExistingDirectory(Paths.DirectoryOf(CurrentFile), _lastDirectory);
 
     public string HvscBrowserStart => Paths.FirstExistingDirectory(
@@ -80,14 +98,17 @@ internal sealed class PlayerSession : IDisposable
             // SidPlayer refreshes its tune info either way. A failure on the managed
             // side (missing, unreadable or oversized file) never reached the bridge
             // and the old tune is still loaded and playing; only a bridge failure
-            // has unloaded it. Describe whichever is true.
+            // has unloaded it, and its render with it. Describe whichever is true.
             if (!Player.HasTune)
             {
                 CurrentFile = null;
                 Hvsc = HvscTuneMetadata.Empty;
+                RenderChanged();
             }
             throw;
         }
+
+        RenderChanged();
 
         CurrentFile = path;
         Hvsc = HvscTuneMetadata.Load(path, Player.CurrentInfo, Config.HvscRootFolder);
@@ -100,9 +121,11 @@ internal sealed class PlayerSession : IDisposable
         // After Play, so a config-write failure cannot leave the tune loaded and silent.
         string? saveWarning = TrySaveConfig();
 
-        TimeSpan targetLength = StartPrerender();
-        AudioCacheInfo cache = Player.CacheInfo;
+        (TimeSpan targetLength, string? prerenderFailure) = TryStartPrerender();
+        if (prerenderFailure is not null)
+            return WithSaveWarning($"SID loaded, playing; PCM cache not started: {prerenderFailure}", saveWarning);
 
+        AudioCacheInfo cache = RenderBaseline ?? Player.CacheInfo;
         return WithSaveWarning(cache.Complete
             ? $"SID loaded, playing; PCM cache ready: {TimeFormat.ClockTenths(cache.Rendered)}. Press M for cache mode, ←/→ to seek."
             : $"SID loaded, playing; PCM cache rendering: {TimeFormat.ClockTenths(targetLength)} target. K writes a WAV.",
@@ -117,12 +140,29 @@ internal sealed class PlayerSession : IDisposable
     /// was gone. Memory only: writing a WAV each time filled LocalAppData with
     /// tens of megabytes per tune that nothing read back. K is the export.
     /// </summary>
-    private TimeSpan StartPrerender()
+    /// <returns>
+    /// The target length, and why the render could not start, if it could not. A
+    /// failure is a note on the command, not its result: the tune is loaded and
+    /// playing, the subtune changed, the settings applied, and saying only
+    /// "Error: ..." made each of those look as though it had failed.
+    /// </returns>
+    private (TimeSpan TargetLength, string? Failure) TryStartPrerender()
     {
         TimeSpan targetLength = CacheFiles.TargetLength(Hvsc, Player.CurrentInfo.CurrentSong);
-        Player.StartCacheRender(targetLength, wavPath: null);
-        return targetLength;
+        try
+        {
+            Player.StartCacheRender(targetLength, wavPath: null);
+            RenderChanged(Player.CacheInfo);
+            return (targetLength, null);
+        }
+        catch (InvalidOperationException ex)
+        {
+            return (targetLength, ex.Message);
+        }
     }
+
+    private static string WithPrerenderNote(string status, string? prerenderFailure) =>
+        prerenderFailure is null ? status : $"{status} PCM cache not started: {prerenderFailure}";
 
     public string TogglePlay()
     {
@@ -154,12 +194,12 @@ internal sealed class PlayerSession : IDisposable
 
         bool wasPlaying = Player.IsPlaying;
         Player.SetSubtune(target);
+        RenderChanged();
         Hvsc = Hvsc.WithSubtune(Player.CurrentInfo.CurrentSong);
         if (wasPlaying)
             Player.Play();
-        StartPrerender();
 
-        return $"Selected subtune {target}.";
+        return WithPrerenderNote($"Selected subtune {target}.", TryStartPrerender().Failure);
     }
 
     /// <summary>Changes the volume by delta steps. Shows no message; the Audio row has the value.</summary>
@@ -180,10 +220,12 @@ internal sealed class PlayerSession : IDisposable
         Directory.CreateDirectory(folder);
         string wavPath = CacheFiles.WavPathFor(CurrentFile, Player.CurrentInfo, folder);
         Player.StartCacheRender(targetLength, wavPath);
+        AudioCacheInfo cache = Player.CacheInfo;
+        RenderChanged(cache);
 
         // Name the destination: it lands in LocalAppData, where nobody would think
         // to look for it.
-        return Player.CacheInfo.Complete
+        return cache.Complete
             ? $"WAV written: {wavPath}"
             : $"Rendering {TimeFormat.ClockTenths(targetLength)} to {wavPath}";
     }
@@ -200,6 +242,7 @@ internal sealed class PlayerSession : IDisposable
     public string CancelRender()
     {
         Player.CancelCacheRender();
+        RenderChanged();
         return "PCM cache render cancelled.";
     }
 
@@ -241,13 +284,22 @@ internal sealed class PlayerSession : IDisposable
 
         bool wasPlaying = Player.IsPlaying;
         Player.ApplySettings(edited);
+        RenderChanged();
         Config.Playback = edited with { };
-        if (Player.HasTune)
-            StartPrerender();
-        return WithSaveWarning(wasPlaying
-            ? "Settings applied, saved; playback restarted."
-            : "Settings applied and saved.",
-            TrySaveConfig());
+
+        // Saved before the prerender starts, as a load does, so a render that
+        // cannot start never leaves an applied change unwritten.
+        string? saveWarning = TrySaveConfig();
+        string? prerenderFailure = Player.HasTune ? TryStartPrerender().Failure : null;
+
+        string status = (wasPlaying, saveWarning is null) switch
+        {
+            (true, true) => "Settings applied, saved; playback restarted.",
+            (false, true) => "Settings applied and saved.",
+            (true, false) => "Settings applied; playback restarted.",
+            (false, false) => "Settings applied.",
+        };
+        return WithPrerenderNote(WithSaveWarning(status, saveWarning), prerenderFailure);
     }
 
     /// <param name="selected">The folder browser's result: null when cancelled, empty to clear the root.</param>
@@ -264,10 +316,14 @@ internal sealed class PlayerSession : IDisposable
             Hvsc = HvscTuneMetadata.Load(CurrentFile, Player.CurrentInfo, Config.HvscRootFolder);
 
         string? activeRoot = HvscDatabaseLocator.NormalizeExistingDirectory(Config.HvscRootFolder);
-        return WithSaveWarning(activeRoot is null
-            ? "HVSC root cleared; local database fallback remains active."
-            : $"HVSC root saved: {activeRoot}",
-            TrySaveConfig());
+        string? saveWarning = TrySaveConfig();
+        if (activeRoot is null)
+            return WithSaveWarning("HVSC root cleared; local database fallback remains active.", saveWarning);
+
+        // Never "saved" next to "not saved" in the same line.
+        return saveWarning is null
+            ? $"HVSC root saved: {activeRoot}"
+            : WithSaveWarning($"HVSC root set: {activeRoot}.", saveWarning);
     }
 
     public string ReprobeRoms()
