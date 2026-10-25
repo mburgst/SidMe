@@ -16,8 +16,6 @@ public static class SidCharset
     /// </summary>
     public static Encoding HvscDocuments => Encoding.Latin1;
 
-    private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
-
     /// <summary>
     /// Replaces control characters with a dot so text taken from a file cannot
     /// drive the terminal. PSID title/author/released fields are 32 raw bytes that
@@ -65,18 +63,17 @@ public static class SidCharset
     /// ISO-8859-1. UTF-8 is tried first anyway because some modern converters
     /// write it, and ASCII decodes identically either way.
     /// </summary>
+    /// <remarks>
+    /// Validates instead of decoding strictly and catching the failure, which threw
+    /// a first-chance exception for every accented HVSC title, several per tune.
+    /// </remarks>
     public static string DecodeTuneText(ReadOnlySpan<byte> bytes)
     {
         if (bytes.IsEmpty)
             return string.Empty;
 
-        try
-        {
-            return StrictUtf8.GetString(bytes);
-        }
-        catch (DecoderFallbackException)
-        {
-            return Encoding.Latin1.GetString(bytes);
-        }
+        return System.Text.Unicode.Utf8.IsValid(bytes)
+            ? Encoding.UTF8.GetString(bytes)
+            : Encoding.Latin1.GetString(bytes);
     }
 }

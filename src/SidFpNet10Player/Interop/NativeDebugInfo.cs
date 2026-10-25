@@ -1,5 +1,5 @@
 using System.Runtime.InteropServices;
-using System.Text;
+using SidFpNet10Player.Model;
 
 namespace SidFpNet10Player.Interop;
 
@@ -7,7 +7,7 @@ namespace SidFpNet10Player.Interop;
 // the same offsets only because no field in that struct needs padding; it would
 // have diverged silently the first time a field was reordered.
 [StructLayout(LayoutKind.Sequential)]
-internal unsafe struct NativeDebugInfo
+internal struct NativeDebugInfo
 {
     public ulong CallbackCount;
     public ulong RenderChunkCount;
@@ -19,20 +19,18 @@ internal unsafe struct NativeDebugInfo
     public uint InstalledSids;
     public uint QueueSamples;
     public uint Underruns;
-    public fixed byte LastError[256];
+    public NativeText256 LastError;
 
-    public string LastErrorString
-    {
-        get
-        {
-            fixed (byte* ptr = LastError)
-            {
-                int length = 0;
-                while (length < 256 && ptr[length] != 0)
-                    length++;
-
-                return length == 0 ? string.Empty : Encoding.UTF8.GetString(ptr, length);
-            }
-        }
-    }
+    public readonly AudioDebugInfo ToManaged() => new(
+        CallbackCount,
+        RenderChunkCount,
+        LastPlayFrames,
+        LastMixedSamples,
+        LastBufferBytes,
+        LastDeviceStartResult,
+        Playing,
+        InstalledSids,
+        QueueSamples,
+        Underruns,
+        NativeText.Utf8(LastError));
 }

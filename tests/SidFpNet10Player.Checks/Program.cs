@@ -298,6 +298,46 @@ Check("disposing twice, and from another thread, is safe", () =>
     }
 }, "the second Dispose is a no-op and any later use throws ObjectDisposedException");
 
+Check("disposing while other threads are inside native calls neither crashes nor corrupts", () =>
+{
+    // The guard-then-call sequence used to leave a window: a poller could pass the
+    // disposed check, then call into a player Dispose had just destroyed. The
+    // SafeHandle now holds a reference across every call, so the destroy waits.
+    for (int round = 0; round < 5; round++)
+    {
+        var player = new SidPlayer(roms);
+        player.LoadSidFile(tunePath);
+        player.Play();
+
+        int unexpected = 0;
+        using var go = new ManualResetEventSlim();
+        var pollers = Enumerable.Range(0, 4).Select(n => new Thread(() =>
+        {
+            go.Wait();
+            try
+            {
+                for (int i = 0; i < 100_000; i++)
+                {
+                    _ = player.AudioDebug;
+                    _ = player.CurrentTime;
+                    _ = player.IsPlaying;
+                }
+            }
+            catch (ObjectDisposedException) { }
+            catch (Exception) { Interlocked.Increment(ref unexpected); }
+        }) { IsBackground = true }).ToList();
+
+        pollers.ForEach(t => t.Start());
+        go.Set();
+        Thread.Sleep(20 + round * 15);
+        player.Dispose();
+
+        if (!pollers.All(t => t.Join(10_000)) || unexpected != 0)
+            return false;
+    }
+    return true;
+}, "pollers end with ObjectDisposedException or finish normally, every time");
+
 Check("settings are compared by value, so an unchanged config screen applies nothing", () =>
 {
     var a = new SidPlaybackSettings();
@@ -548,13 +588,20 @@ Check("playback resumes at full speed after a pause longer than the audio server
     player.Pause();
     Thread.Sleep(6500);
 
+    // Measure from when Play returns. On Windows, Play itself blocks for most of a
+    // second after a pause this long, while the audio endpoint powers back up
+    // inside ma_device_start; that is the OS, not a stall, and counting it as
+    // playback time made this check fail whenever no other app held the endpoint.
+    var startClock = System.Diagnostics.Stopwatch.StartNew();
+    player.Play();
+    TimeSpan startLatency = startClock.Elapsed;
+
     TimeSpan before = player.CurrentTime;
     var clock = System.Diagnostics.Stopwatch.StartNew();
-    player.Play();
     Thread.Sleep(2000);
     TimeSpan played = player.CurrentTime - before;
     double ratio = played.TotalSeconds / clock.Elapsed.TotalSeconds;
-    Console.WriteLine($"          after the pause the clock advanced {played.TotalSeconds:0.00}s in {clock.Elapsed.TotalSeconds:0.00}s");
+    Console.WriteLine($"          Play() returned after {startLatency.TotalMilliseconds:0} ms, then the clock advanced {played.TotalSeconds:0.00}s in {clock.Elapsed.TotalSeconds:0.00}s");
     return ratio > 0.75;
 }, "the clock advances at close to real time after the resume");
 

@@ -1,9 +1,10 @@
 using System.Runtime.InteropServices;
+using SidFpNet10Player.Model;
 
 namespace SidFpNet10Player.Interop;
 
 [StructLayout(LayoutKind.Sequential)]
-internal unsafe struct NativeCacheInfo
+internal struct NativeCacheInfo
 {
     public int Enabled;
     public int Rendering;
@@ -15,6 +16,20 @@ internal unsafe struct NativeCacheInfo
     public ulong RenderedSamples;
     public ulong TotalSamples;
     public int LastResult;
-    public fixed byte WavPath[512];
-    public fixed byte LastError[256];
+    public NativeText512 WavPath;
+    public NativeText256 LastError;
+
+    public readonly AudioCacheInfo ToManaged() => new(
+        Enabled != 0,
+        Rendering != 0,
+        Complete != 0,
+        PlayingFromCache != 0,
+        TimeSpan.FromMilliseconds(RenderedMs),
+        TimeSpan.FromMilliseconds(TotalMs),
+        TimeSpan.FromMilliseconds(PositionMs),
+        RenderedSamples,
+        TotalSamples,
+        LastResult,
+        NativeText.Utf8(WavPath),
+        NativeText.Utf8(LastError));
 }

@@ -24,7 +24,17 @@ S="sidfpdrive-$$"
 trap 'tmux kill-session -t "$S" 2>/dev/null' EXIT
 
 tmux new-session -d -s "$S" -x "$COLS" -y "$ROWS" "cd '$APP_DIR' && ./SidFpNet10Player"
-sleep 4
+
+# Wait for the first paint rather than a fixed time: a cold start right after a
+# build, reading everything over a WSL /mnt mount, can take well over 4 s, and a
+# snapshot of a blank pane makes every comparison after it meaningless.
+for _ in $(seq 1 80); do
+  if tmux capture-pane -t "$S" -p 2>/dev/null | grep -q '[^[:space:]]'; then
+    break
+  fi
+  sleep 0.25
+done
+sleep 1
 
 snap() {
   echo "======== $1 ($COLS x $ROWS) ========"

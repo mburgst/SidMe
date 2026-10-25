@@ -1,9 +1,18 @@
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+
+// Every native call in this assembly goes through the LibraryImport stubs below,
+// which the source generator writes out at compile time. Turning runtime
+// marshalling off makes that a guarantee: nothing can fall back to the runtime's
+// reflection-based marshaller, and every struct crossing the boundary has to stay
+// blittable. For anyone adding interop here later: a plain [DllImport] or a
+// marshalled delegate in this assembly gets no bool or string marshalling at all.
+[assembly: DisableRuntimeMarshalling]
 
 namespace SidFpNet10Player.Interop;
 
-internal static unsafe class SidFpNative
+internal static partial class SidFpNative
 {
     private const string LibraryName = "sidfpbridge";
 
@@ -142,26 +151,38 @@ internal static unsafe class SidFpNative
     /// <summary>Must match SIDFP_ABI_VERSION in sidfp_bridge.h.</summary>
     internal const int ExpectedAbiVersion = 5;
 
-    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
-    internal static extern int sidfp_abi_version();
+    // Every export is cdecl. Only sidfp_cache_start takes a string, marshalled as
+    // UTF-8. The two const char* returns stay IntPtr on purpose: a string return
+    // would make the generated stub free the buffer with Marshal.FreeCoTaskMem, and
+    // those buffers belong to the bridge.
 
-    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
-    internal static extern int sidfp_settings_size();
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial int sidfp_abi_version();
 
-    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
-    internal static extern int sidfp_tune_info_size();
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial int sidfp_settings_size();
 
-    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
-    internal static extern int sidfp_debug_info_size();
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial int sidfp_tune_info_size();
 
-    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
-    internal static extern int sidfp_cache_info_size();
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial int sidfp_debug_info_size();
 
-    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
-    internal static extern int sidfp_has_residfp31_tunables();
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial int sidfp_cache_info_size();
 
-    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
-    private static extern IntPtr sidfp_last_create_error();
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial int sidfp_has_residfp31_tunables();
+
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    private static partial IntPtr sidfp_last_create_error();
 
     /// <summary>Why the most recent sidfp_create returned null, or an empty string.</summary>
     internal static string GetLastCreateError()
@@ -170,8 +191,9 @@ internal static unsafe class SidFpNative
         return ptr == IntPtr.Zero ? string.Empty : Marshal.PtrToStringUTF8(ptr) ?? string.Empty;
     }
 
-    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
-    internal static extern IntPtr sidfp_create(
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial SidFpHandle sidfp_create(
         int sampleRate,
         int stereo,
         byte[]? kernalRom,
@@ -181,71 +203,84 @@ internal static unsafe class SidFpNative
         byte[]? chargenRom,
         int chargenLength);
 
-    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
-    internal static extern void sidfp_destroy(IntPtr handle);
+    /// <summary>Only <see cref="SidFpHandle.ReleaseHandle"/> calls this.</summary>
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial void sidfp_destroy(IntPtr handle);
 
-    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
-    internal static extern int sidfp_load_memory(
-        IntPtr handle,
-        byte[] sidData,
-        int sidDataLength,
-        int subtune);
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial int sidfp_load_memory(SidFpHandle handle, byte[] sidData, int sidDataLength, int subtune);
 
-    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
-    internal static extern int sidfp_get_tune_info(IntPtr handle, out NativeTuneInfo info);
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial int sidfp_get_tune_info(SidFpHandle handle, out NativeTuneInfo info);
 
-    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
-    internal static extern int sidfp_play(IntPtr handle);
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial int sidfp_play(SidFpHandle handle);
 
-    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
-    internal static extern int sidfp_pause(IntPtr handle);
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial int sidfp_pause(SidFpHandle handle);
 
-    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
-    internal static extern int sidfp_stop(IntPtr handle);
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial int sidfp_stop(SidFpHandle handle);
 
-    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
-    internal static extern int sidfp_set_subtune(IntPtr handle, int subtune);
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial int sidfp_set_subtune(SidFpHandle handle, int subtune);
 
-    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
-    internal static extern int sidfp_is_playing(IntPtr handle);
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial int sidfp_is_playing(SidFpHandle handle);
 
-    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
-    internal static extern uint sidfp_time_ms(IntPtr handle);
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial uint sidfp_time_ms(SidFpHandle handle);
 
-    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
-    internal static extern void sidfp_set_volume(IntPtr handle, float volume);
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial void sidfp_set_volume(SidFpHandle handle, float volume);
 
-    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
-    internal static extern int sidfp_get_debug_info(IntPtr handle, out NativeDebugInfo info);
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial int sidfp_get_debug_info(SidFpHandle handle, out NativeDebugInfo info);
 
-    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
-    internal static extern int sidfp_get_settings(IntPtr handle, out NativeSidSettings settings);
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial int sidfp_get_settings(SidFpHandle handle, out NativeSidSettings settings);
 
-    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
-    internal static extern int sidfp_set_settings(IntPtr handle, ref NativeSidSettings settings);
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial int sidfp_set_settings(SidFpHandle handle, in NativeSidSettings settings);
 
-    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
-    internal static extern int sidfp_cache_start(
-        IntPtr handle,
-        uint targetMs,
-        [MarshalAs(UnmanagedType.LPUTF8Str)] string? wavPath);
+    [LibraryImport(LibraryName, StringMarshalling = StringMarshalling.Utf8)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial int sidfp_cache_start(SidFpHandle handle, uint targetMs, string? wavPath);
 
-    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
-    internal static extern int sidfp_cache_cancel(IntPtr handle);
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial int sidfp_cache_cancel(SidFpHandle handle);
 
-    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
-    internal static extern int sidfp_cache_get_info(IntPtr handle, out NativeCacheInfo info);
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial int sidfp_cache_get_info(SidFpHandle handle, out NativeCacheInfo info);
 
-    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
-    internal static extern int sidfp_cache_seek_ms(IntPtr handle, uint positionMs);
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial int sidfp_cache_seek_ms(SidFpHandle handle, uint positionMs);
 
-    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
-    internal static extern int sidfp_cache_set_playback(IntPtr handle, int enabled);
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial int sidfp_cache_set_playback(SidFpHandle handle, int enabled);
 
-    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
-    private static extern IntPtr sidfp_last_error(IntPtr handle);
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    private static partial IntPtr sidfp_last_error(SidFpHandle handle);
 
-    internal static string GetLastError(IntPtr handle)
+    internal static string GetLastError(SidFpHandle handle)
     {
         IntPtr ptr = sidfp_last_error(handle);
         return ptr == IntPtr.Zero

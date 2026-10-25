@@ -8,7 +8,7 @@ public sealed class SidPlayer : IDisposable
 {
     private readonly int _sampleRate;
     private readonly bool _stereo;
-    private IntPtr _handle;
+    private readonly SidFpHandle _handle;
     private SidTuneInfo _currentInfo = SidTuneInfo.Empty;
     private volatile bool _disposed;
 
@@ -32,10 +32,11 @@ public sealed class SidPlayer : IDisposable
             romSet.Chargen,
             romSet.Chargen?.Length ?? 0);
 
-        if (_handle == IntPtr.Zero)
+        if (_handle.IsInvalid)
         {
             // The bridge answered the handshake a moment ago, so this is not a
             // missing-DLL problem. It is almost always the audio device.
+            _handle.Dispose();
             string reason = SidFpNative.GetLastCreateError();
             throw new InvalidOperationException(reason.Length > 0
                 ? $"Could not create the native SID player: {reason}"
@@ -190,7 +191,7 @@ public sealed class SidPlayer : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         NativeSidSettings nativeSettings = settings.ToNative();
-        RefreshAfter(SidFpNative.sidfp_set_settings(_handle, ref nativeSettings));
+        RefreshAfter(SidFpNative.sidfp_set_settings(_handle, in nativeSettings));
     }
 
 
@@ -231,57 +232,20 @@ public sealed class SidPlayer : IDisposable
 
     private AudioCacheInfo GetCacheInfo()
     {
-        unsafe
-        {
-            int result = SidFpNative.sidfp_cache_get_info(_handle, out NativeCacheInfo nativeInfo);
-            ThrowIfNativeError(result);
-
-            byte* wavPath = nativeInfo.WavPath;
-            byte* lastError = nativeInfo.LastError;
-
-            return new AudioCacheInfo(
-                nativeInfo.Enabled != 0,
-                nativeInfo.Rendering != 0,
-                nativeInfo.Complete != 0,
-                nativeInfo.PlayingFromCache != 0,
-                TimeSpan.FromMilliseconds(nativeInfo.RenderedMs),
-                TimeSpan.FromMilliseconds(nativeInfo.TotalMs),
-                TimeSpan.FromMilliseconds(nativeInfo.PositionMs),
-                nativeInfo.RenderedSamples,
-                nativeInfo.TotalSamples,
-                nativeInfo.LastResult,
-                FixedUtf8ToString(wavPath, 512),
-                FixedUtf8ToString(lastError, 256));
-        }
+        ThrowIfNativeError(SidFpNative.sidfp_cache_get_info(_handle, out NativeCacheInfo nativeInfo));
+        return nativeInfo.ToManaged();
     }
 
     private AudioDebugInfo GetAudioDebugInfo()
     {
-        int result = SidFpNative.sidfp_get_debug_info(_handle, out NativeDebugInfo nativeInfo);
-        ThrowIfNativeError(result);
-
-        return new AudioDebugInfo(
-            nativeInfo.CallbackCount,
-            nativeInfo.RenderChunkCount,
-            nativeInfo.LastPlayFrames,
-            nativeInfo.LastMixedSamples,
-            nativeInfo.LastBufferBytes,
-            nativeInfo.LastDeviceStartResult,
-            nativeInfo.Playing,
-            nativeInfo.InstalledSids,
-            nativeInfo.QueueSamples,
-            nativeInfo.Underruns,
-            nativeInfo.LastErrorString);
+        ThrowIfNativeError(SidFpNative.sidfp_get_debug_info(_handle, out NativeDebugInfo nativeInfo));
+        return nativeInfo.ToManaged();
     }
 
     private void RefreshInfo()
     {
-        unsafe
-        {
-            int result = SidFpNative.sidfp_get_tune_info(_handle, out NativeTuneInfo nativeInfo);
-            ThrowIfNativeError(result);
-            _currentInfo = nativeInfo.Valid == 0 ? SidTuneInfo.Empty : nativeInfo.ToManaged();
-        }
+        ThrowIfNativeError(SidFpNative.sidfp_get_tune_info(_handle, out NativeTuneInfo nativeInfo));
+        _currentInfo = nativeInfo.Valid == 0 ? SidTuneInfo.Empty : nativeInfo.ToManaged();
     }
 
     private void ThrowIfNativeError(int result)
@@ -301,44 +265,20 @@ public sealed class SidPlayer : IDisposable
     /// </summary>
     private void EnsureAlive() => ObjectDisposedException.ThrowIf(_disposed, this);
 
-    private static unsafe string FixedUtf8ToString(byte* buffer, int maxLength)
-    {
-        int length = 0;
-        while (length < maxLength && buffer[length] != 0)
-            length++;
-
-        return length == 0
-            ? string.Empty
-            : System.Text.Encoding.UTF8.GetString(buffer, length);
-    }
-
     /// <summary>
     /// Releases the native player. Idempotent and safe to call from any thread.
     /// </summary>
     /// <remarks>
-    /// The handle is taken atomically and _disposed is set BEFORE the native free,
-    /// so a concurrent caller sees the object as disposed rather than passing the
-    /// guard and then calling into memory sidfp_destroy has already deleted. The
-    /// bridge's asPlayer is a bare reinterpret_cast with no validity registry, so
-    /// there is no second line of defence over there.
+    /// The SafeHandle does the hard part: a call that is already running on
+    /// another thread holds a reference, so sidfp_destroy waits for it to return
+    /// instead of pulling the player out from under it. _disposed only turns
+    /// later calls into an ObjectDisposedException before they reach the handle.
+    /// A player that is never disposed is still released, by the handle's own
+    /// critical finalizer, so the device and the render thread cannot outlive it.
     /// </remarks>
     public void Dispose()
     {
         _disposed = true;
-        GC.SuppressFinalize(this);
-        DestroyHandle();
-    }
-
-    /// <summary>
-    /// Backstop for a player that was never disposed. Without it the miniaudio
-    /// device and the native render thread outlive the managed object.
-    /// </summary>
-    ~SidPlayer() => DestroyHandle();
-
-    private void DestroyHandle()
-    {
-        IntPtr handle = Interlocked.Exchange(ref _handle, IntPtr.Zero);
-        if (handle != IntPtr.Zero)
-            SidFpNative.sidfp_destroy(handle);
+        _handle.Dispose();
     }
 }

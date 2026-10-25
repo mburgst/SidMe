@@ -2,24 +2,25 @@ using SidFpNet10Player.Model;
 
 namespace SidFpNet10Player.Interop;
 
-public unsafe struct NativeTuneInfo
+/// <summary>Mirror of SidFpTuneInfo in sidfp_bridge.h, field for field.</summary>
+internal struct NativeTuneInfo
 {
     public int Valid;
 
-    public fixed byte Title[256];
-    public fixed byte Author[256];
-    public fixed byte Released[256];
-    public fixed byte Format[128];
-    public fixed byte Clock[32];
-    public fixed byte Compatibility[32];
-    public fixed byte SidModel1[32];
-    public fixed byte SidModel2[32];
-    public fixed byte SidModel3[32];
-    public fixed byte Md5[40];
-    public fixed byte Speed[64];
-    public fixed byte KernalRom[128];
-    public fixed byte BasicRom[128];
-    public fixed byte ChargenRom[128];
+    public NativeText256 Title;
+    public NativeText256 Author;
+    public NativeText256 Released;
+    public NativeText128 Format;
+    public NativeText32 Clock;
+    public NativeText32 Compatibility;
+    public NativeText32 SidModel1;
+    public NativeText32 SidModel2;
+    public NativeText32 SidModel3;
+    public NativeText40 Md5;
+    public NativeText64 Speed;
+    public NativeText128 KernalRom;
+    public NativeText128 BasicRom;
+    public NativeText128 ChargenRom;
 
     public int Songs;
     public int StartSong;
@@ -38,75 +39,42 @@ public unsafe struct NativeTuneInfo
 
     // Appended in ABI 5, mirroring the tail of SidFpTuneInfo.
     public int InstalledSids;
-    public fixed byte EffectiveSidModel1[32];
-    public fixed byte EffectiveSidModel2[32];
-    public fixed byte EffectiveSidModel3[32];
+    public NativeText32 EffectiveSidModel1;
+    public NativeText32 EffectiveSidModel2;
+    public NativeText32 EffectiveSidModel3;
 
-    public SidTuneInfo ToManaged()
-    {
-        fixed (byte* title = Title)
-        fixed (byte* author = Author)
-        fixed (byte* released = Released)
-        fixed (byte* format = Format)
-        fixed (byte* clock = Clock)
-        fixed (byte* compatibility = Compatibility)
-        fixed (byte* sidModel1 = SidModel1)
-        fixed (byte* sidModel2 = SidModel2)
-        fixed (byte* sidModel3 = SidModel3)
-        fixed (byte* md5 = Md5)
-        fixed (byte* speed = Speed)
-        fixed (byte* kernal = KernalRom)
-        fixed (byte* basic = BasicRom)
-        fixed (byte* chargen = ChargenRom)
-        fixed (byte* effective1 = EffectiveSidModel1)
-        fixed (byte* effective2 = EffectiveSidModel2)
-        fixed (byte* effective3 = EffectiveSidModel3)
-        {
-            return new SidTuneInfo(
-                Utf8Z(title, 256),
-                Utf8Z(author, 256),
-                Utf8Z(released, 256),
-                Utf8Z(format, 128),
-                Utf8Z(clock, 32),
-                Utf8Z(compatibility, 32),
-                Utf8Z(sidModel1, 32),
-                Utf8Z(sidModel2, 32),
-                Utf8Z(sidModel3, 32),
-                Utf8Z(md5, 40),
-                Songs,
-                StartSong,
-                CurrentSong,
-                SidChips,
-                SidBase1,
-                SidBase2,
-                SidBase3,
-                LoadAddress,
-                InitAddress,
-                PlayAddress,
-                DataFileLength,
-                C64DataLength,
-                Utf8Z(speed, 64),
-                Utf8Z(kernal, 128),
-                Utf8Z(basic, 128),
-                Utf8Z(chargen, 128),
-                InstalledSids,
-                Utf8Z(effective1, 32),
-                Utf8Z(effective2, 32),
-                Utf8Z(effective3, 32));
-        }
-    }
-
-    private static string Utf8Z(byte* data, int maxLength)
-    {
-        int length = 0;
-        while (length < maxLength && data[length] != 0)
-            length++;
-
-        if (length == 0)
-            return "-";
-
-        // Not UTF-8: libsidplayfp copies PSID/RSID header strings through as raw
-        // bytes, and the format specifies ISO-8859-1.
-        return SidFpNet10Player.Text.SidCharset.DecodeTuneText(new ReadOnlySpan<byte>(data, length));
-    }
+    // Every string goes through TuneText, including the ones libsidplayfp itself
+    // writes (format, clock, ROM descriptions): ASCII decodes the same either way,
+    // and one rule is easier to keep than a list of which field is which.
+    public readonly SidTuneInfo ToManaged() => new(
+        NativeText.TuneText(Title),
+        NativeText.TuneText(Author),
+        NativeText.TuneText(Released),
+        NativeText.TuneText(Format),
+        NativeText.TuneText(Clock),
+        NativeText.TuneText(Compatibility),
+        NativeText.TuneText(SidModel1),
+        NativeText.TuneText(SidModel2),
+        NativeText.TuneText(SidModel3),
+        NativeText.TuneText(Md5),
+        Songs,
+        StartSong,
+        CurrentSong,
+        SidChips,
+        SidBase1,
+        SidBase2,
+        SidBase3,
+        LoadAddress,
+        InitAddress,
+        PlayAddress,
+        DataFileLength,
+        C64DataLength,
+        NativeText.TuneText(Speed),
+        NativeText.TuneText(KernalRom),
+        NativeText.TuneText(BasicRom),
+        NativeText.TuneText(ChargenRom),
+        InstalledSids,
+        NativeText.TuneText(EffectiveSidModel1),
+        NativeText.TuneText(EffectiveSidModel2),
+        NativeText.TuneText(EffectiveSidModel3));
 }
