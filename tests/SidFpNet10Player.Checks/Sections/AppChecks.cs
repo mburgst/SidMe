@@ -111,6 +111,23 @@ internal static class AppChecks
             }
         }, "a.sid, b.SID and c.Sid are listed once each, d.txt is not");
 
+        r.Check("ROMs are found in any letter case, in priority order, and only at their exact size", () =>
+        {
+            // The old list probed exact spellings, so "Kernal.bin" was missed on Linux.
+            string dir = Path.Combine(env.Scratch, "roms");
+            Directory.CreateDirectory(dir);
+            File.WriteAllBytes(Path.Combine(dir, "Kernal.bin"), new byte[8192]);
+            File.WriteAllBytes(Path.Combine(dir, "KERNAL-901227-03.BIN"), Enumerable.Repeat((byte)1, 8192).ToArray());
+            File.WriteAllBytes(Path.Combine(dir, "basic.ROM"), new byte[8191]);
+            File.WriteAllBytes(Path.Combine(dir, "Chargen"), new byte[4096]);
+
+            RomSet set = RomLocator.Locate(dir);
+            return set.Kernal is { Length: 8192 } kernal && kernal[0] == 1   // the higher-priority name wins
+                && set.Basic is null                                         // one byte short is not a ROM
+                && set.Chargen is { Length: 4096 }
+                && set.SourceDirectory == dir;
+        }, "KERNAL-901227-03.BIN beats Kernal.bin, an 8191-byte basic is ignored, Chargen is found");
+
         r.Check("the browser starts in the first folder that exists", () =>
         {
             string temp = Path.GetTempPath();
