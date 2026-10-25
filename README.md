@@ -229,8 +229,8 @@ step is needed.
 
 Verified on Ubuntu 26.04 under WSL. With the build prefix renamed away, `ldd` on
 the shipped bridge still reports `libresidfp.so.0 => not found`, and the app loads
-it anyway and passes all 29 checks. The macOS equivalent is untested; running the
-check suite on a Mac would confirm it.
+it anyway and passes the full check suite. The macOS equivalent is untested;
+running the check suite on a Mac would confirm it.
 
 ### Building a Linux or macOS package
 
@@ -259,13 +259,31 @@ dotnet run --project tests/SidFpNet10Player.Checks
 
 Run it after building the native bridge. It picks up the bridge and ROMs from the
 app's build output and finds a tune under the HVSC root, or takes one as its first
-argument. It exits 0 when everything passed, 1 on a failure, and 2 when the ROMs
-or a tune are missing. It uses no test framework, keeping the zero-dependency
-property of the app itself.
+argument. Nothing else is required: without ROMs libsidplayfp plays PSID tunes on
+its built-in KERNAL replacement, and without a tune a silent synthetic PSID is
+written, so the suite also runs on a bare CI runner. Only the checks that need the
+real HVSC, or a real-time audio device (skipped when `CI=true`), are skipped, and
+each one says why.
+
+```text
+--only <text>       run only the sections whose title contains <text>
+--no-roms           pretend there are no ROMs (what CI sees)
+--synthetic-tune    use the synthetic PSID even when a real tune exists
+--no-realtime       skip the wall-clock timing checks
+```
+
+It exits 0 when nothing failed, 1 on a failure, and 2 when the bridge cannot be
+loaded at all. Every check prints how long it took. The checks drive the same
+session code as the TUI, which saves `settings.json`, so the runner redirects that
+to a temporary folder (`SIDFP_CONFIG_DIR`) and its last check proves the real file
+was not touched. It uses no test framework, keeping the zero-dependency property
+of the app itself.
 
 `build-release.ps1` runs the same checks against the payload it is about to
 package, and refuses to package if the native bridge is older than its sources.
-A GitHub Actions workflow runs the Linux build and the checks on every push.
+A GitHub Actions workflow runs the Linux build, with compiler warnings as errors
+and the export table checked against `sidfp_bridge.h`, and then the checks, on
+every push.
 
 The screen itself is checked with `scripts/tui-drive.sh`, which runs the real app
 in a tmux pty at a chosen size, sends keys to it, and prints what it actually

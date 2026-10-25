@@ -1,0 +1,157 @@
+using System.Runtime.InteropServices;
+using System.Text.Json;
+using SidFpNet10Player.App;
+using SidFpNet10Player.Checks.Harness;
+using SidFpNet10Player.Config;
+using SidFpNet10Player.Hvsc;
+using SidFpNet10Player.Interop;
+using SidFpNet10Player.Model;
+using SidFpNet10Player.Text;
+using SidFpNet10Player.Tui;
+
+namespace SidFpNet10Player.Checks.Sections;
+
+/// <summary>HVSC song lengths and STIL: a synthetic collection everywhere, the real one where present.</summary>
+internal static class HvscChecks
+{
+    public static void RunHvscLookupSyntheticCollection(CheckRunner r, TestEnv env)
+    {
+        if (!r.Section("HVSC lookup (synthetic collection)", Needs.None))
+            return;
+
+        // A miniature HVSC in a temp folder, so the lookup rules are checked without a
+        // real collection: C64/C64Music with DOCUMENTS, and a second collection in Other.
+        string fixture = Directory.CreateTempSubdirectory("sidfp-hvsc-").FullName;
+        string mainRoot = Path.Combine(fixture, "C64", "C64Music");
+        string otherRoot = Path.Combine(fixture, "Other", "C64Music");
+        string mainTune = Path.Combine(mainRoot, "MUSICIANS", "X", "Tune.sid");
+        string otherTune = Path.Combine(otherRoot, "MUSICIANS", "X", "Tune.sid");
+        foreach ((string root, string tune, string comment) in new[] { (mainRoot, mainTune, "main collection"), (otherRoot, otherTune, "other collection") })
+        {
+            Directory.CreateDirectory(Path.Combine(root, "DOCUMENTS"));
+            Directory.CreateDirectory(Path.GetDirectoryName(tune)!);
+            byte[] data = Fixtures.Psid(4, 1, 0x1000, payload: 64);
+            data[0x7c] = (byte)comment.Length;   // make the two tunes' MD5s differ
+            File.WriteAllBytes(tune, data);
+            string md5 = Convert.ToHexString(System.Security.Cryptography.MD5.HashData(data)).ToLowerInvariant();
+            File.WriteAllText(Path.Combine(root, "DOCUMENTS", "Songlengths.md5"),
+                $"[Database]\n; /MUSICIANS/X/Tune.sid\n{md5}=1:23 0:45 9:9x 0:10.5\n", SidCharset.HvscDocuments);
+            File.WriteAllText(Path.Combine(root, "DOCUMENTS", "STIL.txt"),
+                $"/MUSICIANS/X/\nCOMMENT: folder comment\n\n/MUSICIANS/X/Tune.sid\nCOMMENT: {comment}\n", SidCharset.HvscDocuments);
+        }
+
+        HvscTuneMetadata MetadataFor(string tune, string? configuredRoot) =>
+            HvscTuneMetadata.Load(tune, SidTuneInfo.Empty with { CurrentSong = 1 }, configuredRoot);
+
+        bool FindsOwnEntry(HvscTuneMetadata m, string comment) =>
+            m.Stil is { HvscPath: "/MUSICIANS/X/Tune.sid" } stil
+            && stil.EntryLines.Any(l => l.Contains(comment, StringComparison.Ordinal))
+            && stil.DirectoryLines.Any(l => l.Contains("folder comment", StringComparison.Ordinal))
+            && m.SongLengths is not null;
+
+        r.Check("a tune is found whether the root is the collection, its parent, or unset", () =>
+            FindsOwnEntry(MetadataFor(mainTune, mainRoot), "main collection")
+            && FindsOwnEntry(MetadataFor(mainTune, Path.Combine(fixture, "C64")), "main collection")
+            && FindsOwnEntry(MetadataFor(mainTune, null), "main collection"),
+            "the STIL entry and song lengths match in all three cases; a root above C64Music used to lose every STIL entry");
+
+        r.Check("a tune from another collection is looked up in its own collection's databases", () =>
+        {
+            // The databases used to come from the configured root while the STIL key came
+            // from the tune's own tree, so entries that differ between collections went
+            // missing or were taken from the wrong one.
+            HvscTuneMetadata m = MetadataFor(otherTune, mainRoot);
+            return FindsOwnEntry(m, "other collection")
+                && m.StilDatabasePath == Path.Combine(otherRoot, "DOCUMENTS", "STIL.txt");
+        }, "the other collection's STIL.txt and Songlengths.md5 are used, not the configured root's");
+
+        r.Check("an unparsable song length keeps the later subtunes in place", () =>
+        {
+            SongLengthInfo? lengths = MetadataFor(mainTune, mainRoot).SongLengths;
+            return lengths is not null
+                && lengths.GetLengthForSubtune(1) == TimeSpan.FromSeconds(83)
+                && lengths.GetLengthForSubtune(2) == TimeSpan.FromSeconds(45)
+                && lengths.GetLengthForSubtune(3) is null
+                && lengths.GetLengthForSubtune(4) == TimeSpan.FromSeconds(10.5);
+        }, "subtune 3's bad token reads as unknown and subtune 4 is still 0:10.5, not shifted onto 3");
+
+        r.Check("an unreadable database is reported as unreadable, not as a missing entry", () =>
+        {
+            string stil = Path.Combine(mainRoot, "DOCUMENTS", "STIL.txt");
+            HvscTuneMetadata m;
+            if (OperatingSystem.IsWindows())
+            {
+                using var lockIt = new FileStream(stil, FileMode.Open, FileAccess.Read, FileShare.None);
+                m = MetadataFor(mainTune, mainRoot);
+            }
+            else
+            {
+                UnixFileMode mode = File.GetUnixFileMode(stil);
+                File.SetUnixFileMode(stil, UnixFileMode.None);
+                try { m = MetadataFor(mainTune, mainRoot); }
+                finally { File.SetUnixFileMode(stil, mode); }
+            }
+
+            return m.Stil is null && m.StilError is not null
+                && m.GetDatabaseSummary().Contains("STIL=unreadable", StringComparison.Ordinal)
+                && m.DescribeFor(SidTuneInfo.Empty).Any(l => l.Contains("could not be read", StringComparison.Ordinal));
+        }, "StilError is set, the summary says STIL=unreadable and the info screen says it could not be read");
+
+        try { Directory.Delete(fixture, recursive: true); } catch { /* best effort */ }
+    }
+
+    public static void RunHvscDatabases(CheckRunner r, TestEnv env)
+    {
+        if (!r.Section("HVSC databases", Needs.Hvsc))
+            return;
+
+        string hvscRoot = env.HvscRoot!;
+        string stilPath = Path.Combine(hvscRoot, "DOCUMENTS", "STIL.txt");
+
+        r.Check("STIL.txt is read as ISO-8859-1, not UTF-8", () =>
+        {
+            // The real STIL.txt is not valid UTF-8. Read as UTF-8 every accented
+            // character becomes U+FFFD, which is how it used to reach the screen.
+            string accented = File.ReadLines(stilPath, SidCharset.HvscDocuments)
+                .FirstOrDefault(l => l.Contains("Ein Fall f", StringComparison.Ordinal)) ?? string.Empty;
+            return accented.Contains('ü') && !accented.Contains('�');
+        }, "the title reads \"Ein Fall für Zwei\" with no replacement characters");
+
+        r.Check("a tune with only a folder-level STIL comment still reports one", () =>
+        {
+            string folder = Path.Combine(hvscRoot, "DEMOS", "Commodore");
+            if (!Directory.Exists(folder))
+                CheckRunner.Skip("this HVSC has no DEMOS/Commodore folder");
+
+            string? tune = Directory.EnumerateFiles(folder, "*.sid").FirstOrDefault();
+            if (tune is null)
+                CheckRunner.Skip("DEMOS/Commodore holds no .sid file");
+
+            using var player = new SidPlayer(env.Roms);
+            player.LoadSidFile(tune);
+            var metadata = HvscTuneMetadata.Load(tune, player.CurrentInfo, hvscRoot);
+
+            // /DEMOS/Commodore/ carries a directory comment that applies to every tune
+            // in it; tunes with no entry of their own used to report "no STIL entry".
+            return metadata.Stil is not null && metadata.Stil.DirectoryLines.Count > 0;
+        }, "StilInfo.DirectoryLines carries the folder comment");
+
+        r.Check("changing subtune re-slices the loaded STIL entry instead of reloading it", () =>
+        {
+            string? tune = Directory.EnumerateFiles(hvscRoot, "*.sid", SearchOption.AllDirectories).FirstOrDefault();
+            if (tune is null)
+                CheckRunner.Skip("the HVSC root holds no .sid file");
+
+            using var player = new SidPlayer(env.Roms);
+            player.LoadSidFile(tune);
+            var metadata = HvscTuneMetadata.Load(tune, player.CurrentInfo, hvscRoot);
+
+            // A full reload re-hashes the .sid and rescans both multi-megabyte
+            // databases; the re-slice touches only what is already in memory.
+            long start = Environment.TickCount64;
+            for (int i = 0; i < 50; i++)
+                metadata = metadata.WithSubtune((i % 4) + 1);
+            return Environment.TickCount64 - start < 250;
+        }, "50 subtune changes complete in well under a second");
+    }
+}

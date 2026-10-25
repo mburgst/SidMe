@@ -6,6 +6,15 @@ on:
   pull_request:
   workflow_dispatch:
 
+# The workflow only reads the repository.
+permissions:
+  contents: read
+
+# A newer push to the same branch supersedes a run still in progress.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   linux:
     runs-on: ubuntu-latest
@@ -49,17 +58,12 @@ jobs:
       - name: Build
         run: dotnet build SidFpNet10Player.slnx -c Debug
 
-      # No ROMs and no HVSC on a runner, so the check runner exits 2 and covers
-      # only what it can. It still proves the managed and native structs agree,
-      # which is the failure mode that is otherwise silent.
-      - name: Interop checks
-        run: |
-          set +e
-          dotnet run --project tests/SidFpNet10Player.Checks -c Debug
-          code=$?
-          set -e
-          if [ "$code" = "2" ]; then
-            echo "::notice::Checks skipped: no C64 ROMs or .sid file on the runner."
-            exit 0
-          fi
-          exit "$code"
+      # A runner has no ROMs, no HVSC and no sound card. The check runner then
+      # plays a silent synthetic PSID on libsidplayfp's built-in KERNAL
+      # replacement through miniaudio's null device, and skips only the checks
+      # that need the real HVSC or wall-clock audio timing. Exit 2 means the
+      # bridge could not be loaded at all, which is a failure here. (The step
+      # used to accept exit 2, and the runner exited 2 before its first check
+      # whenever the ROMs were missing, so it never checked anything.)
+      - name: Checks
+        run: dotnet run --project tests/SidFpNet10Player.Checks -c Debug --no-build

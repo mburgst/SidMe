@@ -1,0 +1,15 @@
+<Project>
+  <!-- Shared by the app and the check runner, so the two cannot drift onto
+       different frameworks or different strictness. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+
+    <!-- Both build warning-free, so keep it that way: an unused local function once
+         hid a whole disabled feature in plain sight. -->
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <EnableNETAnalyzers>true</EnableNETAnalyzers>
+    <AnalysisLevel>latest</AnalysisLevel>
+  </PropertyGroup>
+</Project>

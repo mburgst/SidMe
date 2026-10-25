@@ -1,18 +1,12 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net10.0</TargetFramework>
-    <ImplicitUsings>enable</ImplicitUsings>
-    <Nullable>enable</Nullable>
+    <!-- The LibraryImport source generator emits unsafe code. -->
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <AssemblyName>SidFpNet10Player</AssemblyName>
     <RootNamespace>SidFpNet10Player</RootNamespace>
 
-    <!-- The project builds warning-free, so keep it that way: an unused local
-         function once hid a whole disabled feature in plain sight. -->
-    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
-    <EnableNETAnalyzers>true</EnableNETAnalyzers>
-    <AnalysisLevel>latest</AnalysisLevel>
+    <!-- Framework and warning settings: Directory.Build.props. -->
 
     <!-- Deliberately NOT set:
          InvariantGlobalization - the TUI formats times and numbers for a human and

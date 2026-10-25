@@ -1,9 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net10.0</TargetFramework>
-    <ImplicitUsings>enable</ImplicitUsings>
-    <Nullable>enable</Nullable>
+    <!-- Framework and warning settings: Directory.Build.props. -->
     <AssemblyName>SidFpNet10Player.Checks</AssemblyName>
     <RootNamespace>SidFpNet10Player.Checks</RootNamespace>
     <!-- No test framework on purpose: the app itself has no NuGet dependencies and
