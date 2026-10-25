@@ -2,7 +2,24 @@ using SidFpNet10Player.Interop;
 
 namespace SidFpNet10Player.Model;
 
-public sealed class SidPlaybackSettings
+/// <summary>
+/// Every libsidplayfp/ReSIDfp option the bridge exposes, as saved in settings.json.
+/// </summary>
+/// <remarks>
+/// A record for value equality: applying settings is destructive on the native
+/// side (it cancels the PCM render, rebuilds the engine and restarts the tune), so
+/// the config screen compares against the original and applies nothing when the
+/// user changed nothing. Every instance property takes part in that comparison
+/// automatically, so derived or cached data must not be stored on this type.
+///
+/// Deliberately nominal, with settable properties and initializers, and not a
+/// positional record. System.Text.Json fills a positional record through its
+/// constructor and gives missing members the parameter defaults, so the 3.1
+/// tunables in a settings.json written before they existed would load as 0.0
+/// instead of ReSIDfpBuilder's defaults and silently change the sound. With
+/// initializers, absent members keep the values below.
+/// </remarks>
+public sealed record SidPlaybackSettings
 {
     private static readonly ushort[] ExtraSidAddressOptions =
     [
@@ -14,6 +31,9 @@ public sealed class SidPlaybackSettings
         0xde00, 0xde20, 0xde40, 0xde60, 0xde80, 0xdea0, 0xdec0, 0xdee0,
         0xdf00, 0xdf20, 0xdf40, 0xdf60, 0xdf80, 0xdfa0, 0xdfc0, 0xdfe0
     ];
+
+    /// <summary>libsidplayfp's SidConfig::MAX_POWER_ON_DELAY.</summary>
+    public const int MaxPowerOnDelay = 0x1fff;
 
     public int EmulationEngine { get; set; }
     public int DefaultC64Model { get; set; }
@@ -40,31 +60,38 @@ public sealed class SidPlaybackSettings
     public double Offset6581 { get; set; } = 1.0;
     public double DcbRes { get; set; }
 
+    /// <summary>
+    /// A clamped copy. The index bounds come from <see cref="SettingsLabels"/>, so the
+    /// config screen and this cannot disagree about how many choices exist.
+    /// </summary>
     public static SidPlaybackSettings Normalize(SidPlaybackSettings? source)
     {
-        SidPlaybackSettings s = source?.Clone() ?? new SidPlaybackSettings();
-        s.EmulationEngine = Math.Clamp(s.EmulationEngine, 0, 1);
-        s.DefaultC64Model = Math.Clamp(s.DefaultC64Model, 0, 4);
-        s.DefaultSidModel = Math.Clamp(s.DefaultSidModel, 0, 1);
-        s.CiaModel = Math.Clamp(s.CiaModel, 0, 2);
-        s.SamplingMethod = Math.Clamp(s.SamplingMethod, 0, 1);
-        s.PowerOnDelay = s.PowerOnDelay < 0 ? -1 : Math.Clamp(s.PowerOnDelay, 0, 0x1fff);
-        // 0 means "use the address encoded in the tune". A tune that declares its own
-        // base always wins over these, and the selectable addresses are a subset of
-        // what libsidplayfp's c64::addExtraSid accepts, so neither can be rejected.
-        s.SecondSidAddress = NormalizeExtraSidAddress(s.SecondSidAddress);
-        s.ThirdSidAddress = NormalizeExtraSidAddress(s.ThirdSidAddress);
-        s.Filter6581Curve = Math.Clamp(s.Filter6581Curve, 0.0, 1.0);
-        s.Filter6581Range = Math.Clamp(s.Filter6581Range, 0.0, 1.0);
-        s.Filter8580Curve = Math.Clamp(s.Filter8580Curve, 0.0, 1.0);
-        s.CombinedWaveformsStrength = Math.Clamp(s.CombinedWaveformsStrength, 0, 2);
-        // Clamp only. 0.0 is a legal value the user can dial in, so do not try to
-        // rescue it back to the default here; that job belongs to the property
-        // initializers above.
-        s.DacLeakage = Math.Clamp(s.DacLeakage, 0.0, 1.0);
-        s.Offset6581 = Math.Clamp(s.Offset6581, 0.0, 1.0);
-        s.DcbRes = Math.Clamp(s.DcbRes, 0.0, 1.0);
-        return s;
+        SidPlaybackSettings s = source ?? new SidPlaybackSettings();
+        return s with
+        {
+            EmulationEngine = Math.Clamp(s.EmulationEngine, 0, SettingsLabels.EmulationEngines.Length - 1),
+            DefaultC64Model = Math.Clamp(s.DefaultC64Model, 0, SettingsLabels.C64Models.Length - 1),
+            DefaultSidModel = Math.Clamp(s.DefaultSidModel, 0, SettingsLabels.SidModels.Length - 1),
+            CiaModel = Math.Clamp(s.CiaModel, 0, SettingsLabels.CiaModels.Length - 1),
+            SamplingMethod = Math.Clamp(s.SamplingMethod, 0, SettingsLabels.SamplingMethods.Length - 1),
+            PowerOnDelay = s.PowerOnDelay < 0 ? -1 : Math.Clamp(s.PowerOnDelay, 0, MaxPowerOnDelay),
+            // 0 means "use the address encoded in the tune". A tune that declares its
+            // own base always wins over these, and the selectable addresses are a
+            // subset of what libsidplayfp's c64::addExtraSid accepts, so neither can
+            // be rejected.
+            SecondSidAddress = NormalizeExtraSidAddress(s.SecondSidAddress),
+            ThirdSidAddress = NormalizeExtraSidAddress(s.ThirdSidAddress),
+            Filter6581Curve = Math.Clamp(s.Filter6581Curve, 0.0, 1.0),
+            Filter6581Range = Math.Clamp(s.Filter6581Range, 0.0, 1.0),
+            Filter8580Curve = Math.Clamp(s.Filter8580Curve, 0.0, 1.0),
+            CombinedWaveformsStrength = Math.Clamp(s.CombinedWaveformsStrength, 0, SettingsLabels.CombinedWaveforms.Length - 1),
+            // Clamp only. 0.0 is a legal value the user can dial in, so do not try to
+            // rescue it back to the default here; that job belongs to the property
+            // initializers above.
+            DacLeakage = Math.Clamp(s.DacLeakage, 0.0, 1.0),
+            Offset6581 = Math.Clamp(s.Offset6581, 0.0, 1.0),
+            DcbRes = Math.Clamp(s.DcbRes, 0.0, 1.0),
+        };
     }
 
     public static ushort NormalizeExtraSidAddress(ushort address)
@@ -78,56 +105,6 @@ public sealed class SidPlaybackSettings
         if (index < 0) index += ExtraSidAddressOptions.Length;
         return ExtraSidAddressOptions[index];
     }
-
-    /// <summary>
-    /// Field-by-field comparison. Applying settings is destructive on the native
-    /// side: it cancels the PCM render, rebuilds the engine and restarts the tune
-    /// at 0:00. Without this the config screen did all of that even when the user
-    /// changed nothing. Not a record, because records forbid a member named Clone.
-    /// </summary>
-    public bool ValuesEqual(SidPlaybackSettings other) =>
-        EmulationEngine == other.EmulationEngine
-        && DefaultC64Model == other.DefaultC64Model
-        && ForceC64Model == other.ForceC64Model
-        && DefaultSidModel == other.DefaultSidModel
-        && ForceSidModel == other.ForceSidModel
-        && DigiBoost == other.DigiBoost
-        && CiaModel == other.CiaModel
-        && SamplingMethod == other.SamplingMethod
-        && PowerOnDelay == other.PowerOnDelay
-        && SecondSidAddress == other.SecondSidAddress
-        && ThirdSidAddress == other.ThirdSidAddress
-        && Filter6581Curve == other.Filter6581Curve
-        && Filter6581Range == other.Filter6581Range
-        && Filter8580Curve == other.Filter8580Curve
-        && EnableOld6581Caps == other.EnableOld6581Caps
-        && CombinedWaveformsStrength == other.CombinedWaveformsStrength
-        && DacLeakage == other.DacLeakage
-        && Offset6581 == other.Offset6581
-        && DcbRes == other.DcbRes;
-
-    public SidPlaybackSettings Clone() => new()
-    {
-        EmulationEngine = EmulationEngine,
-        DefaultC64Model = DefaultC64Model,
-        ForceC64Model = ForceC64Model,
-        DefaultSidModel = DefaultSidModel,
-        ForceSidModel = ForceSidModel,
-        DigiBoost = DigiBoost,
-        CiaModel = CiaModel,
-        SamplingMethod = SamplingMethod,
-        PowerOnDelay = PowerOnDelay,
-        SecondSidAddress = SecondSidAddress,
-        ThirdSidAddress = ThirdSidAddress,
-        Filter6581Curve = Filter6581Curve,
-        Filter6581Range = Filter6581Range,
-        Filter8580Curve = Filter8580Curve,
-        EnableOld6581Caps = EnableOld6581Caps,
-        CombinedWaveformsStrength = CombinedWaveformsStrength,
-        DacLeakage = DacLeakage,
-        Offset6581 = Offset6581,
-        DcbRes = DcbRes
-    };
 
     internal static SidPlaybackSettings FromNative(NativeSidSettings native) => new()
     {
@@ -181,26 +158,24 @@ public sealed class SidPlaybackSettings
 
     public string ToOneLineSummary()
     {
-        string engine = SettingsLabels.EmulationEngines[Math.Clamp(EmulationEngine, 0, SettingsLabels.EmulationEngines.Length - 1)];
-        string c64 = SettingsLabels.C64Models[Math.Clamp(DefaultC64Model, 0, SettingsLabels.C64Models.Length - 1)];
-        string sid = SettingsLabels.SidModels[Math.Clamp(DefaultSidModel, 0, SettingsLabels.SidModels.Length - 1)];
-        string sampling = SettingsLabels.SamplingMethods[Math.Clamp(SamplingMethod, 0, SettingsLabels.SamplingMethods.Length - 1)];
+        string engine = SettingsLabels.Pick(SettingsLabels.EmulationEngines, EmulationEngine);
+        string c64 = SettingsLabels.Pick(SettingsLabels.C64Models, DefaultC64Model);
+        string sid = SettingsLabels.Pick(SettingsLabels.SidModels, DefaultSidModel);
+        string sampling = SettingsLabels.Pick(SettingsLabels.SamplingMethods, SamplingMethod);
         return $"Engine={engine}, C64={c64}{(ForceC64Model ? " forced" : " auto")}, SID={sid}{(ForceSidModel ? " forced" : " auto")}, {sampling}, digiBoost={(DigiBoost ? "on" : "off")}";
     }
 }
 
+/// <summary>Display names for the index-valued settings, in index order.</summary>
 public static class SettingsLabels
 {
-    /// <summary>
-    /// Rows in the configuration screen. Shared so the cursor bound and the
-    /// renderer cannot disagree about how many options exist.
-    /// </summary>
-    public const int ConfigOptionCount = 19;
-
     public static readonly string[] EmulationEngines = ["ReSIDfp / libresidfp", "SIDLite / cRSID"];
     public static readonly string[] C64Models = ["PAL", "NTSC", "Old NTSC", "Drean PAL-N", "PAL-M"];
     public static readonly string[] SidModels = ["MOS 6581", "MOS 8580"];
     public static readonly string[] CiaModels = ["MOS 6526", "MOS 8521", "MOS 6526 4485"];
     public static readonly string[] SamplingMethods = ["Interpolate", "Resample interpolate"];
     public static readonly string[] CombinedWaveforms = ["Average", "Weak", "Strong"];
+
+    /// <summary>The label for an index, clamped so an out-of-range saved value still shows something.</summary>
+    public static string Pick(string[] labels, int index) => labels[Math.Clamp(index, 0, labels.Length - 1)];
 }

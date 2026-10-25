@@ -1,3 +1,5 @@
+using SidFpNet10Player.Text;
+
 namespace SidFpNet10Player.Model;
 
 public sealed record AudioCacheInfo(
@@ -35,12 +37,10 @@ public sealed record AudioCacheInfo(
 
         string state = Rendering ? "rendering" : Complete ? "complete" : LastResult < 0 ? "error" : "partial";
         string mode = PlayingFromCache ? "cache-play" : "live";
-        string rendered = Format(Rendered);
-        string total = Total > TimeSpan.Zero ? Format(Total) : "?:??";
-        string pos = Format(Position);
+        string rendered = TimeFormat.Clock(Rendered);
+        string total = Total > TimeSpan.Zero ? TimeFormat.Clock(Total) : "?:??";
+        string pos = TimeFormat.Clock(Position);
         string path = string.IsNullOrWhiteSpace(WavPath) ? string.Empty : $" | wav {Path.GetFileName(WavPath)}";
         return $"{state}, {mode}, pos {pos}, rendered {rendered}/{total}{path}";
     }
-
-    private static string Format(TimeSpan value) => $"{(int)value.TotalMinutes:00}:{value.Seconds:00}";
 }

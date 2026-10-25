@@ -25,7 +25,7 @@ public sealed record SongLengthInfo(
         if (Lengths.Count == 0)
             return "-";
 
-        return string.Join("  ", Lengths.Select((length, index) => $"#{index + 1}: {SongLengthDatabase.FormatLength(length)}"));
+        return string.Join("  ", Lengths.Select((length, index) => $"#{index + 1}: {TimeFormat.SongLength(length)}"));
     }
 }
 
@@ -55,16 +55,6 @@ public static class SongLengthDatabase
             result.HvscPath,
             result.Md5,
             result.Lengths);
-    }
-
-    public static string FormatLength(TimeSpan length)
-    {
-        int totalMinutes = (int)length.TotalMinutes;
-        if (length.Milliseconds == 0)
-            return $"{totalMinutes}:{length.Seconds:00}";
-
-        string fractional = length.Milliseconds.ToString("000", CultureInfo.InvariantCulture).TrimEnd('0');
-        return $"{totalMinutes}:{length.Seconds:00}.{fractional}";
     }
 
     private sealed record LookupResult(string Md5, string? HvscPath, IReadOnlyList<TimeSpan> Lengths);

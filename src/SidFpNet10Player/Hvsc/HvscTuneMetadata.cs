@@ -1,4 +1,5 @@
 using SidFpNet10Player.Model;
+using SidFpNet10Player.Text;
 
 namespace SidFpNet10Player.Hvsc;
 
@@ -62,7 +63,7 @@ public sealed record HvscTuneMetadata(
     {
         TimeSpan? current = GetCurrentSongLength(currentSong);
         if (current is not null)
-            return $"{SongLengthDatabase.FormatLength(current.Value)}  ({SongLengths!.Lengths.Count} entr{(SongLengths.Lengths.Count == 1 ? "y" : "ies")})";
+            return $"{TimeFormat.SongLength(current.Value)}  ({SongLengths!.Lengths.Count} entr{(SongLengths.Lengths.Count == 1 ? "y" : "ies")})";
 
         if (SongLengths is not null)
             return $"no entry for subtune {currentSong}";

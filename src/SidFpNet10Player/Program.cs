@@ -4,6 +4,7 @@ using SidFpNet10Player.Hvsc;
 using SidFpNet10Player.Model;
 using SidFpNet10Player.Text;
 using SidFpNet10Player.Tui;
+using static SidFpNet10Player.Tui.Screen;
 
 // This is a full-screen TUI driven by Console.ReadKey, so it needs a real console.
 // Without this guard, redirecting stdout makes Console.CursorVisible throw an
@@ -21,10 +22,13 @@ System.Text.Encoding originalOutputEncoding = Console.OutputEncoding;
 Console.CancelKeyPress += (_, e) =>
 {
     e.Cancel = false;
-    RestoreConsole(originalOutputEncoding);
+    Restore(originalOutputEncoding, clear: true);
 };
 
-TrySetupConsole();
+TrySetup();
+
+// Cleared on the way out unless a fatal error message is on screen to be read.
+bool clearOnExit = true;
 
 string? currentFile = null;
 HvscTuneMetadata hvscMetadata = HvscTuneMetadata.Empty;
@@ -170,7 +174,7 @@ try
                 {
                     if (cacheInfo.Complete)
                     {
-                        status = $"PCM/WAV render complete: {FormatTime(cacheInfo.Rendered)}. Press M for cache mode, ←/→ to seek.";
+                        status = $"PCM/WAV render complete: {TimeFormat.ClockTenths(cacheInfo.Rendered)}. Press M for cache mode, ←/→ to seek.";
                         lastError = null;
                         dirty = true;
                     }
@@ -275,20 +279,20 @@ try
                         lastCacheInfo = player.CacheInfo;
 
                         status = lastCacheInfo.Complete
-                            ? $"SID loaded, playing; PCM cache ready: {FormatTime(lastCacheInfo.Rendered)}. Press M for cache mode, ←/→ to seek."
-                            : $"SID loaded, playing; PCM cache rendering: {FormatTime(targetLength)} target. K writes a WAV.";
+                            ? $"SID loaded, playing; PCM cache ready: {TimeFormat.ClockTenths(lastCacheInfo.Rendered)}. Press M for cache mode, ←/→ to seek."
+                            : $"SID loaded, playing; PCM cache rendering: {TimeFormat.ClockTenths(targetLength)} target. K writes a WAV.";
                     }
                     dirty = true;
                     break;
 
                 case ConsoleKey.C:
                     forceClear = true;
-                    SidPlaybackSettings? edited = ShowConfigScreen(player.Settings);
+                    SidPlaybackSettings? edited = ConfigScreen.Show(player.Settings);
                     if (edited is not null)
                     {
                         bool wasPlaying = player.IsPlaying;
                         player.ApplySettings(edited);
-                        appConfig.Playback = edited.Clone();
+                        appConfig.Playback = edited with { };
                         AppConfigStore.Save(appConfig);
                         status = wasPlaying
                             ? "Settings applied, saved; playback restarted."
@@ -387,7 +391,7 @@ try
                         // would think to look for it.
                         status = lastCacheInfo.Complete
                             ? $"WAV written: {wavPath}"
-                            : $"Rendering {FormatTime(targetLength)} to {wavPath}";
+                            : $"Rendering {TimeFormat.ClockTenths(targetLength)} to {wavPath}";
                     }
                     dirty = true;
                     break;
@@ -457,7 +461,7 @@ try
                                 player.SeekCache(requested);
                                 if (wasPlaying)
                                     player.Play();
-                                status = $"Seeked PCM cache to {FormatTime(requested)}.";
+                                status = $"Seeked PCM cache to {TimeFormat.ClockTenths(requested)}.";
                             }
                         }
                     }
@@ -530,8 +534,8 @@ try
 }
 catch (Exception ex)
 {
-    RestoreConsole(originalOutputEncoding);
-    Console.Clear();
+    clearOnExit = false;
+    Restore(originalOutputEncoding, clear: true);
     ConsoleTheme.WriteError("Fatal startup error:");
     Console.WriteLine(ex.Message);
     Console.WriteLine();
@@ -540,25 +544,10 @@ catch (Exception ex)
 }
 finally
 {
-    RestoreConsole(originalOutputEncoding);
+    Restore(originalOutputEncoding, clear: clearOnExit);
 }
 
 return Environment.ExitCode;
-
-static void TrySetupConsole()
-{
-    // Both of these are best-effort. A terminal that rejects UTF-8 should not stop
-    // the player; the box-drawing characters just render as replacements.
-    try { Console.OutputEncoding = System.Text.Encoding.UTF8; } catch (IOException) { }
-    try { Console.CursorVisible = false; } catch (IOException) { }
-}
-
-static void RestoreConsole(System.Text.Encoding originalEncoding)
-{
-    try { Console.ResetColor(); } catch (IOException) { }
-    try { Console.CursorVisible = true; } catch (IOException) { }
-    try { Console.OutputEncoding = originalEncoding; } catch (IOException) { }
-}
 
 static TimeSpan ResolveCacheTargetLength(HvscTuneMetadata metadata, int currentSong)
 {
@@ -650,13 +639,11 @@ static void RenderMain(SidPlayer player, string? currentFile, RomSet romSet, Hvs
     if (clearFirst)
         Console.Clear();
 
-    WriteAt(0, "┌──────────────────────────────────────────────────────────────────────────────┐", ConsoleColor.Cyan);
-    WriteAt(1, "│ SidFpNet10Player - libsidplayfp + libresidfp + miniaudio                     │", ConsoleColor.Cyan);
-    WriteAt(2, "└──────────────────────────────────────────────────────────────────────────────┘", ConsoleColor.Cyan);
+    Banner("SidFpNet10Player - libsidplayfp + libresidfp + miniaudio");
 
     WritePairAt(4, "File", currentFile ?? "<none loaded>");
     WritePairAt(5, "State", player.HasTune ? (player.IsPlaying ? "Playing" : "Stopped/Paused") : "No tune");
-    WritePairAt(6, "Time", FormatTime(player.HasTune ? player.CurrentTime : TimeSpan.Zero));
+    WritePairAt(6, "Time", TimeFormat.ClockTenths(player.HasTune ? player.CurrentTime : TimeSpan.Zero));
     WritePairAt(7, "Audio", $"{player.SampleRate} Hz, {(player.Stereo ? "stereo" : "mono")}, volume {(int)Math.Round(volume * 100)}%");
     WritePairAt(8, "Native", player.AudioDebug.ToShortString());
     WritePairAt(9, "ROMs", $"{romSet.Summary} [{romSet.SourceDirectory}]");
@@ -722,7 +709,7 @@ static void UpdateStateLine(SidPlayer player)
 
 static void UpdateTimeLine(TimeSpan time)
 {
-    WritePairAt(6, "Time", FormatTime(time));
+    WritePairAt(6, "Time", TimeFormat.ClockTenths(time));
 }
 
 static void UpdateAudioDebugLine(AudioDebugInfo debug)
@@ -773,7 +760,7 @@ static void ShowHvscInfoDialog(SidTuneInfo info, HvscTuneMetadata metadata)
         lines.Add($"Database : {metadata.SongLengths.DatabasePath}");
         lines.Add($"Matched  : {metadata.SongLengths.MatchedMd5}");
         lines.Add($"HVSC path: {metadata.SongLengths.HvscPath ?? "-"}");
-        lines.Add($"Current  : subtune #{info.CurrentSong} = {(current is null ? "-" : SongLengthDatabase.FormatLength(current.Value))}");
+        lines.Add($"Current  : subtune #{info.CurrentSong} = {(current is null ? "-" : TimeFormat.SongLength(current.Value))}");
         lines.Add($"All      : {metadata.SongLengths.FormatLengthList()}");
     }
 
@@ -853,9 +840,7 @@ static void ShowScrollableTextDialog(string title, IReadOnlyList<string> lines)
             Console.Clear();
         }
 
-        WriteAt(0, "┌──────────────────────────────────────────────────────────────────────────────┐", ConsoleColor.Cyan);
-        WriteAt(1, "│ " + ClipForTitle(title, 76) + " │", ConsoleColor.Cyan);
-        WriteAt(2, "└──────────────────────────────────────────────────────────────────────────────┘", ConsoleColor.Cyan);
+        Banner(title);
 
         int row = 4;
         foreach (string line in wrapped.Skip(scroll).Take(usableRows))
@@ -919,307 +904,3 @@ static List<string> WrapLines(IEnumerable<string> lines, int width)
 
     return result;
 }
-
-static string ClipForTitle(string text, int width)
-{
-    if (text.Length > width)
-        text = text[..width];
-
-    return text.PadRight(width);
-}
-
-static SidPlaybackSettings? ShowConfigScreen(SidPlaybackSettings original)
-{
-    SidPlaybackSettings settings = original.Clone();
-    int selected = 0;
-    const int optionCount = SettingsLabels.ConfigOptionCount;
-
-    // Clearing inside the render made the whole screen flash on every arrow key.
-    // WriteAt already blanks each line it paints, so a clear is only needed when
-    // arriving from another screen or when the window size changed under us.
-    Console.Clear();
-    int lastWidth = Console.WindowWidth;
-    int lastHeight = Console.WindowHeight;
-
-    while (true)
-    {
-        if (Console.WindowWidth != lastWidth || Console.WindowHeight != lastHeight)
-        {
-            lastWidth = Console.WindowWidth;
-            lastHeight = Console.WindowHeight;
-            Console.Clear();
-        }
-
-        RenderConfigScreen(settings, selected);
-        ConsoleKeyInfo key = Console.ReadKey(intercept: true);
-
-        switch (key.Key)
-        {
-            case ConsoleKey.UpArrow:
-                selected = selected <= 0 ? optionCount - 1 : selected - 1;
-                break;
-
-            case ConsoleKey.DownArrow:
-                selected = selected >= optionCount - 1 ? 0 : selected + 1;
-                break;
-
-            case ConsoleKey.LeftArrow:
-                ChangeConfigValue(settings, selected, -1);
-                break;
-
-            case ConsoleKey.RightArrow:
-            case ConsoleKey.Spacebar:
-            case ConsoleKey.Enter:
-                ChangeConfigValue(settings, selected, +1);
-                break;
-
-            case ConsoleKey.D:
-                settings = new SidPlaybackSettings();
-                break;
-
-            case ConsoleKey.A:
-            case ConsoleKey.F10:
-                // Applying is destructive: it discards the PCM cache and restarts
-                // the tune. Report "nothing changed" instead of doing that for free.
-                return settings.ValuesEqual(original) ? null : settings;
-
-            case ConsoleKey.Escape:
-            case ConsoleKey.Q:
-                return null;
-        }
-    }
-}
-
-static void RenderConfigScreen(SidPlaybackSettings s, int selected)
-{
-    WriteAt(0, "┌──────────────────────────────────────────────────────────────────────────────┐", ConsoleColor.Cyan);
-    WriteAt(1, "│ SID emulation configuration                                                  │", ConsoleColor.Cyan);
-    WriteAt(2, "└──────────────────────────────────────────────────────────────────────────────┘", ConsoleColor.Cyan);
-
-    WriteAt(4, "Use ↑/↓ to select, ←/→ or Space to change, A/F10 apply, D defaults, Esc cancel.", ConsoleColor.DarkGray);
-    WriteAt(5, "Most model options require a tune reload/restart internally; playback resumes if it was active.", ConsoleColor.DarkGray);
-
-    // SIDLite/cRSID implements none of the ReSIDfp tunables, and its own emulator
-    // ignores digiboost and the sampling method too: both parameters are unnamed
-    // and their bodies commented out in libsidplayfp's sidlite-emu.cpp. Saying so
-    // beats leaving ten rows that look live and do nothing.
-    bool sidLite = s.EmulationEngine == 1;
-    string ignored = sidLite ? "  (ignored by SIDLite)" : "  (ReSIDfp only)";
-
-    // Scroll rather than paint past the bottom. WriteAt silently drops any row at
-    // or past the window height, so on an 80x25 console the last option and the
-    // whole Notes block were invisible while the cursor still moved onto them.
-    const int firstRow = 7;
-    int visible = Math.Clamp(Console.WindowHeight - firstRow - 5, 3, SettingsLabels.ConfigOptionCount);
-    int firstOption = SettingsLabels.ConfigOptionCount <= visible
-        ? 0
-        : Math.Clamp(selected - (visible / 2), 0, SettingsLabels.ConfigOptionCount - visible);
-
-    int row = firstRow;
-    void Option(int index, string label, string value)
-    {
-        if (index < firstOption || index >= firstOption + visible)
-            return;
-
-        WriteOption(row++, selected == index, label, value);
-    }
-
-    Option(0, "SID emulation engine", SettingsLabels.EmulationEngines[Math.Clamp(s.EmulationEngine, 0, SettingsLabels.EmulationEngines.Length - 1)]);
-    Option(1, "Default C64 model", SettingsLabels.C64Models[Math.Clamp(s.DefaultC64Model, 0, SettingsLabels.C64Models.Length - 1)]);
-    Option(2, "Force C64 model", OnOff(s.ForceC64Model));
-    Option(3, "Default SID model", SettingsLabels.SidModels[Math.Clamp(s.DefaultSidModel, 0, SettingsLabels.SidModels.Length - 1)]);
-    Option(4, "Force SID model", OnOff(s.ForceSidModel));
-    Option(5, "DigiBoost on 8580", OnOff(s.DigiBoost) + (sidLite ? ignored : string.Empty));
-    Option(6, "CIA model", SettingsLabels.CiaModels[Math.Clamp(s.CiaModel, 0, SettingsLabels.CiaModels.Length - 1)]);
-    Option(7, "Sampling method", SettingsLabels.SamplingMethods[Math.Clamp(s.SamplingMethod, 0, SettingsLabels.SamplingMethods.Length - 1)] + (sidLite ? ignored : string.Empty));
-    Option(8, "Power-on delay", s.PowerOnDelay < 0 ? "libsidplayfp default/random" : $"{s.PowerOnDelay} cycles / ${s.PowerOnDelay:X4}");
-    Option(9, "2nd SID address", FormatOptionalAddress(s.SecondSidAddress));
-    Option(10, "3rd SID address", FormatOptionalAddress(s.ThirdSidAddress));
-    Option(11, "6581 filter curve", FormatUnit(s.Filter6581Curve) + ignored);
-    Option(12, "6581 filter range", FormatUnit(s.Filter6581Range) + ignored);
-    Option(13, "8580 filter curve", FormatUnit(s.Filter8580Curve) + ignored);
-    Option(14, "Old 6581 2200pF caps", OnOff(s.EnableOld6581Caps) + ignored);
-    Option(15, "Combined waveforms", SettingsLabels.CombinedWaveforms[Math.Clamp(s.CombinedWaveformsStrength, 0, SettingsLabels.CombinedWaveforms.Length - 1)] + ignored);
-
-    string tunableSuffix = sidLite ? ignored
-        : SidPlayer.HasReSidFp31Tunables ? "  (ReSIDfp only)" : "  (needs libsidplayfp 3.1+)";
-    Option(16, "6581 DAC leakage", FormatUnit(s.DacLeakage) + tunableSuffix);
-    Option(17, "6581 wave offset", FormatUnit(s.Offset6581) + tunableSuffix);
-    Option(18, "DC-blocker resistance", FormatUnit(s.DcbRes) + tunableSuffix);
-
-    // Blank whatever the previous, possibly longer, page left behind.
-    for (int blank = row; blank < firstRow + visible; blank++)
-        WriteAt(blank, string.Empty, ConsoleColor.Gray);
-
-    int notesRow = firstRow + visible;
-    if (SettingsLabels.ConfigOptionCount > visible)
-    {
-        int lastOption = Math.Min(firstOption + visible, SettingsLabels.ConfigOptionCount);
-        WriteAt(notesRow++, $"  showing {firstOption + 1}-{lastOption} of {SettingsLabels.ConfigOptionCount}, ↑/↓ scrolls", ConsoleColor.DarkCyan);
-    }
-
-    WriteAt(notesRow, "Notes", ConsoleColor.Cyan);
-    WriteAt(notesRow + 1, sidLite
-        ? "SIDLite/cRSID is the lightweight backend. It ignores digiboost, the sampling method and every filter/DAC option below."
-        : "ReSIDfp/libresidfp is the high quality backend. The filter and DAC options apply to it only.", ConsoleColor.DarkGray);
-    WriteAt(notesRow + 2, "For most tunes: PAL, 6581, tune-provided SID addresses, resample-interpolate is the safe default.", ConsoleColor.DarkGray);
-}
-
-static void WriteOption(int row, bool selected, string label, string value)
-{
-    ConsoleColor color = selected ? ConsoleColor.White : ConsoleColor.Gray;
-    string prefix = selected ? "▶ " : "  ";
-    WriteAt(row, $"{prefix}{label,-28} {value}", color);
-}
-
-static void ChangeConfigValue(SidPlaybackSettings s, int selected, int delta)
-{
-    switch (selected)
-    {
-        case 0:
-            s.EmulationEngine = Wrap(s.EmulationEngine + delta, SettingsLabels.EmulationEngines.Length);
-            break;
-        case 1:
-            s.DefaultC64Model = Wrap(s.DefaultC64Model + delta, SettingsLabels.C64Models.Length);
-            break;
-        case 2:
-            s.ForceC64Model = !s.ForceC64Model;
-            break;
-        case 3:
-            s.DefaultSidModel = Wrap(s.DefaultSidModel + delta, SettingsLabels.SidModels.Length);
-            break;
-        case 4:
-            s.ForceSidModel = !s.ForceSidModel;
-            break;
-        case 5:
-            s.DigiBoost = !s.DigiBoost;
-            break;
-        case 6:
-            s.CiaModel = Wrap(s.CiaModel + delta, SettingsLabels.CiaModels.Length);
-            break;
-        case 7:
-            s.SamplingMethod = Wrap(s.SamplingMethod + delta, SettingsLabels.SamplingMethods.Length);
-            break;
-        case 8:
-            if (s.PowerOnDelay < 0)
-                s.PowerOnDelay = 0;
-            else
-                s.PowerOnDelay = Math.Clamp(s.PowerOnDelay + delta * 256, 0, 0x1fff);
-            if (s.PowerOnDelay == 0 && delta < 0)
-                s.PowerOnDelay = -1;
-            break;
-        case 9:
-            // A tune that declares its own second base overrides this, so the effect
-            // is only visible on tunes that do not.
-            s.SecondSidAddress = SidPlaybackSettings.NextExtraSidAddress(s.SecondSidAddress, delta);
-            break;
-        case 10:
-            s.ThirdSidAddress = SidPlaybackSettings.NextExtraSidAddress(s.ThirdSidAddress, delta);
-            break;
-        case 11:
-            s.Filter6581Curve = Math.Clamp(s.Filter6581Curve + delta * 0.05, 0.0, 1.0);
-            break;
-        case 12:
-            s.Filter6581Range = Math.Clamp(s.Filter6581Range + delta * 0.05, 0.0, 1.0);
-            break;
-        case 13:
-            s.Filter8580Curve = Math.Clamp(s.Filter8580Curve + delta * 0.05, 0.0, 1.0);
-            break;
-        case 14:
-            s.EnableOld6581Caps = !s.EnableOld6581Caps;
-            break;
-        case 15:
-            s.CombinedWaveformsStrength = Wrap(s.CombinedWaveformsStrength + delta, SettingsLabels.CombinedWaveforms.Length);
-            break;
-        case 16:
-            s.DacLeakage = Math.Clamp(s.DacLeakage + delta * 0.05, 0.0, 1.0);
-            break;
-        case 17:
-            s.Offset6581 = Math.Clamp(s.Offset6581 + delta * 0.05, 0.0, 1.0);
-            break;
-        case 18:
-            s.DcbRes = Math.Clamp(s.DcbRes + delta * 0.05, 0.0, 1.0);
-            break;
-    }
-}
-
-static int Wrap(int value, int count)
-{
-    if (count <= 0) return 0;
-    value %= count;
-    return value < 0 ? value + count : value;
-}
-
-static string FormatOptionalAddress(ushort address) => address == 0 ? "auto / from tune" : $"${address:X4}";
-static string FormatUnit(double value) => $"{value:0.00}";
-static string OnOff(bool enabled) => enabled ? "on" : "off";
-
-static void WritePairAt(int row, string key, string value)
-{
-    string text = $"{key,-16}{value}";
-    WriteAt(row, text, ConsoleColor.Gray, keyLength: 16);
-}
-
-static void DrawLineAt(int row)
-{
-    WriteAt(row, new string('─', Math.Min(78, Math.Max(20, Console.WindowWidth - 1))), ConsoleColor.DarkGray);
-}
-
-static void WriteAt(int row, string text, ConsoleColor foreground, int keyLength = 0)
-{
-    if (row < 0 || row >= Console.WindowHeight)
-        return;
-
-    int oldLeft = Console.CursorLeft;
-    int oldTop = Console.CursorTop;
-    Console.SetCursorPosition(0, row);
-    ClearCurrentLine();
-    Console.SetCursorPosition(0, row);
-
-    // Sanitise at the single point where text reaches the terminal. Tune metadata,
-    // STIL entries and file names all arrive from files and all pass through here.
-    string clipped = ClipToWidth(SidCharset.ForDisplay(text));
-    if (keyLength <= 0)
-    {
-        Console.ForegroundColor = foreground;
-        Console.Write(clipped);
-        Console.ResetColor();
-    }
-    else
-    {
-        string keyPart = clipped.Length <= keyLength ? clipped : clipped[..keyLength];
-        string valuePart = clipped.Length <= keyLength ? string.Empty : clipped[keyLength..];
-        Console.ForegroundColor = ConsoleColor.DarkGray;
-        Console.Write(keyPart);
-        Console.ResetColor();
-        Console.ForegroundColor = foreground;
-        Console.Write(valuePart);
-        Console.ResetColor();
-    }
-
-    RestoreCursor(oldLeft, oldTop);
-}
-
-static void ClearCurrentLine()
-{
-    int width = Math.Max(1, Console.WindowWidth - 1);
-    Console.Write(new string(' ', width));
-}
-
-static void RestoreCursor(int left, int top)
-{
-    int safeLeft = Math.Clamp(left, 0, Math.Max(0, Console.WindowWidth - 1));
-    int safeTop = Math.Clamp(top, 0, Math.Max(0, Console.WindowHeight - 1));
-    Console.SetCursorPosition(safeLeft, safeTop);
-}
-
-static string ClipToWidth(string text)
-{
-    int width = Console.WindowWidth;
-    if (width <= 1)
-        return string.Empty;
-
-    return text.Length >= width ? text[..(width - 1)] : text;
-}
-
-static string FormatTime(TimeSpan time) => $"{(int)time.TotalMinutes:00}:{time.Seconds:00}.{time.Milliseconds / 100:0}";
