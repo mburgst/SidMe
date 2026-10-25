@@ -16,13 +16,13 @@ public sealed record StilInfo(
 
 public static class StilDatabase
 {
-    public static StilInfo? FindForSid(string sidFilePath, SidTuneInfo tuneInfo, string? hvscRootFolder)
+    /// <summary>
+    /// The tune's STIL text from <paramref name="stilPath"/>, looked up by its HVSC
+    /// path, or null when there is none. Both come from the same
+    /// <see cref="HvscCollection"/>, so the key always belongs to that database.
+    /// </summary>
+    public static StilInfo? Lookup(string stilPath, string hvscPath, SidTuneInfo tuneInfo)
     {
-        string? stilPath = HvscDatabaseLocator.FindStilDatabase(sidFilePath, hvscRootFolder);
-        if (stilPath is null)
-            return null;
-
-        string? hvscPath = HvscDatabaseLocator.FindHvscRelativePath(sidFilePath, hvscRootFolder);
         if (string.IsNullOrWhiteSpace(hvscPath))
             return null;
 

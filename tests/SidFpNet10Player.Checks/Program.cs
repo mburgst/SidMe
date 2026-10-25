@@ -939,6 +939,89 @@ Check("an absurd render length is clamped instead of attempting a huge allocatio
     return info.Total <= TimeSpan.FromHours(1);
 }, "the reported total length is at most one hour");
 
+// ------------------------------------------------------------- HVSC, synthetic
+Section("HVSC lookup (synthetic collection)");
+
+// A miniature HVSC in a temp folder, so the lookup rules are checked without a
+// real collection: C64/C64Music with DOCUMENTS, and a second collection in Other.
+string fixture = Directory.CreateTempSubdirectory("sidfp-hvsc-").FullName;
+string mainRoot = Path.Combine(fixture, "C64", "C64Music");
+string otherRoot = Path.Combine(fixture, "Other", "C64Music");
+string mainTune = Path.Combine(mainRoot, "MUSICIANS", "X", "Tune.sid");
+string otherTune = Path.Combine(otherRoot, "MUSICIANS", "X", "Tune.sid");
+foreach ((string root, string tune, string comment) in new[] { (mainRoot, mainTune, "main collection"), (otherRoot, otherTune, "other collection") })
+{
+    Directory.CreateDirectory(Path.Combine(root, "DOCUMENTS"));
+    Directory.CreateDirectory(Path.GetDirectoryName(tune)!);
+    byte[] data = Psid(4, 1, 0x1000, payload: 64);
+    data[0x7c] = (byte)comment.Length;   // make the two tunes' MD5s differ
+    File.WriteAllBytes(tune, data);
+    string md5 = Convert.ToHexString(System.Security.Cryptography.MD5.HashData(data)).ToLowerInvariant();
+    File.WriteAllText(Path.Combine(root, "DOCUMENTS", "Songlengths.md5"),
+        $"[Database]\n; /MUSICIANS/X/Tune.sid\n{md5}=1:23 0:45 9:9x 0:10.5\n", SidCharset.HvscDocuments);
+    File.WriteAllText(Path.Combine(root, "DOCUMENTS", "STIL.txt"),
+        $"/MUSICIANS/X/\nCOMMENT: folder comment\n\n/MUSICIANS/X/Tune.sid\nCOMMENT: {comment}\n", SidCharset.HvscDocuments);
+}
+
+HvscTuneMetadata MetadataFor(string tune, string? configuredRoot) =>
+    HvscTuneMetadata.Load(tune, SidTuneInfo.Empty with { CurrentSong = 1 }, configuredRoot);
+
+bool FindsOwnEntry(HvscTuneMetadata m, string comment) =>
+    m.Stil is { HvscPath: "/MUSICIANS/X/Tune.sid" } stil
+    && stil.EntryLines.Any(l => l.Contains(comment, StringComparison.Ordinal))
+    && stil.DirectoryLines.Any(l => l.Contains("folder comment", StringComparison.Ordinal))
+    && m.SongLengths is not null;
+
+Check("a tune is found whether the root is the collection, its parent, or unset", () =>
+    FindsOwnEntry(MetadataFor(mainTune, mainRoot), "main collection")
+    && FindsOwnEntry(MetadataFor(mainTune, Path.Combine(fixture, "C64")), "main collection")
+    && FindsOwnEntry(MetadataFor(mainTune, null), "main collection"),
+    "the STIL entry and song lengths match in all three cases; a root above C64Music used to lose every STIL entry");
+
+Check("a tune from another collection is looked up in its own collection's databases", () =>
+{
+    // The databases used to come from the configured root while the STIL key came
+    // from the tune's own tree, so entries that differ between collections went
+    // missing or were taken from the wrong one.
+    HvscTuneMetadata m = MetadataFor(otherTune, mainRoot);
+    return FindsOwnEntry(m, "other collection")
+        && m.StilDatabasePath == Path.Combine(otherRoot, "DOCUMENTS", "STIL.txt");
+}, "the other collection's STIL.txt and Songlengths.md5 are used, not the configured root's");
+
+Check("an unparsable song length keeps the later subtunes in place", () =>
+{
+    SongLengthInfo? lengths = MetadataFor(mainTune, mainRoot).SongLengths;
+    return lengths is not null
+        && lengths.GetLengthForSubtune(1) == TimeSpan.FromSeconds(83)
+        && lengths.GetLengthForSubtune(2) == TimeSpan.FromSeconds(45)
+        && lengths.GetLengthForSubtune(3) is null
+        && lengths.GetLengthForSubtune(4) == TimeSpan.FromSeconds(10.5);
+}, "subtune 3's bad token reads as unknown and subtune 4 is still 0:10.5, not shifted onto 3");
+
+Check("an unreadable database is reported as unreadable, not as a missing entry", () =>
+{
+    string stil = Path.Combine(mainRoot, "DOCUMENTS", "STIL.txt");
+    HvscTuneMetadata m;
+    if (OperatingSystem.IsWindows())
+    {
+        using var lockIt = new FileStream(stil, FileMode.Open, FileAccess.Read, FileShare.None);
+        m = MetadataFor(mainTune, mainRoot);
+    }
+    else
+    {
+        UnixFileMode mode = File.GetUnixFileMode(stil);
+        File.SetUnixFileMode(stil, UnixFileMode.None);
+        try { m = MetadataFor(mainTune, mainRoot); }
+        finally { File.SetUnixFileMode(stil, mode); }
+    }
+
+    return m.Stil is null && m.StilError is not null
+        && m.GetDatabaseSummary().Contains("STIL=unreadable", StringComparison.Ordinal)
+        && m.DescribeFor(SidTuneInfo.Empty).Any(l => l.Contains("could not be read", StringComparison.Ordinal));
+}, "StilError is set, the summary says STIL=unreadable and the info screen says it could not be read");
+
+try { Directory.Delete(fixture, recursive: true); } catch { /* best effort */ }
+
 // ------------------------------------------------------------------------- HVSC
 string hvscRoot = AppConfigStore.DefaultHvscRootFolder ?? string.Empty;
 string stilPath = Path.Combine(hvscRoot, "DOCUMENTS", "STIL.txt");

@@ -3,42 +3,63 @@ using SidFpNet10Player.Text;
 
 namespace SidFpNet10Player.Hvsc;
 
+/// <param name="SongLengthError">Why Songlengths.md5 could not be read, when it could not.</param>
+/// <param name="StilError">Why STIL.txt could not be read, when it could not.</param>
 public sealed record HvscTuneMetadata(
     SongLengthInfo? SongLengths,
     StilInfo? Stil,
     string? SongLengthDatabasePath,
-    string? StilDatabasePath)
+    string? StilDatabasePath,
+    string? SongLengthError = null,
+    string? StilError = null)
 {
     public static HvscTuneMetadata Empty { get; } = new(null, null, null, null);
 
     public static HvscTuneMetadata Load(string sidFilePath, SidTuneInfo tuneInfo, string? hvscRootFolder)
     {
+        HvscCollection collection;
+        try
+        {
+            collection = HvscCollection.Resolve(sidFilePath, hvscRootFolder);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return Empty;
+        }
+
         SongLengthInfo? songLengths = null;
+        string? songLengthError = null;
+        if (collection.SongLengthsPath is string songLengthsPath)
+        {
+            try
+            {
+                songLengths = SongLengthDatabase.Lookup(songLengthsPath, sidFilePath, tuneInfo);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Recorded, not swallowed: with the path known and no result, the
+                // screens used to say the tune was not in the database when the
+                // database could not even be read (locked during an HVSC update,
+                // access denied, a network share gone).
+                songLengthError = ex.Message;
+            }
+        }
+
         StilInfo? stil = null;
-        string? songLengthDatabasePath = null;
-        string? stilDatabasePath = null;
-
-        try
+        string? stilError = null;
+        if (collection.StilPath is string stilPath && collection.RelativePath is string relativePath)
         {
-            songLengthDatabasePath = HvscDatabaseLocator.FindSonglengthsDatabase(sidFilePath, hvscRootFolder);
-            songLengths = SongLengthDatabase.FindForSid(sidFilePath, tuneInfo, hvscRootFolder);
-        }
-        catch
-        {
-            songLengths = null;
-        }
-
-        try
-        {
-            stilDatabasePath = HvscDatabaseLocator.FindStilDatabase(sidFilePath, hvscRootFolder);
-            stil = StilDatabase.FindForSid(sidFilePath, tuneInfo, hvscRootFolder);
-        }
-        catch
-        {
-            stil = null;
+            try
+            {
+                stil = StilDatabase.Lookup(stilPath, relativePath, tuneInfo);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                stilError = ex.Message;
+            }
         }
 
-        return new HvscTuneMetadata(songLengths, stil, songLengthDatabasePath, stilDatabasePath);
+        return new HvscTuneMetadata(songLengths, stil, collection.SongLengthsPath, collection.StilPath, songLengthError, stilError);
     }
 
     /// <summary>
@@ -68,6 +89,9 @@ public sealed record HvscTuneMetadata(
         if (SongLengths is not null)
             return $"no entry for subtune {currentSong}";
 
+        if (SongLengthError is not null)
+            return "Songlengths.md5 could not be read";
+
         return SongLengthDatabasePath is null
             ? "Songlengths.md5 not found"
             : "not found in Songlengths.md5";
@@ -87,6 +111,11 @@ public sealed record HvscTuneMetadata(
                 lines.Add("Songlengths.md5 was not found.");
                 lines.Add("Expected location with the configured HVSC root:");
                 lines.Add("  <HVSC root>/DOCUMENTS/Songlengths.md5");
+            }
+            else if (SongLengthError is not null)
+            {
+                lines.Add($"Database : {SongLengthDatabasePath}");
+                lines.Add($"Result   : the database could not be read: {SongLengthError}");
             }
             else
             {
@@ -115,6 +144,11 @@ public sealed record HvscTuneMetadata(
                 lines.Add("STIL.txt was not found.");
                 lines.Add("Expected location with the configured HVSC root:");
                 lines.Add("  <HVSC root>/DOCUMENTS/STIL.txt");
+            }
+            else if (StilError is not null)
+            {
+                lines.Add($"Database : {StilDatabasePath}");
+                lines.Add($"Result   : the database could not be read: {StilError}");
             }
             else
             {
@@ -166,6 +200,8 @@ public sealed record HvscTuneMetadata(
 
         if (SongLengths is not null)
             parts.Add("songlengths=matched");
+        else if (SongLengthError is not null)
+            parts.Add("songlengths=unreadable");
         else if (SongLengthDatabasePath is not null)
             parts.Add("songlengths=db only");
         else
@@ -173,6 +209,8 @@ public sealed record HvscTuneMetadata(
 
         if (Stil is not null)
             parts.Add("STIL=matched");
+        else if (StilError is not null)
+            parts.Add("STIL=unreadable");
         else if (StilDatabasePath is not null)
             parts.Add("STIL=db only");
         else

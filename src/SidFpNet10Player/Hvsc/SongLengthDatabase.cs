@@ -1,16 +1,19 @@
 using System.Globalization;
 using System.Security.Cryptography;
-using System.Text;
 using SidFpNet10Player.Model;
 using SidFpNet10Player.Text;
 
 namespace SidFpNet10Player.Hvsc;
 
+/// <param name="Lengths">
+/// One entry per subtune, in order. Null where the database has a token that
+/// does not parse, so every later subtune keeps its own length.
+/// </param>
 public sealed record SongLengthInfo(
     string DatabasePath,
     string? HvscPath,
     string MatchedMd5,
-    IReadOnlyList<TimeSpan> Lengths)
+    IReadOnlyList<TimeSpan?> Lengths)
 {
     public TimeSpan? GetLengthForSubtune(int subtune)
     {
@@ -25,43 +28,25 @@ public sealed record SongLengthInfo(
         if (Lengths.Count == 0)
             return "-";
 
-        return string.Join("  ", Lengths.Select((length, index) => $"#{index + 1}: {TimeFormat.SongLength(length)}"));
+        return string.Join("  ", Lengths.Select((length, index) => $"#{index + 1}: {(length is TimeSpan l ? TimeFormat.SongLength(l) : "?")}"));
     }
 }
 
 public static class SongLengthDatabase
 {
-    public static SongLengthInfo? FindForSid(string sidFilePath, SidTuneInfo tuneInfo, string? hvscRootFolder)
+    /// <summary>
+    /// The tune's entry in <paramref name="databasePath"/>, or null when it has none.
+    /// Matched in one pass on either key: the whole-file MD5 that HVSC indexes by,
+    /// and the one libsidplayfp computed for the tune. They agreed on 1500 of 1500
+    /// HVSC tunes tried, but hashing a file of at most 64 KB costs nothing next to
+    /// the scan, so neither is trusted alone.
+    /// </summary>
+    public static SongLengthInfo? Lookup(string databasePath, string sidFilePath, SidTuneInfo tuneInfo)
     {
-        string? databasePath = HvscDatabaseLocator.FindSonglengthsDatabase(sidFilePath, hvscRootFolder);
-        if (databasePath is null)
-            return null;
+        HashSet<string> wanted = new(StringComparer.OrdinalIgnoreCase) { ComputeFullFileMd5(sidFilePath) };
+        if (IsMd5(tuneInfo.Md5))
+            wanted.Add(tuneInfo.Md5);
 
-        string fullFileMd5 = ComputeFullFileMd5(sidFilePath);
-        List<string> md5Candidates = new()
-        {
-            fullFileMd5
-        };
-
-        if (IsMd5(tuneInfo.Md5) && !md5Candidates.Contains(tuneInfo.Md5, StringComparer.OrdinalIgnoreCase))
-            md5Candidates.Add(tuneInfo.Md5.ToLowerInvariant());
-
-        LookupResult? result = TryLookup(databasePath, md5Candidates);
-        if (result is null)
-            return null;
-
-        return new SongLengthInfo(
-            databasePath,
-            result.HvscPath,
-            result.Md5,
-            result.Lengths);
-    }
-
-    private sealed record LookupResult(string Md5, string? HvscPath, IReadOnlyList<TimeSpan> Lengths);
-
-    private static LookupResult? TryLookup(string databasePath, IReadOnlyList<string> md5Candidates)
-    {
-        HashSet<string> wanted = new(md5Candidates, StringComparer.OrdinalIgnoreCase);
         string? lastHvscPath = null;
 
         foreach (string rawLine in File.ReadLines(databasePath, SidCharset.HvscDocuments))
@@ -82,21 +67,19 @@ public static class SongLengthDatabase
             if (separator <= 0)
                 continue;
 
-            string md5 = line[..separator].Trim();
-            if (!wanted.Contains(md5))
+            string key = line[..separator].Trim();
+            if (!wanted.Contains(key))
                 continue;
 
-            string values = line[(separator + 1)..].Trim();
-            IReadOnlyList<TimeSpan> lengths = ParseLengthList(values);
-            return new LookupResult(md5, lastHvscPath, lengths);
+            return new SongLengthInfo(databasePath, lastHvscPath, key, ParseLengthList(line[(separator + 1)..].Trim()));
         }
 
         return null;
     }
 
-    private static IReadOnlyList<TimeSpan> ParseLengthList(string values)
+    internal static IReadOnlyList<TimeSpan?> ParseLengthList(string values)
     {
-        List<TimeSpan> result = new();
+        List<TimeSpan?> result = new();
 
         foreach (string rawToken in values.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
@@ -105,8 +88,9 @@ public static class SongLengthDatabase
             if (attributeStart >= 0)
                 token = token[..attributeStart];
 
-            if (TryParseLength(token, out TimeSpan length))
-                result.Add(length);
+            // Keep a slot even for a token that does not parse. Skipping it shifted
+            // every later subtune onto its neighbour's length.
+            result.Add(TryParseLength(token, out TimeSpan length) ? length : null);
         }
 
         return result;
@@ -152,6 +136,5 @@ public static class SongLengthDatabase
     }
 
     /// <summary>True for a 32-character hex string, the shape of an HVSC song-length key.</summary>
-    internal static bool IsMd5(string value) =>
-        value.Length == 32 && value.All(c => char.IsDigit(c) || c is >= 'a' and <= 'f' || c is >= 'A' and <= 'F');
+    internal static bool IsMd5(string value) => value.Length == 32 && value.All(char.IsAsciiHexDigit);
 }
