@@ -15,8 +15,18 @@ The C# side never talks to C++ classes directly. It calls `sidfpbridge` through 
 
 ```text
 src/SidFpNet10Player/          .NET 10 TUI app
+  App/                           PlayerSession (every command, no console), the main loop
+  Tui/                           main, config, file-browser and text screens
+  Interop/                       LibraryImport stubs, SafeHandle, struct mirrors
+  Hvsc/                          collection lookup, song lengths, STIL, database index
 native/sidfpbridge/            C++ bridge using libsidplayfp + miniaudio
-tests/SidFpNet10Player.Checks/ console check runner for the interop contract
+  include/sidfp_bridge.h         the C ABI, the only thing the app sees
+  src/exports.cpp                the extern "C" shims and the ABI asserts
+  src/sid_player.cpp             live engine, render thread, device callback
+  src/pcm_cache.cpp              prerendered PCM cache and its worker
+  src/engine_setup.cpp           settings, builders, SidConfig, chunk rendering
+  src/audio_output.cpp           the miniaudio device; miniaudio_impl.c compiles miniaudio
+tests/SidFpNet10Player.Checks/ console check runner, one class per section
 scripts/                       Windows/MSYS2 + Unix helper scripts
 ```
 
