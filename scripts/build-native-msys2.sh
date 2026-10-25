@@ -68,4 +68,4 @@ echo "Native bridge copied to: $PUBLISH_NATIVE_DIR"
 ls -1 "$PUBLISH_NATIVE_DIR"
 echo
 echo "Next, from PowerShell: ./scripts/build-dotnet.ps1"
-echo "(it rebuilds bin/ from scratch and re-copies these DLLs itself, so the order is safe)"
+echo "(it re-copies these DLLs itself, so the order is safe)"

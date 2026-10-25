@@ -24,7 +24,6 @@ LIBSIDPLAYFP_REF="${LIBSIDPLAYFP_REF:-v3.1.1}"
 PREFIX="${SIDFP_PREFIX:-/ucrt64}"
 WORK_DIR="${SIDFP_WORK:-${1:-$HOME}}"
 
-export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
 
 if [ "${MSYSTEM:-}" != "UCRT64" ]; then
   echo "Warning: MSYSTEM is '${MSYSTEM:-unset}', expected UCRT64. Start the 'MSYS2 UCRT64' shell." >&2
@@ -39,7 +38,13 @@ if ! command -v xa >/dev/null 2>&1 && ! command -v xa65 >/dev/null 2>&1; then
   exit 1
 fi
 
-mkdir -p "$WORK_DIR"
+mkdir -p "$WORK_DIR" "$PREFIX"
+# Absolute from here on: prepare_checkout cd's into the first checkout, so a
+# relative work dir put the second clone inside it, and a relative prefix broke
+# configure --prefix and PKG_CONFIG_PATH.
+WORK_DIR="$(cd "$WORK_DIR" && pwd)"
+PREFIX="$(cd "$PREFIX" && pwd)"
+export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
 
 # Prepare an existing or fresh checkout at a pinned ref.
 # 'make distclean' matters: autoreconf on a tree that still carries generated

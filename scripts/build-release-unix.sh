@@ -137,20 +137,18 @@ NOTES
 CHECKS="$ROOT_DIR/tests/SidFpNet10Player.Checks/SidFpNet10Player.Checks.csproj"
 if [ -f "$CHECKS" ]; then
   echo "==== interop checks against the release bridge ===="
-  dotnet build "$CHECKS" -c Release >/dev/null
+  # Quiet, not silenced: under set -e a failing build used to stop the script
+  # with no compiler error shown.
+  dotnet build "$CHECKS" -c Release -v quiet -nologo
   CHECKS_OUT="$ROOT_DIR/tests/SidFpNet10Player.Checks/bin/Release/net10.0"
   rm -rf "$CHECKS_OUT/native"
   cp -r "$NATIVE_OUT" "$CHECKS_OUT/native"
   [ -d "$CHECKS_OUT/roms" ] || cp -r "$ROOT_DIR/src/SidFpNet10Player/roms" "$CHECKS_OUT/roms" 2>/dev/null || true
 
-  set +e
-  dotnet run --project "$CHECKS" -c Release --no-build
-  checks_exit=$?
-  set -e
-  if [ "$checks_exit" = 2 ]; then
-    echo "Interop checks skipped: no ROMs or no .sid file available."
-  elif [ "$checks_exit" != 0 ]; then
-    echo "Interop checks failed with exit code $checks_exit. Nothing was packaged." >&2
+  # No ROMs or tune are needed any more, so every non-zero exit is a failure;
+  # 2 means the shipped bridge could not even be loaded.
+  if ! dotnet run --project "$CHECKS" -c Release --no-build; then
+    echo "Interop checks failed. Nothing was packaged." >&2
     exit 1
   fi
 fi

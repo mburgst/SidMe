@@ -1,3 +1,9 @@
+param(
+    # Delete bin/ and obj/ and rebuild everything. Rarely needed in a git checkout;
+    # the default incremental build takes seconds instead of a minute or more.
+    [switch]$Clean
+)
+
 $ErrorActionPreference = 'Stop'
 # $ErrorActionPreference does not apply to native commands, so a failing dotnet
 # call would otherwise be reported as a successful build.
@@ -20,17 +26,21 @@ $nativeBuild = Join-Path $root 'native/build-ucrt64'
 Write-Host "Project : $project"
 Write-Host "Output  : $outputDir"
 
-# Patches extracted from ZIPs can preserve old source timestamps.
-# If the existing output DLL is newer than the patched Program.cs, normal
-# incremental build may keep a stale SidFpNet10Player.dll. Therefore this
-# script intentionally removes bin/obj and performs a non-incremental build.
-Remove-Item (Join-Path $root 'src/SidFpNet10Player/bin') -Recurse -Force -ErrorAction SilentlyContinue
-Remove-Item (Join-Path $root 'src/SidFpNet10Player/obj') -Recurse -Force -ErrorAction SilentlyContinue
+if ($Clean) {
+    # For sources whose timestamps went backwards, for example files copied out
+    # of an archive, where an incremental build can keep a stale DLL.
+    Remove-Item (Join-Path $root 'src/SidFpNet10Player/bin') -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item (Join-Path $root 'src/SidFpNet10Player/obj') -Recurse -Force -ErrorAction SilentlyContinue
+}
 
 dotnet restore $project
 Invoke-Checked 'dotnet restore'
 
-dotnet build $project -c $configuration --framework $framework --no-restore --no-incremental /p:UseSharedCompilation=false
+$buildArgs = @('build', $project, '-c', $configuration, '--framework', $framework, '--no-restore')
+if ($Clean) {
+    $buildArgs += @('--no-incremental', '/p:UseSharedCompilation=false')
+}
+& dotnet @buildArgs
 Invoke-Checked 'dotnet build'
 
 # Then copy the current native bridge and runtime DLLs, preventing managed/native export drift.

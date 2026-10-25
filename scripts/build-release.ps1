@@ -60,27 +60,6 @@ function Copy-IfExists([string]$path, [string]$destination) {
     }
 }
 
-function Set-UnixZipHost([string]$zipPath) {
-    $bytes = [System.IO.File]::ReadAllBytes($zipPath)
-    $patched = 0
-
-    # Central directory header: 0x02014b50, then "version made by" at offset 4..5
-    # whose high byte is the host system.
-    for ($i = 0; $i -lt $bytes.Length - 5; $i++) {
-        if ($bytes[$i] -eq 0x50 -and $bytes[$i + 1] -eq 0x4B -and
-            $bytes[$i + 2] -eq 0x01 -and $bytes[$i + 3] -eq 0x02) {
-            $bytes[$i + 5] = 3
-            $patched++
-        }
-    }
-
-    if ($patched -eq 0) {
-        throw "Could not find any central directory headers in $zipPath."
-    }
-
-    [System.IO.File]::WriteAllBytes($zipPath, $bytes)
-}
-
 function Get-7ZipPath {
     $cmd = Get-Command "7z" -ErrorAction SilentlyContinue
     if ($cmd) {
@@ -115,9 +94,11 @@ function Copy-WindowsNativeDependencies([string]$nativeOut) {
         throw "Native bridge DLL was not found in $nativeBuild. Build it first from MSYS2 UCRT64: ./scripts/build-native-msys2.sh"
     }
 
-    $ucrtBin = "C:\msys64\ucrt64\bin"
+    # The same override build-dotnet.ps1 honours, so both copy the libraries the
+    # bridge was actually built against.
+    $ucrtBin = if ($env:SIDFP_UCRT64_BIN) { $env:SIDFP_UCRT64_BIN } else { 'C:\msys64\ucrt64\bin' }
     if (-not (Test-Path $ucrtBin -PathType Container)) {
-        throw "MSYS2 UCRT64 bin folder was not found: $ucrtBin"
+        throw "MSYS2 UCRT64 bin folder was not found: $ucrtBin`nSet `$env:SIDFP_UCRT64_BIN to your MSYS2 ucrt64\bin folder."
     }
 
     foreach ($pattern in @(
@@ -156,6 +137,14 @@ if (-not (Test-Path $project -PathType Leaf)) {
     throw "Project file not found: $project"
 }
 
+# Packaging for Linux or macOS has to happen on those platforms: the shared
+# libraries are a mix of real files and version symlinks that Windows cannot copy
+# faithfully, the executable bit has to survive, and the bridge links against the
+# local audio stack. Refuse before publishing anything.
+if (-not $Runtime.StartsWith("win-")) {
+    throw "Runtime '$Runtime' is not packaged from Windows. Run scripts/build-release-unix.sh on the target platform."
+}
+
 Ensure-CleanDirectory $publishDir
 New-Item -ItemType Directory -Force $releaseRoot | Out-Null
 Ensure-CleanDirectory $stageRoot
@@ -189,21 +178,11 @@ Write-Host "dotnet $($publishArgs -join ' ')"
 & dotnet @publishArgs
 Invoke-Checked 'dotnet publish'
 
-$appHostName = if ($Runtime.StartsWith("win-")) { "SidFpNet10Player.exe" } else { "SidFpNet10Player" }
-Assert-FileExists (Join-Path $publishDir $appHostName) "The publish produced no application host."
+Assert-FileExists (Join-Path $publishDir "SidFpNet10Player.exe") "The publish produced no application host."
 
 $nativeOut = Join-Path $publishDir "native"
 New-Item -ItemType Directory -Force $nativeOut | Out-Null
-
-if ($Runtime.StartsWith("win-")) {
-    Copy-WindowsNativeDependencies $nativeOut
-} else {
-    # Packaging for Linux or macOS has to happen on those platforms: the shared
-    # libraries are a mix of real files and version symlinks that Windows cannot
-    # copy faithfully, the executable bit has to survive, and the bridge links
-    # against the local audio stack.
-    throw "Runtime '$Runtime' is not packaged from Windows. Run scripts/build-release-unix.sh on the target platform."
-}
+Copy-WindowsNativeDependencies $nativeOut
 
 $romsOut = Join-Path $publishDir "roms"
 if (-not $IncludeRoms) {
@@ -221,8 +200,7 @@ SidFpNet10Player $Runtime Release
 =================================
 
 Run:
-  Windows: SidFpNet10Player.exe
-  Linux/macOS: ./SidFpNet10Player
+  SidFpNet10Player.exe
 
 Requirements:
   $(if ($SelfContained) { "None. This package carries its own .NET runtime." } else { "The .NET 10 runtime must be installed: https://dotnet.microsoft.com/download/dotnet/10.0`n  Rebuild with -SelfContained for a package that needs no installed runtime." })
@@ -233,10 +211,6 @@ ROMs:
     basic-901226-01.bin   (8192 bytes)
     chargen-901225-01.bin (4096 bytes)
   They are not included here. Do not redistribute ROMs unless you have the rights.
-
-Linux/macOS:
-  The archive records the executable bit, so no chmod is needed.
-  If your extraction tool drops it anyway: chmod +x SidFpNet10Player
 
 HVSC:
   Configure the HVSC root in the app with H.
@@ -251,38 +225,36 @@ Set-Content -Path (Join-Path $publishDir "README_RELEASE.txt") -Value $releaseNo
 
 # Prove the shipped bridge and the managed build still agree before packaging.
 # This is exactly the failure the ABI handshake turns into a startup abort.
-if ($Runtime.StartsWith("win-")) {
-    $checks = Join-Path $root "tests/SidFpNet10Player.Checks/SidFpNet10Player.Checks.csproj"
-    if (Test-Path $checks -PathType Leaf) {
-        Write-Host "Running interop checks against the release bridge..."
+$checks = Join-Path $root "tests/SidFpNet10Player.Checks/SidFpNet10Player.Checks.csproj"
+if (Test-Path $checks -PathType Leaf) {
+    Write-Host "Running interop checks against the release bridge..."
 
-        & dotnet build $checks -c $configuration
-        Invoke-Checked 'dotnet build (checks)'
+    & dotnet build $checks -c $configuration
+    Invoke-Checked 'dotnet build (checks)'
 
-        # Point the runner at the bridge and ROMs that are actually being shipped,
-        # not at whatever a previous Debug build left lying around.
-        $checksOut = Join-Path $root "tests/SidFpNet10Player.Checks/bin/$configuration/net10.0"
-        Copy-Item $nativeOut (Join-Path $checksOut "native") -Recurse -Force
-        $checksRoms = Join-Path $checksOut "roms"
-        if (-not (Test-Path $checksRoms)) {
-            $sourceRoms = Join-Path $root "src/SidFpNet10Player/roms"
-            if (Test-Path $sourceRoms) {
-                Copy-Item $sourceRoms $checksRoms -Recurse -Force
-            }
-        }
-
-        # Exit code 2 means the prerequisites are absent, which is not a failure.
-        $PSNativeCommandUseErrorActionPreference = $false
-        & dotnet run --project $checks -c $configuration --no-build
-        $checksExit = $LASTEXITCODE
-        $PSNativeCommandUseErrorActionPreference = $true
-
-        if ($checksExit -eq 2) {
-            Write-Warning "Interop checks were skipped: no ROMs or no .sid file available."
-        } elseif ($checksExit -ne 0) {
-            throw "Interop checks failed with exit code $checksExit. The release was not packaged."
+    # Point the runner at the bridge and ROMs that are actually being shipped, not
+    # at whatever a previous build left lying around. The old folder goes first:
+    # Copy-Item into an existing folder nests the copy inside it, so a second
+    # release run tested the first run's bridge from native\ and shipped the new
+    # one untested.
+    $checksOut = Join-Path $root "tests/SidFpNet10Player.Checks/bin/$configuration/net10.0"
+    $checksNative = Join-Path $checksOut "native"
+    if (Test-Path $checksNative) {
+        Remove-Item $checksNative -Recurse -Force
+    }
+    Copy-Item $nativeOut $checksNative -Recurse -Force
+    $checksRoms = Join-Path $checksOut "roms"
+    if (-not (Test-Path $checksRoms)) {
+        $sourceRoms = Join-Path $root "src/SidFpNet10Player/roms"
+        if (Test-Path $sourceRoms) {
+            Copy-Item $sourceRoms $checksRoms -Recurse -Force
         }
     }
+
+    # The runner needs no ROMs or tune, so any non-zero exit is a failure; 2 means
+    # the shipped bridge could not even be loaded.
+    & dotnet run --project $checks -c $configuration --no-build
+    Invoke-Checked 'Interop checks'
 }
 
 # Stage with a top-level folder inside the archive.
@@ -298,38 +270,7 @@ if (Test-Path $archivePath) {
 }
 
 if ($Archive -eq "zip") {
-    if ($Runtime.StartsWith("win-")) {
-        Compress-Archive -Path $stageDir -DestinationPath $archivePath -CompressionLevel Optimal
-    } else {
-        # Compress-Archive cannot record Unix permissions, so a linux/osx package
-        # extracts without the executable bit and will not run. Write the zip
-        # directly so the app host and the shared libraries keep mode 0755.
-        Add-Type -AssemblyName System.IO.Compression.FileSystem
-        $zip = [System.IO.Compression.ZipFile]::Open($archivePath, [System.IO.Compression.ZipArchiveMode]::Create)
-        try {
-            $stageParent = Split-Path -Parent $stageDir
-            foreach ($file in Get-ChildItem $stageDir -Recurse -File) {
-                $relative = $file.FullName.Substring($stageParent.Length + 1).Replace('\', '/')
-                $entry = [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
-                    $zip, $file.FullName, $relative, [System.IO.Compression.CompressionLevel]::Optimal)
-
-                # 0100755 for the app host and anything loadable, 0100644 otherwise.
-                $executable = ($file.Name -eq "SidFpNet10Player") -or ($file.Name -like "*.so*") -or ($file.Name -like "*.dylib")
-                $mode = if ($executable) { 0x81ED } else { 0x81A4 }
-                $entry.ExternalAttributes = $mode -shl 16
-            }
-        }
-        finally {
-            $zip.Dispose()
-        }
-        # .NET stamps "version made by" as Windows, and unzip only honours the
-        # Unix mode bits when that host field says Unix. Patch the high byte of
-        # each central directory header to 3 (UNIX); verified by extracting on
-        # Linux and checking the modes.
-        Set-UnixZipHost $archivePath
-
-        Write-Host "Wrote $archivePath with Unix permissions preserved."
-    }
+    Compress-Archive -Path $stageDir -DestinationPath $archivePath -CompressionLevel Optimal
 } else {
     $sevenZip = Get-7ZipPath
     if (-not $sevenZip) {

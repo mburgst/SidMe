@@ -30,8 +30,6 @@ LIBSIDPLAYFP_REF="${LIBSIDPLAYFP_REF:-v3.1.1}"
 PREFIX="${SIDFP_PREFIX:-$HOME/.local/sidfp}"
 WORK_DIR="${SIDFP_WORK:-${1:-$HOME/src/sidfp-deps}}"
 
-export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
-
 need_cmd() {
   if ! command -v "$1" >/dev/null 2>&1; then
     echo "Missing required command: $1" >&2
@@ -49,11 +47,17 @@ if ! command -v xa >/dev/null 2>&1 && ! command -v xa65 >/dev/null 2>&1; then
   exit 1
 fi
 
-jobs() {
+cpu_count() {
   getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4
 }
 
 mkdir -p "$WORK_DIR" "$PREFIX"
+# Absolute from here on: prepare_checkout cd's into the first checkout, so a
+# relative work dir put the second clone inside it, and a relative prefix broke
+# configure --prefix and PKG_CONFIG_PATH.
+WORK_DIR="$(cd "$WORK_DIR" && pwd)"
+PREFIX="$(cd "$PREFIX" && pwd)"
+export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
 
 # Prepare an existing or fresh checkout at a pinned ref.
 # 'make distclean' matters: autoreconf on a tree that still carries generated
@@ -77,7 +81,7 @@ prepare_checkout() {
 echo "==== libresidfp $LIBRESIDFP_REF ===="
 prepare_checkout "$WORK_DIR/libresidfp" https://github.com/libsidplayfp/libresidfp.git "$LIBRESIDFP_REF"
 ./configure --prefix="$PREFIX"
-make -j"$(jobs)"
+make -j"$(cpu_count)"
 make install
 
 residfp_version="$(pkg-config --modversion libresidfp)"
@@ -91,7 +95,7 @@ fi
 echo "==== libsidplayfp $LIBSIDPLAYFP_REF ===="
 prepare_checkout "$WORK_DIR/libsidplayfp" https://github.com/libsidplayfp/libsidplayfp.git "$LIBSIDPLAYFP_REF"
 ./configure --prefix="$PREFIX"
-make -j"$(jobs)"
+make -j"$(cpu_count)"
 make install
 
 cat <<MSG
