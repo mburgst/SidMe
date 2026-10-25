@@ -23,7 +23,8 @@ internal static class Screen
     /// When positive, the first keyLength characters are drawn dark gray as a key
     /// column and the rest in <paramref name="foreground"/>.
     /// </param>
-    public static void WriteAt(int row, string text, ConsoleColor foreground, int keyLength = 0)
+    /// <param name="background">Behind the text only, for a highlighted row; the rest of the row stays default.</param>
+    public static void WriteAt(int row, string text, ConsoleColor foreground, int keyLength = 0, ConsoleColor? background = null)
     {
         if (row < 0 || row >= Console.WindowHeight)
             return;
@@ -42,6 +43,8 @@ internal static class Screen
         if (keyLength <= 0)
         {
             Console.ForegroundColor = foreground;
+            if (background is ConsoleColor back)
+                Console.BackgroundColor = back;
             Console.Write(clipped);
             Console.ResetColor();
             return;

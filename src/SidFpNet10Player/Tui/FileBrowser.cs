@@ -2,354 +2,311 @@ using SidFpNet10Player.Text;
 
 namespace SidFpNet10Player.Tui;
 
+/// <summary>Full-screen pickers for a .sid file and for a folder.</summary>
 public static class FileBrowser
 {
-    private sealed record Entry(
-        string Text,
-        string Path,
-        bool IsDirectory,
-        bool IsParent,
-        bool IsManual,
-        bool IsSelectCurrent,
-        bool IsClear);
-
-    public static string? BrowseForSid(string startDirectory)
+    internal enum EntryKind
     {
-        string current = NormalizeStartDirectory(startDirectory);
-        int selected = 0;
-        int scroll = 0;
-
-        while (true)
-        {
-            List<Entry> entries = BuildSidEntries(current);
-            if (entries.Count == 0)
-                entries.Add(new Entry("<empty>", current, true, false, false, false, false));
-
-            selected = Math.Clamp(selected, 0, entries.Count - 1);
-            int maxRows = Math.Max(8, Console.WindowHeight - 8);
-            if (selected < scroll) scroll = selected;
-            if (selected >= scroll + maxRows) scroll = selected - maxRows + 1;
-
-            Console.Clear();
-            ConsoleTheme.WriteHeader("SID file browser");
-            Console.WriteLine(current);
-            ConsoleTheme.WriteDim("↑/↓ select  Enter open/load  Backspace parent  M manual path  Esc cancel");
-            Console.WriteLine();
-
-            DrawEntries(entries, selected, scroll, maxRows);
-
-            ConsoleKeyInfo key = Console.ReadKey(intercept: true);
-            switch (key.Key)
-            {
-                case ConsoleKey.UpArrow:
-                    selected = Math.Max(0, selected - 1);
-                    break;
-
-                case ConsoleKey.DownArrow:
-                    selected = Math.Min(entries.Count - 1, selected + 1);
-                    break;
-
-                case ConsoleKey.PageUp:
-                    selected = Math.Max(0, selected - maxRows);
-                    break;
-
-                case ConsoleKey.PageDown:
-                    selected = Math.Min(entries.Count - 1, selected + maxRows);
-                    break;
-
-                case ConsoleKey.Home:
-                    selected = 0;
-                    break;
-
-                case ConsoleKey.End:
-                    selected = entries.Count - 1;
-                    break;
-
-                case ConsoleKey.Backspace:
-                    current = Directory.GetParent(current)?.FullName ?? current;
-                    selected = 0;
-                    scroll = 0;
-                    break;
-
-                case ConsoleKey.M:
-                    string? manual = PromptManualPath(current, expectDirectory: false);
-                    if (!string.IsNullOrWhiteSpace(manual) && File.Exists(manual))
-                        return manual;
-                    break;
-
-                case ConsoleKey.Enter:
-                    Entry chosen = entries[selected];
-                    if (chosen.IsManual)
-                    {
-                        string? path = PromptManualPath(current, expectDirectory: false);
-                        if (!string.IsNullOrWhiteSpace(path) && File.Exists(path))
-                            return path;
-                    }
-                    else if (chosen.IsDirectory || chosen.IsParent)
-                    {
-                        current = chosen.Path;
-                        selected = 0;
-                        scroll = 0;
-                    }
-                    else
-                    {
-                        return chosen.Path;
-                    }
-                    break;
-
-                case ConsoleKey.Escape:
-                    return null;
-            }
-        }
+        /// <summary>[OK] Use the folder being shown (folder mode only).</summary>
+        UseCurrent,
+        /// <summary>[M] Type or paste a path.</summary>
+        Manual,
+        /// <summary>[C] Clear the configured folder (folder mode, when allowed).</summary>
+        Clear,
+        Parent,
+        /// <summary>A subfolder or, on Windows, another drive.</summary>
+        Directory,
+        Sid,
+        /// <summary>A message such as an unreadable folder. Selecting it does nothing.</summary>
+        Notice,
     }
 
-    public static string? BrowseForDirectory(string startDirectory, string title = "Folder selector", bool allowClear = false)
+    internal readonly record struct Entry(EntryKind Kind, string Text, string Path);
+
+    internal sealed record BrowseMode(string Title, string ManualTitle, string LongHelp, string ShortHelp, bool PickDirectory, bool AllowClear)
     {
-        string current = NormalizeStartDirectory(startDirectory);
-        int selected = 0;
-        int scroll = 0;
+        /// <summary>What a typed path must be for the picker to return it.</summary>
+        public bool Accepts(string path) => PickDirectory ? System.IO.Directory.Exists(path) : File.Exists(path);
 
-        while (true)
-        {
-            List<Entry> entries = BuildDirectoryEntries(current, allowClear);
-            if (entries.Count == 0)
-                entries.Add(new Entry("<empty>", current, true, false, false, false, false));
+        public static BrowseMode Sid() => new(
+            "SID file browser",
+            "Manual SID path",
+            "↑/↓ select  Enter open/load  Backspace parent  M manual path  Esc cancel",
+            "↑/↓ Enter open/load  Bksp parent  M manual  Esc cancel",
+            PickDirectory: false,
+            AllowClear: false);
 
-            selected = Math.Clamp(selected, 0, entries.Count - 1);
-            int maxRows = Math.Max(8, Console.WindowHeight - 8);
-            if (selected < scroll) scroll = selected;
-            if (selected >= scroll + maxRows) scroll = selected - maxRows + 1;
-
-            Console.Clear();
-            ConsoleTheme.WriteHeader(title);
-            Console.WriteLine(current);
-            ConsoleTheme.WriteDim(allowClear
+        public static BrowseMode Folder(string title, bool allowClear) => new(
+            title,
+            "Manual folder path",
+            allowClear
                 ? "↑/↓ select  Enter open/use  Space/S select highlighted  Backspace parent  M manual  C clear  Esc cancel"
-                : "↑/↓ select  Enter open/use  Space/S select highlighted  Backspace parent  M manual  Esc cancel");
-            Console.WriteLine();
+                : "↑/↓ select  Enter open/use  Space/S select highlighted  Backspace parent  M manual  Esc cancel",
+            allowClear
+                ? "↑/↓ Enter open/use  Space/S select  Bksp parent  M manual  C clear  Esc cancel"
+                : "↑/↓ Enter open/use  Space/S select  Bksp parent  M manual  Esc cancel",
+            PickDirectory: true,
+            AllowClear: allowClear);
+    }
 
-            DrawEntries(entries, selected, scroll, maxRows);
+    internal enum ActionKind
+    {
+        /// <summary>Nothing to do; keep browsing.</summary>
+        Stay,
+        /// <summary>Open the folder in <see cref="BrowseAction.Path"/>.</summary>
+        Navigate,
+        /// <summary>Ask for a typed path.</summary>
+        Prompt,
+        /// <summary>Close the picker with <see cref="BrowseAction.Path"/>: a path, "" for clear, null for cancel.</summary>
+        Return,
+    }
 
-            ConsoleKeyInfo key = Console.ReadKey(intercept: true);
-            switch (key.Key)
+    internal readonly record struct BrowseAction(ActionKind Kind, string? Path = null);
+
+    private const int FirstEntryRow = 4;
+
+    // One enumeration that matches .sid in any case. The old pair of "*.sid" and
+    // "*.SID" calls missed "Tune.Sid" on case-sensitive file systems, and on Windows
+    // simply listed every file twice. The other options keep what the plain
+    // overload does: hidden files listed, unreadable folders reported.
+    private static readonly EnumerationOptions SidFiles = new()
+    {
+        MatchCasing = MatchCasing.CaseInsensitive,
+        MatchType = MatchType.Win32,
+        AttributesToSkip = 0,
+        IgnoreInaccessible = false,
+        RecurseSubdirectories = false,
+    };
+
+    public static string? BrowseForSid(string startDirectory) =>
+        Browse(startDirectory, BrowseMode.Sid());
+
+    /// <returns>The chosen folder, an empty string when the user cleared it, or null when cancelled.</returns>
+    public static string? BrowseForDirectory(string startDirectory, string title = "Folder selector", bool allowClear = false) =>
+        Browse(startDirectory, BrowseMode.Folder(title, allowClear));
+
+    /// <summary>
+    /// What a key does to the highlighted entry. Pure, so the differences between
+    /// the two modes are pinned by checks rather than by reading two loops side by
+    /// side: Space, S and C exist only in folder mode (C only when clearing is
+    /// allowed), [OK] returns the folder being shown, and Enter on a folder always
+    /// opens it while Space/S picks it.
+    /// </summary>
+    internal static BrowseAction Activate(ConsoleKey key, Entry entry, BrowseMode mode, string current)
+    {
+        if (key == ConsoleKey.Escape)
+            return new(ActionKind.Return, null);
+        if (key == ConsoleKey.C && mode.AllowClear)
+            return new(ActionKind.Return, string.Empty);
+        if (key == ConsoleKey.M)
+            return new(ActionKind.Prompt);
+        if (key == ConsoleKey.Backspace)
+            return new(ActionKind.Navigate, System.IO.Directory.GetParent(current)?.FullName ?? current);
+
+        bool select = mode.PickDirectory && key is ConsoleKey.Spacebar or ConsoleKey.S;
+        if (key != ConsoleKey.Enter && !select)
+            return new(ActionKind.Stay);
+
+        return entry.Kind switch
+        {
+            EntryKind.Clear => new(ActionKind.Return, string.Empty),
+            EntryKind.UseCurrent => new(ActionKind.Return, current),
+            EntryKind.Manual => new(ActionKind.Prompt),
+            EntryKind.Directory or EntryKind.Parent => select
+                ? new(ActionKind.Return, entry.Path)
+                : new(ActionKind.Navigate, entry.Path),
+            EntryKind.Sid => new(ActionKind.Return, entry.Path),
+            // Nothing to open or pick. An unreadable folder used to count as a
+            // folder, so Space returned it as the HVSC root.
+            _ => new(ActionKind.Stay),
+        };
+    }
+
+    private static string? Browse(string startDirectory, BrowseMode mode)
+    {
+        string current = NormalizeStartDirectory(startDirectory);
+        // Listed once per folder, not once per key: re-reading and re-sorting on
+        // every arrow press was slow on large HVSC folders and network drives.
+        List<Entry> entries = BuildEntries(current, mode);
+        int selected = 0;
+        int scroll = 0;
+        bool clear = true;
+        ResizeTracker resize = ResizeTracker.Start();
+
+        void Navigate(string directory)
+        {
+            current = directory;
+            entries = BuildEntries(current, mode);
+            selected = 0;
+            scroll = 0;
+            clear = true;
+        }
+
+        while (true)
+        {
+            int pageRows = Math.Max(3, Console.WindowHeight - FirstEntryRow - 1);
+            selected = Math.Clamp(selected, 0, entries.Count - 1);
+            if (selected < scroll) scroll = selected;
+            if (selected >= scroll + pageRows) scroll = selected - pageRows + 1;
+
+            if (resize.Changed())
+                clear = true;
+            if (clear)
             {
-                case ConsoleKey.UpArrow:
-                    selected = Math.Max(0, selected - 1);
+                Console.Clear();
+                clear = false;
+            }
+
+            Draw(mode, current, entries, selected, scroll, pageRows);
+
+            ConsoleKey key = Console.ReadKey(intercept: true).Key;
+            switch (key)
+            {
+                case ConsoleKey.UpArrow: selected--; continue;
+                case ConsoleKey.DownArrow: selected++; continue;
+                case ConsoleKey.PageUp: selected -= pageRows; continue;
+                case ConsoleKey.PageDown: selected += pageRows; continue;
+                case ConsoleKey.Home: selected = 0; continue;
+                case ConsoleKey.End: selected = entries.Count - 1; continue;
+            }
+
+            BrowseAction action = Activate(key, entries[selected], mode, current);
+            switch (action.Kind)
+            {
+                case ActionKind.Return:
+                    return action.Path;
+
+                case ActionKind.Navigate:
+                    Navigate(action.Path!);
                     break;
 
-                case ConsoleKey.DownArrow:
-                    selected = Math.Min(entries.Count - 1, selected + 1);
+                case ActionKind.Prompt:
+                    if (PromptForPath(current, mode) is string typed)
+                        return typed;
+                    clear = true;
                     break;
-
-                case ConsoleKey.PageUp:
-                    selected = Math.Max(0, selected - maxRows);
-                    break;
-
-                case ConsoleKey.PageDown:
-                    selected = Math.Min(entries.Count - 1, selected + maxRows);
-                    break;
-
-                case ConsoleKey.Home:
-                    selected = 0;
-                    break;
-
-                case ConsoleKey.End:
-                    selected = entries.Count - 1;
-                    break;
-
-                case ConsoleKey.Backspace:
-                    current = Directory.GetParent(current)?.FullName ?? current;
-                    selected = 0;
-                    scroll = 0;
-                    break;
-
-                case ConsoleKey.C when allowClear:
-                    return string.Empty;
-
-                case ConsoleKey.M:
-                    string? manual = PromptManualPath(current, expectDirectory: true);
-                    if (!string.IsNullOrWhiteSpace(manual) && Directory.Exists(manual))
-                        return manual;
-                    break;
-
-                case ConsoleKey.Spacebar:
-                case ConsoleKey.S:
-                    Entry selectedEntry = entries[selected];
-                    if (selectedEntry.IsClear)
-                        return string.Empty;
-                    if (selectedEntry.IsManual)
-                    {
-                        string? path = PromptManualPath(current, expectDirectory: true);
-                        if (!string.IsNullOrWhiteSpace(path) && Directory.Exists(path))
-                            return path;
-                    }
-                    else if (selectedEntry.IsSelectCurrent || selectedEntry.IsDirectory || selectedEntry.IsParent)
-                    {
-                        return selectedEntry.Path;
-                    }
-                    break;
-
-                case ConsoleKey.Enter:
-                    Entry chosen = entries[selected];
-                    if (chosen.IsClear)
-                    {
-                        return string.Empty;
-                    }
-                    else if (chosen.IsSelectCurrent)
-                    {
-                        return current;
-                    }
-                    else if (chosen.IsManual)
-                    {
-                        string? path = PromptManualPath(current, expectDirectory: true);
-                        if (!string.IsNullOrWhiteSpace(path) && Directory.Exists(path))
-                            return path;
-                    }
-                    else if (chosen.IsDirectory || chosen.IsParent)
-                    {
-                        current = chosen.Path;
-                        selected = 0;
-                        scroll = 0;
-                    }
-                    break;
-
-                case ConsoleKey.Escape:
-                    return null;
             }
         }
     }
+
+    private static void Draw(BrowseMode mode, string current, List<Entry> entries, int selected, int scroll, int pageRows)
+    {
+        Screen.WriteAt(0, mode.Title, ConsoleColor.Cyan);
+        // Through WriteAt like every other row: the folder name comes from the file
+        // system, and on Linux it can contain control characters that would
+        // otherwise reach the terminal, or be long enough to wrap and push the
+        // list out of line with the selection.
+        Screen.WriteAt(1, current, ConsoleColor.Gray);
+        Screen.WriteAt(2, Console.WindowWidth > mode.LongHelp.Length ? mode.LongHelp : mode.ShortHelp, ConsoleColor.DarkGray);
+        Screen.WriteAt(3, string.Empty, ConsoleColor.Gray);
+
+        int row = FirstEntryRow;
+        int maxWidth = Math.Max(10, Console.WindowWidth - 1);
+        foreach (Entry entry in entries.Skip(scroll).Take(pageRows))
+        {
+            bool isSelected = row - FirstEntryRow + scroll == selected;
+            string line = $"{Prefix(entry.Kind),-5} {entry.Text}";
+            if (line.Length > maxWidth)
+                line = line[..(maxWidth - 1)] + "…";
+
+            Screen.WriteAt(row++, line,
+                isSelected ? ConsoleColor.Black : Colour(entry.Kind),
+                background: isSelected ? ConsoleColor.White : null);
+        }
+
+        // Blank whatever a longer listing left behind.
+        for (; row < FirstEntryRow + pageRows; row++)
+            Screen.WriteAt(row, string.Empty, ConsoleColor.Gray);
+    }
+
+    private static string Prefix(EntryKind kind) => kind switch
+    {
+        EntryKind.Clear => "[C]",
+        EntryKind.UseCurrent => "[OK]",
+        EntryKind.Manual => "[M]",
+        EntryKind.Parent => "[..]",
+        EntryKind.Directory => "[D]",
+        EntryKind.Notice => "[!]",
+        _ => "[SID]",
+    };
+
+    private static ConsoleColor Colour(EntryKind kind) => kind switch
+    {
+        EntryKind.Clear => ConsoleColor.Red,
+        EntryKind.UseCurrent => ConsoleColor.Green,
+        EntryKind.Parent or EntryKind.Directory => ConsoleColor.Yellow,
+        EntryKind.Notice => ConsoleColor.DarkYellow,
+        _ => ConsoleColor.Gray,
+    };
 
     private static string NormalizeStartDirectory(string startDirectory)
     {
-        if (Directory.Exists(startDirectory))
+        if (System.IO.Directory.Exists(startDirectory))
             return Path.GetFullPath(startDirectory);
 
         return Environment.CurrentDirectory;
     }
 
-    private static List<Entry> BuildSidEntries(string current)
+    internal static List<Entry> BuildEntries(string current, BrowseMode mode)
     {
-        var entries = new List<Entry>
-        {
-            new("type/paste full SID path...", current, false, false, true, false, false)
-        };
+        var entries = new List<Entry>();
+        if (mode.PickDirectory)
+            entries.Add(new Entry(EntryKind.UseCurrent, $"use this folder: {current}", current));
 
-        AddParentAndDrives(entries, current);
+        entries.Add(new Entry(EntryKind.Manual, mode.PickDirectory ? "type/paste full folder path..." : "type/paste full SID path...", current));
 
-        try
-        {
-            entries.AddRange(
-                Directory.EnumerateDirectories(current)
-                    .OrderBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase)
-                    .Select(path => new Entry(Path.GetFileName(path) ?? path, path, true, false, false, false, false)));
+        if (mode.AllowClear)
+            entries.Add(new Entry(EntryKind.Clear, "clear configured folder", string.Empty));
 
-            entries.AddRange(
-                Directory.EnumerateFiles(current, "*.sid")
-                    .Concat(Directory.EnumerateFiles(current, "*.SID"))
-                    .Distinct(StringComparer.OrdinalIgnoreCase)
-                    .OrderBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase)
-                    .Select(path => new Entry(Path.GetFileName(path) ?? path, path, false, false, false, false, false)));
-        }
-        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
-        {
-            entries.Add(new Entry($"<cannot read directory: {ex.Message}>", current, true, false, false, false, false));
-        }
-
-        return entries;
-    }
-
-    private static List<Entry> BuildDirectoryEntries(string current, bool allowClear)
-    {
-        var entries = new List<Entry>
-        {
-            new($"use this folder: {current}", current, true, false, false, true, false),
-            new("type/paste full folder path...", current, false, false, true, false, false)
-        };
-
-        if (allowClear)
-            entries.Add(new Entry("clear configured folder", string.Empty, false, false, false, false, true));
-
-        AddParentAndDrives(entries, current);
-
-        try
-        {
-            entries.AddRange(
-                Directory.EnumerateDirectories(current)
-                    .OrderBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase)
-                    .Select(path => new Entry(Path.GetFileName(path) ?? path, path, true, false, false, false, false)));
-        }
-        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
-        {
-            entries.Add(new Entry($"<cannot read directory: {ex.Message}>", current, true, false, false, false, false));
-        }
-
-        return entries;
-    }
-
-    private static void AddParentAndDrives(List<Entry> entries, string current)
-    {
-        DirectoryInfo? parent = Directory.GetParent(current);
+        DirectoryInfo? parent = System.IO.Directory.GetParent(current);
         if (parent is not null)
-            entries.Add(new Entry(parent.FullName, parent.FullName, true, true, false, false, false));
+            entries.Add(new Entry(EntryKind.Parent, parent.FullName, parent.FullName));
 
         if (OperatingSystem.IsWindows())
         {
-            foreach (string drive in Directory.GetLogicalDrives().OrderBy(d => d, StringComparer.OrdinalIgnoreCase))
+            foreach (string drive in System.IO.Directory.GetLogicalDrives().OrderBy(d => d, StringComparer.OrdinalIgnoreCase))
             {
-                if (string.Equals(Path.GetPathRoot(current), drive, StringComparison.OrdinalIgnoreCase))
-                    continue;
-
-                entries.Add(new Entry(drive, drive, true, false, false, false, false));
+                if (!string.Equals(Path.GetPathRoot(current), drive, StringComparison.OrdinalIgnoreCase))
+                    entries.Add(new Entry(EntryKind.Directory, drive, drive));
             }
         }
-    }
 
-    private static void DrawEntries(List<Entry> entries, int selected, int scroll, int maxRows)
-    {
-        foreach ((Entry entry, int absoluteIndex) in entries.Skip(scroll).Take(maxRows).Select((entry, i) => (entry, i + scroll)))
+        try
         {
-            bool isSelected = absoluteIndex == selected;
-            Console.ForegroundColor = isSelected
-                ? ConsoleColor.Black
-                : entry.IsClear
-                    ? ConsoleColor.Red
-                    : entry.IsSelectCurrent
-                        ? ConsoleColor.Green
-                        : entry.IsDirectory
-                            ? ConsoleColor.Yellow
-                            : ConsoleColor.Gray;
-            Console.BackgroundColor = isSelected ? ConsoleColor.White : ConsoleColor.Black;
+            entries.AddRange(
+                System.IO.Directory.EnumerateDirectories(current)
+                    .OrderBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase)
+                    .Select(path => new Entry(EntryKind.Directory, Path.GetFileName(path) ?? path, path)));
 
-            string prefix = entry.IsClear
-                ? "[C]"
-                : entry.IsSelectCurrent
-                    ? "[OK]"
-                    : entry.IsManual
-                        ? "[M]"
-                        : entry.IsParent
-                            ? "[..]"
-                            : entry.IsDirectory
-                                ? "[D]"
-                                : "[SID]";
-
-            // Clip rather than let a long path wrap: a wrapped line pushes the
-            // header off the top and the list stops lining up with the cursor.
-            string line = SidCharset.ForDisplay($"{prefix,-5} {entry.Text}");
-            int maxWidth = Math.Max(10, Console.WindowWidth - 1);
-            if (line.Length > maxWidth)
-                line = line[..(maxWidth - 1)] + "…";
-
-            Console.WriteLine(line);
-            Console.ResetColor();
+            if (!mode.PickDirectory)
+            {
+                entries.AddRange(
+                    System.IO.Directory.EnumerateFiles(current, "*.sid", SidFiles)
+                        .OrderBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase)
+                        .Select(path => new Entry(EntryKind.Sid, Path.GetFileName(path) ?? path, path)));
+            }
         }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+        {
+            entries.Add(new Entry(EntryKind.Notice, $"<cannot read directory: {ex.Message}>", current));
+        }
+
+        return entries;
     }
 
-    private static string? PromptManualPath(string currentDirectory, bool expectDirectory)
+    /// <summary>Asks for a path; returns it only when the mode accepts it, else null.</summary>
+    private static string? PromptForPath(string currentDirectory, BrowseMode mode)
+    {
+        string? path = PromptManualPath(currentDirectory, mode.ManualTitle);
+        return !string.IsNullOrWhiteSpace(path) && mode.Accepts(path) ? path : null;
+    }
+
+    private static string? PromptManualPath(string currentDirectory, string title)
     {
         Console.Clear();
-        ConsoleTheme.WriteHeader(expectDirectory ? "Manual folder path" : "Manual SID path");
+        ConsoleTheme.WriteHeader(title);
         Console.WriteLine("Enter a full path or a path relative to:");
-        Console.WriteLine(currentDirectory);
+        Console.WriteLine(Screen.ClipToWidth(SidCharset.ForDisplay(currentDirectory)));
         Console.WriteLine();
         Console.Write("> ");
 

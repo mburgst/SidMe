@@ -7,6 +7,7 @@ using SidFpNet10Player.Hvsc;
 using SidFpNet10Player.Interop;
 using SidFpNet10Player.Model;
 using SidFpNet10Player.Text;
+using SidFpNet10Player.Tui;
 
 // Console check runner for the parts of this project that break silently:
 // the managed/native settings struct agreement, the builder lifetime across an
@@ -504,6 +505,55 @@ Check("dialog text wraps at spaces, splits words longer than a line, and expands
     List<string> wrapped = SidFpNet10Player.Tui.TextDialog.WrapLines(["alpha beta gamma", "", "x\tyyyyyyyyyyyy"], 11);
     return wrapped.SequenceEqual(["alpha beta", "gamma", "", "x", "yyyyyyyyyyy", "y"]);
 }, "[alpha beta] [gamma] [] [x] [yyyyyyyyyyy] [y]");
+
+Check("the SID and folder pickers keep their different keys", () =>
+{
+    var sid = FileBrowser.BrowseMode.Sid();
+    var folder = FileBrowser.BrowseMode.Folder("t", allowClear: true);
+    var noClear = FileBrowser.BrowseMode.Folder("t", allowClear: false);
+    string here = Path.GetTempPath();
+    var dir = new FileBrowser.Entry(FileBrowser.EntryKind.Directory, "d", Path.Combine(here, "d"));
+    var notice = new FileBrowser.Entry(FileBrowser.EntryKind.Notice, "<cannot read>", here);
+    var ok = new FileBrowser.Entry(FileBrowser.EntryKind.UseCurrent, "use", here);
+    var clear = new FileBrowser.Entry(FileBrowser.EntryKind.Clear, "clear", string.Empty);
+
+    static FileBrowser.BrowseAction A(ConsoleKey k, FileBrowser.Entry e, FileBrowser.BrowseMode m, string c) => FileBrowser.Activate(k, e, m, c);
+    var stay = new FileBrowser.BrowseAction(FileBrowser.ActionKind.Stay);
+
+    return A(ConsoleKey.Spacebar, dir, sid, here) == stay
+        && A(ConsoleKey.S, dir, sid, here) == stay
+        && A(ConsoleKey.C, dir, sid, here) == stay
+        && A(ConsoleKey.C, dir, noClear, here) == stay
+        && A(ConsoleKey.C, dir, folder, here) == new FileBrowser.BrowseAction(FileBrowser.ActionKind.Return, string.Empty)
+        && A(ConsoleKey.Enter, dir, folder, here) == new FileBrowser.BrowseAction(FileBrowser.ActionKind.Navigate, dir.Path)
+        && A(ConsoleKey.Spacebar, dir, folder, here) == new FileBrowser.BrowseAction(FileBrowser.ActionKind.Return, dir.Path)
+        && A(ConsoleKey.Enter, ok, folder, here) == new FileBrowser.BrowseAction(FileBrowser.ActionKind.Return, here)
+        && A(ConsoleKey.Enter, clear, folder, here) == new FileBrowser.BrowseAction(FileBrowser.ActionKind.Return, string.Empty)
+        && A(ConsoleKey.Spacebar, notice, folder, here) == stay
+        && A(ConsoleKey.Enter, notice, sid, here) == stay
+        && A(ConsoleKey.Escape, dir, sid, here) == new FileBrowser.BrowseAction(FileBrowser.ActionKind.Return, null);
+}, "Space, S and C only in folder mode (C only when clearing is allowed); an unreadable-folder notice does nothing");
+
+Check("the SID browser lists .sid files in any letter case", () =>
+{
+    // Two exact-case globs missed "Tune.Sid" on case-sensitive file systems.
+    string dir = Directory.CreateTempSubdirectory("sidfp-browse-").FullName;
+    try
+    {
+        foreach (string name in new[] { "a.sid", "b.SID", "c.Sid", "d.txt" })
+            File.WriteAllBytes(Path.Combine(dir, name), []);
+
+        var listed = FileBrowser.BuildEntries(dir, FileBrowser.BrowseMode.Sid())
+            .Where(e => e.Kind == FileBrowser.EntryKind.Sid)
+            .Select(e => e.Text)
+            .ToList();
+        return listed.SequenceEqual(["a.sid", "b.SID", "c.Sid"]);
+    }
+    finally
+    {
+        try { Directory.Delete(dir, recursive: true); } catch { /* best effort */ }
+    }
+}, "a.sid, b.SID and c.Sid are listed once each, d.txt is not");
 
 Check("the browser starts in the first folder that exists", () =>
 {
