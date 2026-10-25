@@ -100,17 +100,28 @@ internal sealed class PlayerSession : IDisposable
         // After Play, so a config-write failure cannot leave the tune loaded and silent.
         string? saveWarning = TrySaveConfig();
 
-        // Prerender to memory only. Writing a WAV on every load filled LocalAppData
-        // with tens of megabytes per tune that nothing ever read back; K is the
-        // explicit export.
-        TimeSpan targetLength = CacheFiles.TargetLength(Hvsc, Player.CurrentInfo.CurrentSong);
-        Player.StartCacheRender(targetLength, wavPath: null);
+        TimeSpan targetLength = StartPrerender();
         AudioCacheInfo cache = Player.CacheInfo;
 
         return WithSaveWarning(cache.Complete
             ? $"SID loaded, playing; PCM cache ready: {TimeFormat.ClockTenths(cache.Rendered)}. Press M for cache mode, ←/→ to seek."
             : $"SID loaded, playing; PCM cache rendering: {TimeFormat.ClockTenths(targetLength)} target. K writes a WAV.",
             saveWarning);
+    }
+
+    /// <summary>
+    /// Renders the current subtune into memory in the background, so cache mode
+    /// (M) and seeking work right away. Any change of subtune or settings discards
+    /// the cache in the bridge, so every path that does that calls this again;
+    /// only a load used to, and after N, P or C the cache that had just been ready
+    /// was gone. Memory only: writing a WAV each time filled LocalAppData with
+    /// tens of megabytes per tune that nothing read back. K is the export.
+    /// </summary>
+    private TimeSpan StartPrerender()
+    {
+        TimeSpan targetLength = CacheFiles.TargetLength(Hvsc, Player.CurrentInfo.CurrentSong);
+        Player.StartCacheRender(targetLength, wavPath: null);
+        return targetLength;
     }
 
     public string TogglePlay()
@@ -146,6 +157,7 @@ internal sealed class PlayerSession : IDisposable
         Hvsc = Hvsc.WithSubtune(Player.CurrentInfo.CurrentSong);
         if (wasPlaying)
             Player.Play();
+        StartPrerender();
 
         return $"Selected subtune {target}.";
     }
@@ -230,6 +242,8 @@ internal sealed class PlayerSession : IDisposable
         bool wasPlaying = Player.IsPlaying;
         Player.ApplySettings(edited);
         Config.Playback = edited with { };
+        if (Player.HasTune)
+            StartPrerender();
         return WithSaveWarning(wasPlaying
             ? "Settings applied, saved; playback restarted."
             : "Settings applied and saved.",

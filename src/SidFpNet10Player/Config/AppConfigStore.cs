@@ -19,10 +19,22 @@ public static class AppConfigStore
         PropertyNameCaseInsensitive = true
     };
 
+    /// <summary>
+    /// Overrides where settings.json lives. The check runner points it at a
+    /// temporary folder: the checks drive the same session code the TUI uses, and
+    /// that saves the configuration, so without it a check run replaced the user's
+    /// real settings with defaults.
+    /// </summary>
+    public const string ConfigDirectoryVariable = "SIDFP_CONFIG_DIR";
+
     public static string ConfigDirectory
     {
         get
         {
+            string? overridden = Environment.GetEnvironmentVariable(ConfigDirectoryVariable);
+            if (!string.IsNullOrWhiteSpace(overridden))
+                return overridden;
+
             string basePath = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
             if (string.IsNullOrWhiteSpace(basePath))
                 basePath = AppContext.BaseDirectory;

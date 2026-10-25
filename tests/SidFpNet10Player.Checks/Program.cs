@@ -17,6 +17,18 @@ using SidFpNet10Player.Text;
 //
 // Exit code 0 all passed, 1 something failed, 2 prerequisites missing.
 
+// Before anything else: the checks drive the same session code as the TUI, and
+// that saves settings.json. Without this a check run replaced the user's real
+// settings with defaults.
+string realConfig = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "SidFpNet10Player", "settings.json");
+DateTime? realConfigStamp = File.Exists(realConfig) ? File.GetLastWriteTimeUtc(realConfig) : null;
+string configSandbox = Directory.CreateTempSubdirectory("sidfp-checks-config-").FullName;
+Environment.SetEnvironmentVariable(AppConfigStore.ConfigDirectoryVariable, configSandbox);
+AppDomain.CurrentDomain.ProcessExit += (_, _) =>
+{
+    try { Directory.Delete(configSandbox, recursive: true); } catch { /* best effort */ }
+};
+
 int passed = 0;
 int failed = 0;
 
@@ -500,6 +512,24 @@ Check("the browser starts in the first folder that exists", () =>
         && Paths.FirstExistingDirectory() == Environment.CurrentDirectory;
 }, "blank and missing candidates are skipped, and the current directory is the last resort");
 
+Check("changing subtune or settings starts a fresh prerender, as loading does", () =>
+{
+    // The bridge discards the cache on both. Only a load restarted it, so right
+    // after N, P or C, cache mode and seeking failed on a cache that had been ready.
+    using var session = new PlayerSession(new SidPlayer(roms), new AppConfiguration(), roms);
+    session.LoadTune(tunePath);
+    bool afterLoad = session.Player.CacheInfo.Enabled;
+
+    session.StepSubtune(+1);
+    bool afterSubtune = session.Player.CacheInfo.Enabled;
+
+    session.ApplySettings(session.Player.Settings with { DigiBoost = !session.Player.Settings.DigiBoost });
+    bool afterSettings = session.Player.CacheInfo.Enabled;
+
+    session.Player.CancelCacheRender();
+    return afterLoad && afterSubtune && afterSettings;
+}, "the cache reports enabled after a load, a subtune change and a settings change");
+
 Check("a load that fails before reaching the bridge keeps describing the tune still playing", () =>
 {
     // The managed side refuses a missing file without calling the bridge, so the
@@ -910,6 +940,13 @@ if (File.Exists(stilPath))
         return Environment.TickCount64 - start < 250;
     }, "50 subtune changes complete in well under a second");
 }
+
+Section("Isolation");
+
+Check("the run left the user's own settings.json untouched", () =>
+    AppConfigStore.ConfigPath.StartsWith(configSandbox, StringComparison.Ordinal)
+    && (File.Exists(realConfig) ? File.GetLastWriteTimeUtc(realConfig) : (DateTime?)null) == realConfigStamp,
+    "settings were written to the sandbox only, and the real file's timestamp did not move");
 
 // ------------------------------------------------------------------------ summary
 Console.WriteLine();
