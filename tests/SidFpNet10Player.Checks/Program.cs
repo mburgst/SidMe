@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using SidFpNet10Player;
+using SidFpNet10Player.App;
 using SidFpNet10Player.Config;
 using SidFpNet10Player.Hvsc;
 using SidFpNet10Player.Interop;
@@ -447,10 +448,89 @@ Check("a corrupt settings.json is moved aside rather than overwritten", () =>
 }, "the result is Corrupt and the original is renamed to settings.json.bad");
 
 Check("a cache file name falls back to the tune name when the MD5 is the '-' sentinel", () =>
-    SongLengthDatabase.IsMd5("-") == false
-    && SongLengthDatabase.IsMd5("") == false
-    && SongLengthDatabase.IsMd5("0123456789abcdef0123456789abcdef"),
-    "the sentinel and an empty string are rejected, a real hash accepted");
+{
+    // The interop layer turns an empty native string into "-", so a test for
+    // emptiness never fired and every tune without an MD5 shared one cache file.
+    string folder = Path.Combine(Path.GetTempPath(), "cache");
+    SidTuneInfo noMd5 = SidTuneInfo.Empty with { CurrentSong = 2 };
+    SidTuneInfo withMd5 = SidTuneInfo.Empty with { Md5 = "0123456789abcdef0123456789abcdef", CurrentSong = 0 };
+    return CacheFiles.WavPathFor("/music/Some Tune.sid", noMd5, folder) == Path.Combine(folder, "Some Tune_song2.wav")
+        && CacheFiles.WavPathFor("/music/Some Tune.sid", withMd5, folder) == Path.Combine(folder, "0123456789abcdef0123456789abcdef_song1.wav")
+        && !SongLengthDatabase.IsMd5("-") && !SongLengthDatabase.IsMd5("");
+}, "the file name stands in for the '-' sentinel, a real hash is used as is, subtune 0 counts as 1");
+
+// ------------------------------------------------------------------- app logic
+Section("App logic");
+
+Check("a render that ends on its own is reported once, naming the WAV when there is one", () =>
+{
+    AudioCacheInfo rendering = AudioCacheInfo.Empty with { Enabled = true, Rendering = true };
+    var watcher = new CacheRenderWatcher();
+
+    watcher.Reset(rendering);
+    string? memory = watcher.Observe(rendering with { Rendering = false, Complete = true }, out Exception? e1);
+    string? again = watcher.Observe(rendering with { Rendering = false, Complete = true }, out _);
+
+    watcher.Reset(rendering with { WavPath = "/tmp/x.wav" });
+    string? wav = watcher.Observe(rendering with { Rendering = false, Complete = true, WavPath = "/tmp/x.wav" }, out _);
+
+    watcher.Reset(rendering);
+    string? failed = watcher.Observe(rendering with { Rendering = false, LastResult = -96, LastError = "disk full" }, out Exception? e2);
+
+    watcher.Reset(rendering);
+    string? cancelled = watcher.Observe(rendering with { Rendering = false, LastResult = 1 }, out _);
+
+    return memory is not null && memory.StartsWith("PCM/WAV render complete", StringComparison.Ordinal) && e1 is null
+        && again is null
+        && wav is not null && wav.StartsWith("WAV written: /tmp/x.wav", StringComparison.Ordinal)
+        && failed is null && e2?.Message == "disk full"
+        && cancelled == "PCM/WAV render cancelled.";
+}, "complete, complete-with-WAV, failed and cancelled each produce their message once");
+
+Check("dialog text wraps at spaces, splits words longer than a line, and expands tabs", () =>
+{
+    List<string> wrapped = SidFpNet10Player.Tui.TextDialog.WrapLines(["alpha beta gamma", "", "x\tyyyyyyyyyyyy"], 11);
+    return wrapped.SequenceEqual(["alpha beta", "gamma", "", "x", "yyyyyyyyyyy", "y"]);
+}, "[alpha beta] [gamma] [] [x] [yyyyyyyyyyy] [y]");
+
+Check("the browser starts in the first folder that exists", () =>
+{
+    string temp = Path.GetTempPath();
+    return Paths.FirstExistingDirectory(null, "  ", Path.Combine(temp, "no-such-dir-" + Environment.ProcessId), temp) == temp
+        && Paths.FirstExistingDirectory() == Environment.CurrentDirectory;
+}, "blank and missing candidates are skipped, and the current directory is the last resort");
+
+Check("a load that fails before reaching the bridge keeps describing the tune still playing", () =>
+{
+    // The managed side refuses a missing file without calling the bridge, so the
+    // old tune stays loaded. The UI used to say "<none loaded>" while it played on.
+    using var session = new PlayerSession(new SidPlayer(roms), new AppConfiguration(), roms);
+    session.LoadTune(tunePath);
+    try
+    {
+        session.LoadTune(Path.Combine(Path.GetTempPath(), "missing-" + Environment.ProcessId + ".sid"));
+        return false;
+    }
+    catch (FileNotFoundException) { }
+
+    bool keptOld = session.HasTune && session.CurrentFile == tunePath;
+
+    // A file the bridge rejects has unloaded the old tune, so nothing may claim it.
+    string hostile = Path.Combine(Path.GetTempPath(), "hostile-" + Environment.ProcessId + ".sid");
+    File.WriteAllBytes(hostile, "PSID"u8.ToArray());
+    try
+    {
+        session.LoadTune(hostile);
+        return false;
+    }
+    catch (InvalidOperationException) { }
+    finally
+    {
+        File.Delete(hostile);
+    }
+
+    return keptOld && !session.HasTune && session.CurrentFile is null;
+}, "a missing file leaves the old tune described; a rejected one clears it");
 
 // --------------------------------------------------------------- malformed input
 Section("Malformed input");
