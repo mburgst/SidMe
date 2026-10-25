@@ -48,8 +48,10 @@ fi
 # The managed and native sides share structs passed by raw pointer, and the
 # startup handshake rejects a mismatch, so never ship a bridge older than its
 # sources. Every file counts, not a list of extensions: sources, headers,
-# CMakeLists.txt and the linker export lists all change what gets built.
-newest_source=$(find "$ROOT_DIR/native/sidfpbridge" -type f -newer "$BRIDGE" -print -quit)
+# CMakeLists.txt and the linker export lists all change what gets built, and
+# CMakeLists.txt makes each of them a link dependency so a rebuild always clears
+# this. Hidden files (.DS_Store, editor swap files) do not count.
+newest_source=$(find "$ROOT_DIR/native/sidfpbridge" -type f ! -name '.*' -newer "$BRIDGE" -print -quit)
 if [ -n "$newest_source" ]; then
   echo "The native bridge is older than $newest_source. Run ./scripts/build-native-unix.sh." >&2
   exit 1
@@ -82,12 +84,13 @@ NATIVE_OUT="$PUBLISH_DIR/native"
 mkdir -p "$NATIVE_OUT"
 cp "$BRIDGE" "$NATIVE_OUT/"
 
-# Dereference the version symlinks: a package wants real files, and the managed
-# resolver preloads whichever spelling it finds.
-for lib in "$PREFIX"/lib/libsidplayfp.$LIB_EXT* "$PREFIX"/lib/libresidfp.$LIB_EXT*; do
-  [ -e "$lib" ] || continue
-  cp -L "$lib" "$NATIVE_OUT/$(basename "$lib")"
-done
+# Only the library version the development symlinks point at, as real files: a
+# package wants no links, and older versions still lying in the prefix must not
+# ship, because the managed resolver preloads whichever spelling it meets first.
+# shellcheck source=lib/native-libs.sh
+. "$ROOT_DIR/scripts/lib/native-libs.sh"
+sidfp_copy_library "$PREFIX/lib" libresidfp "$LIB_EXT" "$NATIVE_OUT" files
+sidfp_copy_library "$PREFIX/lib" libsidplayfp "$LIB_EXT" "$NATIVE_OUT" files
 # Data files stay 0644; only the app host and the loadable objects are executable.
 find "$PUBLISH_DIR" -type f -exec chmod 0644 {} +
 chmod 0755 "$NATIVE_OUT"/* "$PUBLISH_DIR/SidFpNet10Player"

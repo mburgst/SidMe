@@ -34,7 +34,11 @@ jobs:
         if: steps.sidfp-cache.outputs.cache-hit != 'true'
         run: ./scripts/bootstrap-libsidplayfp-unix.sh
 
+      # Warnings are errors here, so the bridge stays warning-clean. The same
+      # script also checks the export table against sidfp_bridge.h.
       - name: Build the native bridge
+        env:
+          SIDFP_WERROR: 'ON'
         run: ./scripts/build-native-unix.sh
 
       - uses: actions/setup-dotnet@v6

@@ -19,9 +19,12 @@ ROWS=${2:-25}
 if [ $# -ge 2 ]; then shift 2; else shift $#; fi
 
 # One session per run, so two drivers (or a driver and a human) never kill each
-# other's session.
+# other's session. Every target is an exact match ("=name"): tmux otherwise
+# matches session names by prefix, so once sidfpdrive-1234 had exited its
+# commands, and its exit trap, reached sidfpdrive-12345.
 S="sidfpdrive-$$"
-trap 'tmux kill-session -t "$S" 2>/dev/null' EXIT
+T="=$S:"
+trap 'tmux kill-session -t "=$S" 2>/dev/null' EXIT
 
 tmux new-session -d -s "$S" -x "$COLS" -y "$ROWS" "cd '$APP_DIR' && ./SidFpNet10Player"
 
@@ -29,7 +32,7 @@ tmux new-session -d -s "$S" -x "$COLS" -y "$ROWS" "cd '$APP_DIR' && ./SidFpNet10
 # build, reading everything over a WSL /mnt mount, can take well over 4 s, and a
 # snapshot of a blank pane makes every comparison after it meaningless.
 for _ in $(seq 1 80); do
-  if tmux capture-pane -t "$S" -p 2>/dev/null | grep -q '[^[:space:]]'; then
+  if tmux capture-pane -t "$T" -p 2>/dev/null | grep -q '[^[:space:]]'; then
     break
   fi
   sleep 0.25
@@ -38,7 +41,7 @@ sleep 1
 
 snap() {
   echo "======== $1 ($COLS x $ROWS) ========"
-  tmux capture-pane -t "$S" -p | nl -ba -w2 -s'| '
+  tmux capture-pane -t "$T" -p | nl -ba -w2 -s'| '
   echo "----------------------------------------"
 }
 
@@ -51,7 +54,7 @@ for k in "$@"; do
       snap "after $k"
       ;;
     *)
-      tmux send-keys -t "$S" "$k"
+      tmux send-keys -t "$T" "$k"
       sleep 1.5
       snap "after $k"
       ;;

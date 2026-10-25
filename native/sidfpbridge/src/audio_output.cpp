@@ -17,8 +17,10 @@ namespace sidfp::detail
         // delivered about two callbacks a second, so playback stalled with a full
         // ring and a frozen clock, and only a second stop/start cycle recovered it.
         // A freshly created stream never shows this, so reopen one that has been
-        // idle for a good part of that window. With the context kept open this is
-        // only a stream creation, not a reconnect to the server.
+        // idle for a good part of that window. That costs a new server connection
+        // plus a stream (miniaudio gives every PulseAudio device its own
+        // pa_context); keeping the ma_context only saves reloading libpulse and the
+        // context-level connect.
         constexpr auto PulseReopenAfterIdle = std::chrono::seconds(3);
     }
 
@@ -55,6 +57,7 @@ namespace sidfp::detail
                 self->callback(self->user, static_cast<int16_t*>(output), frameCount);
         }
 
+        /// Opens the device on the current context.
         ma_result open()
         {
             ma_device_config config = ma_device_config_init(ma_device_type_playback);
@@ -70,6 +73,38 @@ namespace sidfp::detail
             return result;
         }
 
+        /// Opens the device on the first backend that can open one, in miniaudio's
+        /// own order, ending with the null device. This is the fallback that
+        /// ma_device_init(nullptr, ...) performs internally, and that a single
+        /// ma_context_init loses: it settles on the first backend whose context
+        /// comes up (WASAPI in a VM with no endpoint, PulseAudio with no server)
+        /// even when no device can be opened on it, and the player then refused
+        /// to start where it used to run silently.
+        ma_result openOnAnyBackend()
+        {
+            close();
+            releaseContext();
+
+            ma_result result = MA_NO_BACKEND;
+            for (int candidate = 0; candidate <= static_cast<int>(ma_backend_null); ++candidate)
+            {
+                const auto backend = static_cast<ma_backend>(candidate);
+                if (backend == ma_backend_custom)
+                    continue;
+
+                if (ma_context_init(&backend, 1, nullptr, &context) != MA_SUCCESS)
+                    continue;
+
+                contextReady = true;
+                result = open();
+                if (result == MA_SUCCESS)
+                    return result;
+
+                releaseContext();
+            }
+            return result;
+        }
+
         void close()
         {
             if (!initialized)
@@ -79,9 +114,19 @@ namespace sidfp::detail
             initialized = false;
         }
 
+        void releaseContext()
+        {
+            if (!contextReady)
+                return;
+
+            ma_context_uninit(&context);
+            contextReady = false;
+        }
+
         bool shouldReopen() const
         {
-            return context.backend == ma_backend_pulseaudio
+            return contextReady
+                && context.backend == ma_backend_pulseaudio
                 && std::chrono::steady_clock::now() - idleSince >= PulseReopenAfterIdle;
         }
     };
@@ -102,35 +147,30 @@ namespace sidfp::detail
         device_->format = format;
         device_->callback = callback;
         device_->user = user;
-
-        if (!device_->contextReady)
-        {
-            const ma_result result = ma_context_init(nullptr, 0, nullptr, &device_->context);
-            if (result != MA_SUCCESS)
-                return static_cast<int>(result);
-            device_->contextReady = true;
-        }
-
-        return static_cast<int>(device_->open());
+        return static_cast<int>(device_->openOnAnyBackend());
     }
 
     int AudioOutput::start()
     {
         std::lock_guard<std::mutex> guard(device_->lock);
-        if (!device_->initialized)
-            return static_cast<int>(MA_DEVICE_NOT_INITIALIZED);
 
-        // Asking miniaudio rather than keeping a flag: it can stop a device by
-        // itself, for example when the output is lost.
-        if (ma_device_is_started(&device_->device))
+        // Asking miniaudio rather than keeping a flag: it can stop or restart a
+        // device by itself, for example when the default output changes.
+        if (device_->initialized && ma_device_is_started(&device_->device))
             return static_cast<int>(MA_SUCCESS);
 
-        if (device_->shouldReopen())
+        // A device that is closed, because an earlier reopen failed, is opened
+        // again here rather than left dead for the life of the handle. If the
+        // context itself has gone bad (a restarted sound server, a switched sink),
+        // rebuild it and fall back across backends the way init does.
+        if (!device_->initialized || device_->shouldReopen())
         {
             device_->close();
-            const ma_result reopened = device_->open();
-            if (reopened != MA_SUCCESS)
-                return static_cast<int>(reopened);
+            ma_result opened = device_->contextReady ? device_->open() : MA_DEVICE_NOT_INITIALIZED;
+            if (opened != MA_SUCCESS)
+                opened = device_->openOnAnyBackend();
+            if (opened != MA_SUCCESS)
+                return static_cast<int>(opened);
         }
 
         return static_cast<int>(ma_device_start(&device_->device));
@@ -139,7 +179,15 @@ namespace sidfp::detail
     void AudioOutput::stop()
     {
         std::lock_guard<std::mutex> guard(device_->lock);
-        if (!device_->initialized || !ma_device_is_started(&device_->device))
+        if (!device_->initialized)
+            return;
+
+        // Anything but stopped, not just started: miniaudio's own notification
+        // thread restarts a device after a default-device change, outside this
+        // lock, and a stop that saw "starting" and returned left it playing
+        // silence and holding the stream. ma_device_stop waits for an in-flight
+        // start or stop to finish.
+        if (ma_device_get_state(&device_->device) == ma_device_state_stopped)
             return;
 
         ma_device_stop(&device_->device);
@@ -150,10 +198,6 @@ namespace sidfp::detail
     {
         std::lock_guard<std::mutex> guard(device_->lock);
         device_->close();
-        if (device_->contextReady)
-        {
-            ma_context_uninit(&device_->context);
-            device_->contextReady = false;
-        }
+        device_->releaseContext();
     }
 }

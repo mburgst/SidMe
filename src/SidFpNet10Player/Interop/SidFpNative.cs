@@ -100,12 +100,37 @@ internal static partial class SidFpNative
         }
 
         // "libsidplayfp.so.7" before "libsidplayfp.so": the versioned file is the
-        // real object, the bare name is usually a development symlink.
+        // real object, the bare name is usually a development symlink. Between two
+        // versions of the same length, newest first, compared number by number. Left
+        // to enumeration order, a stale libresidfp.so.0.2.2 beside 0.2.3 won on a
+        // file system that lists entries alphabetically.
         foreach (string file in files
                      .Where(f => extensions.Any(e => f.Contains(e, StringComparison.OrdinalIgnoreCase)))
-                     .OrderByDescending(f => f.Length))
+                     .OrderByDescending(f => f.Length)
+                     .ThenByDescending(Path.GetFileName, VersionedNameComparer.Instance))
         {
             yield return file;
+        }
+    }
+
+    /// <summary>Orders file names segment by segment, numeric segments by value.</summary>
+    private sealed class VersionedNameComparer : IComparer<string?>
+    {
+        public static readonly VersionedNameComparer Instance = new();
+
+        public int Compare(string? x, string? y)
+        {
+            string[] a = (x ?? string.Empty).Split('.');
+            string[] b = (y ?? string.Empty).Split('.');
+            for (int i = 0; i < Math.Min(a.Length, b.Length); i++)
+            {
+                int order = int.TryParse(a[i], out int na) && int.TryParse(b[i], out int nb)
+                    ? na.CompareTo(nb)
+                    : string.CompareOrdinal(a[i], b[i]);
+                if (order != 0)
+                    return order;
+            }
+            return a.Length.CompareTo(b.Length);
         }
     }
 

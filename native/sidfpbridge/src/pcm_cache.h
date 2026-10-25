@@ -47,7 +47,10 @@ namespace sidfp::detail
         /// whatever was already rendered in place.
         void cancel();
 
-        /// Drops the samples and every status field. Call cancel() first.
+        /// Stops any running render, waits for it, then drops the samples and every
+        /// status field. One operation, under the same lock start() takes, so a
+        /// worker that another thread started in between can never be left
+        /// writing a WAV out of a buffer this has just freed.
         void clear();
 
         void fillInfo(SidFpCacheInfo& target) const;
@@ -68,21 +71,19 @@ namespace sidfp::detail
         /// empty, checked under the same lock that clear() takes.
         bool setPlayback(bool enabled);
 
-        struct FillResult
-        {
-            size_t written;
-            /// Every rendered sample has been played and no more are coming.
-            bool reachedEnd;
-        };
-
         /// Device-callback side. Copies scaled samples into out and advances the
-        /// cursor; anything not written is left for the caller's silence.
-        FillResult fill(int16_t* out, size_t requestedSamples, float volume);
+        /// cursor; anything not written is left for the caller's silence. When
+        /// every rendered sample has been played and no more are coming, clears
+        /// playing and raises endOfStream while still holding the lock: a seek and
+        /// play that slipped in after an unlocked end-of-stream decision would
+        /// otherwise be undone by it. Returns the number of samples written.
+        size_t fill(int16_t* out, size_t requestedSamples, float volume,
+                    std::atomic<bool>& playing, std::atomic<bool>& endOfStream);
 
     private:
         void workerMain(CacheRenderJob job);
         int render(const CacheRenderJob& job, std::string& error);
-        void publish(int result, const char* error, std::string wavPath);
+        void publish(int result, const char* error, const CacheRenderJob& job, std::string wavPath);
 
         /// Cancel and join. Caller holds threadMutex_.
         void cancelLocked();

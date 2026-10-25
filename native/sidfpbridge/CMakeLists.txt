@@ -117,14 +117,20 @@ endif()
 # visibility does not cover std templates instantiated on bridge types.
 # scripts/check-bridge-exports.sh verifies the result after every build.
 if (APPLE)
-    set(SIDFP_EXPORT_LIST "${CMAKE_CURRENT_SOURCE_DIR}/exports.darwin")
-    target_link_options(sidfpbridge PRIVATE "LINKER:-exported_symbols_list,${SIDFP_EXPORT_LIST}")
-    set_property(TARGET sidfpbridge APPEND PROPERTY LINK_DEPENDS "${SIDFP_EXPORT_LIST}")
+    target_link_options(sidfpbridge PRIVATE "LINKER:-exported_symbols_list,${CMAKE_CURRENT_SOURCE_DIR}/exports.darwin")
 elseif(UNIX AND NOT WIN32)
-    set(SIDFP_EXPORT_LIST "${CMAKE_CURRENT_SOURCE_DIR}/exports.map")
-    target_link_options(sidfpbridge PRIVATE "LINKER:--version-script=${SIDFP_EXPORT_LIST}")
-    set_property(TARGET sidfpbridge APPEND PROPERTY LINK_DEPENDS "${SIDFP_EXPORT_LIST}")
+    target_link_options(sidfpbridge PRIVATE "LINKER:--version-script=${CMAKE_CURRENT_SOURCE_DIR}/exports.map")
 endif()
+
+# Relink on every platform when any of these change, even the ones this platform
+# does not read. The release scripts refuse to package a bridge older than any
+# file under native/sidfpbridge, and a Windows build that ignored an edit to
+# exports.map would otherwise leave that refusal impossible to clear.
+set_property(TARGET sidfpbridge APPEND PROPERTY LINK_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/exports.map"
+    "${CMAKE_CURRENT_SOURCE_DIR}/exports.darwin"
+    "${CMAKE_CURRENT_LIST_FILE}"
+)
 
 if (WIN32)
     target_link_libraries(sidfpbridge PRIVATE ole32 uuid avrt winmm)

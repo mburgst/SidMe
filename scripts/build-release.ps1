@@ -139,8 +139,11 @@ function Copy-WindowsNativeDependencies([string]$nativeOut) {
     # sources produces an app that aborts on the downloader's machine.
     $bridgeBuilt = (Get-Item (Join-Path $nativeOut "sidfpbridge.dll")).LastWriteTime
     # Every file counts, not a list of extensions: sources, headers, CMakeLists.txt
-    # and the linker export lists all change what gets built.
+    # and the linker export lists all change what gets built, and CMakeLists.txt
+    # makes each of them a link dependency so a rebuild always clears this.
+    # Hidden files (editor swap files and the like) do not count.
     $newestSource = Get-ChildItem (Join-Path $root "native/sidfpbridge") -Recurse -File |
+        Where-Object { -not $_.Name.StartsWith('.') } |
         Sort-Object LastWriteTime -Descending |
         Select-Object -First 1
 

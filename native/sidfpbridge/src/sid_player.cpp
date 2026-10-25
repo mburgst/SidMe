@@ -76,7 +76,6 @@ namespace sidfp::detail
 
     int SidFpPlayer::loadMemory(const uint8_t* sidData, int32_t sidDataLength, int32_t subtune)
     {
-        cache_.cancel();
         cache_.clear();
         stopDevice();
         std::lock_guard<std::recursive_mutex> guard(mutex_);
@@ -227,7 +226,6 @@ namespace sidfp::detail
 
     int SidFpPlayer::setSubtune(int32_t subtune)
     {
-        cache_.cancel();
         cache_.clear();
         stopDevice();
         std::lock_guard<std::recursive_mutex> guard(mutex_);
@@ -250,13 +248,15 @@ namespace sidfp::detail
         // A failed reload leaves the engine without a tune, so stop claiming one.
         // This path used to keep tuneLoaded_ true, unlike a failed load or a failed
         // settings change, and play() then rendered from the emptied engine.
+        // Cleared before the attempt, not after a failure code, so an exception
+        // out of Player::config (bad_alloc after sidRelease has already freed the
+        // emus) leaves it false too.
+        tuneLoaded_ = false;
         const int result = loadAndConfigure(-52);
         if (result < 0)
-        {
-            tuneLoaded_ = false;
             return result;
-        }
 
+        tuneLoaded_ = true;
         lastError_.clear();
         return 0;
     }
@@ -303,7 +303,6 @@ namespace sidfp::detail
             return fail("SidFpSettings source was null.", -71);
 
         const bool wasPlaying = playing_.load(std::memory_order_acquire);
-        cache_.cancel();
         cache_.clear();
         stopDevice();
 
@@ -463,11 +462,7 @@ namespace sidfp::detail
 
         if (cache_.playbackActive())
         {
-            if (cache_.fill(out, requestedSamples, volume).reachedEnd)
-            {
-                playing_.store(false, std::memory_order_release);
-                endOfStream_.store(true, std::memory_order_release);
-            }
+            cache_.fill(out, requestedSamples, volume, playing_, endOfStream_);
             return;
         }
 
@@ -517,14 +512,32 @@ namespace sidfp::detail
 
                     if (wanted && pcmRing_.space() >= PcmChunkHeadroom)
                     {
-                        if (renderLive(chunk))
+                        // Caught here, inside the lock, like the failure branch
+                        // below. A handler outside it ran after unwinding had
+                        // released the mutex, so a play() that got in between was
+                        // silently stopped again.
+                        bool ok = false;
+                        try
+                        {
+                            ok = renderLive(chunk);
+                        }
+                        catch (const std::exception& ex)
+                        {
+                            reportException(ex.what());
+                        }
+                        catch (...)
+                        {
+                            reportException(nullptr);
+                        }
+
+                        if (ok)
                         {
                             pcmRing_.write(chunk.data(), chunk.size());
                             rendered = true;
                         }
                         else
                         {
-                            // renderLive already recorded why.
+                            // renderLive or the handler above recorded why.
                             playing_.store(false, std::memory_order_release);
                             endOfStream_.store(true, std::memory_order_release);
                         }
@@ -544,15 +557,14 @@ namespace sidfp::detail
             }
             catch (const std::exception& ex)
             {
+                // What is left out here is lock acquisition and the device stop,
+                // which can throw std::system_error. Recording it is all there is
+                // to do; the thread must not die.
                 reportException(ex.what());
-                playing_.store(false, std::memory_order_release);
-                endOfStream_.store(true, std::memory_order_release);
             }
             catch (...)
             {
                 reportException(nullptr);
-                playing_.store(false, std::memory_order_release);
-                endOfStream_.store(true, std::memory_order_release);
             }
 
             // Back off hard when there is nothing to do. Sitting in the file
@@ -576,10 +588,20 @@ namespace sidfp::detail
             return false;
         }
 
-        RenderStats stats;
-        const RenderStatus status = renderChunk(engine_, format_.channels, renderBuffer_, output, &stats);
-        lastPlayFrames_.store(stats.lastPlayFrames, std::memory_order_release);
-        lastMixedSamples_.store(stats.lastMixedSamples, std::memory_order_release);
+        // Published from a destructor, so the debug line also shows the step that
+        // failed when renderChunk throws rather than returns.
+        struct StatsPublisher
+        {
+            SidFpPlayer& player;
+            RenderStats stats;
+            ~StatsPublisher()
+            {
+                player.lastPlayFrames_.store(stats.lastPlayFrames, std::memory_order_release);
+                player.lastMixedSamples_.store(stats.lastMixedSamples, std::memory_order_release);
+            }
+        } publisher{*this, {}};
+
+        const RenderStatus status = renderChunk(engine_, format_.channels, renderBuffer_, output, &publisher.stats);
 
         switch (status)
         {

@@ -34,7 +34,7 @@ if [ -f "$cache" ]; then
   fi
 fi
 
-# SIDFP_WERROR=ON turns compiler warnings into errors, as CI does.
+# SIDFP_WERROR=ON turns compiler warnings into errors, as the Linux CI build does.
 cmake -S "$ROOT_DIR/native/sidfpbridge" -B "$BUILD_DIR" -G Ninja -DCMAKE_BUILD_TYPE=Release -DSIDFP_WERROR="${SIDFP_WERROR:-OFF}"
 cmake --build "$BUILD_DIR" --config Release
 

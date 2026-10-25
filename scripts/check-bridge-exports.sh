@@ -25,7 +25,9 @@ case "$LIB" in
     actual="$(nm -gU "$LIB" | awk '$2 ~ /^[TDBS]$/ {sub(/^_/, "", $3); print $3}' | sort -u)"
     ;;
   *)
-    actual="$(nm -D --defined-only "$LIB" | awk '$2 ~ /^[TDBVWRi]$/ {print $3}' | grep -vE '^(_init|_fini|_edata|_end|__bss_start)$' | sort -u)"
+    # The exclusion is done in awk, not grep: grep exits 1 when nothing is left,
+    # and under set -e an empty export table then stopped the build with no message.
+    actual="$(nm -D --defined-only "$LIB" | awk '$2 ~ /^[TDBVWRi]$/ && $3 !~ /^(_init|_fini|_edata|_end|__bss_start)$/ {print $3}' | sort -u)"
     ;;
 esac
 

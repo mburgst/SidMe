@@ -54,7 +54,7 @@ namespace sidfp::detail
             targetMs_ = job.targetMs;
             targetSamples_ = job.totalSamples;
             wavPath_ = job.wavPath;
-            error_[0] = '\0';
+            std::memset(error_, 0, sizeof(error_));
             lastResult_.store(0, std::memory_order_release);
             complete_.store(false, std::memory_order_release);
             playback_.store(false, std::memory_order_release);
@@ -80,6 +80,9 @@ namespace sidfp::detail
 
     void PcmCache::clear()
     {
+        std::lock_guard<std::mutex> threadGuard(threadMutex_);
+        cancelLocked();
+
         std::vector<int16_t> previous;
         {
             std::lock_guard<std::mutex> guard(mutex_);
@@ -92,7 +95,7 @@ namespace sidfp::detail
             targetSamples_ = 0;
             targetMs_ = 0;
             wavPath_.clear();
-            error_[0] = '\0';
+            std::memset(error_, 0, sizeof(error_));
             lastResult_.store(0, std::memory_order_release);
         }
     }
@@ -167,12 +170,13 @@ namespace sidfp::detail
         return true;
     }
 
-    PcmCache::FillResult PcmCache::fill(int16_t* out, size_t requestedSamples, float volume)
+    size_t PcmCache::fill(int16_t* out, size_t requestedSamples, float volume,
+                          std::atomic<bool>& playing, std::atomic<bool>& endOfStream)
     {
-        FillResult result{0, false};
+        size_t written = 0;
 
         std::lock_guard<std::mutex> guard(mutex_);
-        while (result.written < requestedSamples)
+        while (written < requestedSamples)
         {
             if (cursor_ >= samples_.size())
             {
@@ -182,24 +186,27 @@ namespace sidfp::detail
                 // a partial cache playing silence forever with the device held.
                 // rendering_ is cleared only after the worker's final append and
                 // unlock, so seeing it false here means every sample is in.
-                result.reachedEnd = complete_.load(std::memory_order_acquire)
-                    || !rendering_.load(std::memory_order_acquire);
+                if (complete_.load(std::memory_order_acquire) || !rendering_.load(std::memory_order_acquire))
+                {
+                    playing.store(false, std::memory_order_release);
+                    endOfStream.store(true, std::memory_order_release);
+                }
                 break;
             }
 
             const size_t available = static_cast<size_t>(std::min<uint64_t>(
                 static_cast<uint64_t>(samples_.size()) - cursor_,
-                static_cast<uint64_t>(requestedSamples - result.written)));
+                static_cast<uint64_t>(requestedSamples - written)));
 
             const int16_t* source = samples_.data() + static_cast<size_t>(cursor_);
             for (size_t i = 0; i < available; i++)
-                out[result.written + i] = scaleSample(source[i], volume);
+                out[written + i] = scaleSample(source[i], volume);
 
             cursor_ += available;
-            result.written += available;
+            written += available;
         }
 
-        return result;
+        return written;
     }
 
     void PcmCache::workerMain(CacheRenderJob job)
@@ -226,7 +233,7 @@ namespace sidfp::detail
             copyText(caught, "Unknown exception in background PCM cache renderer.");
         }
 
-        publish(result, caught[0] != '\0' ? caught : error.c_str(), std::move(job.wavPath));
+        publish(result, caught[0] != '\0' ? caught : error.c_str(), job, std::move(job.wavPath));
     }
 
     int PcmCache::render(const CacheRenderJob& job, std::string& error)
@@ -322,7 +329,7 @@ namespace sidfp::detail
         return 0;
     }
 
-    void PcmCache::publish(int result, const char* error, std::string wavPath)
+    void PcmCache::publish(int result, const char* error, const CacheRenderJob& job, std::string wavPath)
     {
         {
             std::lock_guard<std::mutex> guard(mutex_);
@@ -334,9 +341,14 @@ namespace sidfp::detail
             }
             else if (result == 0)
             {
-                error_[0] = '\0';
+                // Re-stamped rather than trusted: a clear() from another thread
+                // during the render zeroes them, and a completed cache must still
+                // report its length.
+                std::memset(error_, 0, sizeof(error_));
                 lastResult_.store(0, std::memory_order_release);
                 complete_.store(true, std::memory_order_release);
+                targetMs_ = job.targetMs;
+                targetSamples_ = job.totalSamples;
                 wavPath_ = std::move(wavPath);
             }
             else

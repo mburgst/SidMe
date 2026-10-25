@@ -118,10 +118,13 @@ namespace sidfp::detail
             std::strncat(text_, detail, sizeof(text_) - 1 - used);
         }
 
+        /// Zeroes the whole buffer, not just the first byte: copyTo copies all of
+        /// it into the ABI struct, and stale text after the terminator would
+        /// reach any consumer that reads the full field.
         void clear() noexcept
         {
             std::lock_guard<std::mutex> guard(mutex_);
-            text_[0] = '\0';
+            std::memset(text_, 0, Capacity);
         }
 
         const char* c_str() const noexcept
