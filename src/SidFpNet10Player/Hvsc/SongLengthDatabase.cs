@@ -47,34 +47,11 @@ public static class SongLengthDatabase
         if (IsMd5(tuneInfo.Md5))
             wanted.Add(tuneInfo.Md5);
 
-        string? lastHvscPath = null;
+        if (HvscDatabaseIndex.FindSongLengthLine(databasePath, wanted) is not { } hit)
+            return null;
 
-        foreach (string rawLine in File.ReadLines(databasePath, SidCharset.HvscDocuments))
-        {
-            string line = rawLine.Trim();
-            if (line.Length == 0 || line.StartsWith('['))
-                continue;
-
-            if (line.StartsWith(';'))
-            {
-                string comment = line[1..].Trim();
-                if (comment.StartsWith('/'))
-                    lastHvscPath = comment;
-                continue;
-            }
-
-            int separator = line.IndexOf('=');
-            if (separator <= 0)
-                continue;
-
-            string key = line[..separator].Trim();
-            if (!wanted.Contains(key))
-                continue;
-
-            return new SongLengthInfo(databasePath, lastHvscPath, key, ParseLengthList(line[(separator + 1)..].Trim()));
-        }
-
-        return null;
+        int separator = hit.Line.IndexOf('=');
+        return new SongLengthInfo(databasePath, hit.HvscPath, hit.Line[..separator].Trim(), ParseLengthList(hit.Line[(separator + 1)..].Trim()));
     }
 
     internal static IReadOnlyList<TimeSpan?> ParseLengthList(string values)

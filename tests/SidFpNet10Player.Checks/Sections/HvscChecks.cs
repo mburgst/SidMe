@@ -108,6 +108,78 @@ internal static class HvscChecks
         string hvscRoot = env.HvscRoot!;
         string stilPath = Path.Combine(hvscRoot, "DOCUMENTS", "STIL.txt");
 
+        r.Check("the indexed lookups return exactly what the old full scans returned", () =>
+        {
+            // The index replaced a top-down scan of both databases per tune load.
+            // Tunes spread across the whole collection, so early, middle and late
+            // entries, tunes with and without STIL text, and folder comments are all
+            // compared against the old scan, kept as the reference.
+            string songLengthsPath = Path.Combine(hvscRoot, "DOCUMENTS", "Songlengths.md5");
+            List<string> sample = Fixtures.SpreadSample(hvscRoot).ToList();
+
+            int stilMatches = 0, directoryMatches = 0;
+            foreach (string tune in sample)
+            {
+                HvscCollection collection = HvscCollection.Resolve(tune, hvscRoot);
+                string md5 = Convert.ToHexString(System.Security.Cryptography.MD5.HashData(File.ReadAllBytes(tune))).ToLowerInvariant();
+
+                SongLengthInfo? indexed = SongLengthDatabase.Lookup(songLengthsPath, tune, SidTuneInfo.Empty);
+                var linear = LinearHvscScan.FindSongLengths(songLengthsPath, new HashSet<string>(StringComparer.OrdinalIgnoreCase) { md5 });
+                bool lengthsAgree = (indexed, linear) switch
+                {
+                    (null, null) => true,
+                    ({ } i, { } l) => i.MatchedMd5 == l.Md5 && i.HvscPath == l.HvscPath
+                        && i.Lengths.SequenceEqual(SongLengthDatabase.ParseLengthList(l.Values)),
+                    _ => false,
+                };
+
+                string relative = collection.RelativePath!;
+                string directoryPath = relative[..(relative.LastIndexOf('/') + 1)];
+                (List<string> entry, List<string> directory) = LinearHvscScan.FindStil(stilPath, relative, directoryPath);
+                StilInfo? stil = StilDatabase.Lookup(stilPath, relative, SidTuneInfo.Empty with { CurrentSong = 1 });
+                bool stilAgrees = stil is null
+                    ? entry.Count == 0 && directory.Count == 0
+                    : stil.EntryLines.SequenceEqual(entry) && stil.DirectoryLines.SequenceEqual(directory);
+
+                if (!lengthsAgree || !stilAgrees)
+                {
+                    Console.WriteLine($"          differs for {relative}: lengths {(lengthsAgree ? "agree" : "DIFFER")}, STIL {(stilAgrees ? "agrees" : "DIFFERS")}");
+                    return false;
+                }
+
+                if (entry.Count > 0) stilMatches++;
+                if (directory.Count > 0) directoryMatches++;
+            }
+
+            Console.WriteLine($"          {sample.Count} tunes agree; {stilMatches} with a STIL entry, {directoryMatches} with a folder comment");
+            return true;
+        }, "song lengths, HVSC path, STIL entry and folder comment identical for every sampled tune");
+
+        r.Check("a tune load reads the databases once, not on every load", () =>
+        {
+            // The last tune in the collection is the worst case for a top-down scan.
+            // Compared with a scan in the same run, not an absolute time: over a WSL
+            // /mnt mount or a network share even a seek and a stat are slow.
+            string tune = Fixtures.LastTune(hvscRoot)!;
+            string songLengthsPath = Path.Combine(hvscRoot, "DOCUMENTS", "Songlengths.md5");
+            string relative = HvscCollection.Resolve(tune, hvscRoot).RelativePath!;
+            string md5 = Convert.ToHexString(System.Security.Cryptography.MD5.HashData(File.ReadAllBytes(tune))).ToLowerInvariant();
+
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            LinearHvscScan.FindSongLengths(songLengthsPath, new HashSet<string>(StringComparer.OrdinalIgnoreCase) { md5 });
+            LinearHvscScan.FindStil(stilPath, relative, relative[..(relative.LastIndexOf('/') + 1)]);
+            double scan = clock.Elapsed.TotalMilliseconds;
+
+            HvscTuneMetadata.Load(tune, SidTuneInfo.Empty, hvscRoot);   // builds the index if no check has yet
+            clock.Restart();
+            for (int i = 0; i < 10; i++)
+                HvscTuneMetadata.Load(tune, SidTuneInfo.Empty, hvscRoot);
+            double indexed = clock.Elapsed.TotalMilliseconds / 10;
+
+            Console.WriteLine($"          last tune: {indexed:0.0} ms per indexed load, {scan:0} ms for one scan of both databases");
+            return indexed * 5 < scan;
+        }, "an indexed load at least five times faster than one scan of both databases");
+
         r.Check("STIL.txt is read as ISO-8859-1, not UTF-8", () =>
         {
             // The real STIL.txt is not valid UTF-8. Read as UTF-8 every accented

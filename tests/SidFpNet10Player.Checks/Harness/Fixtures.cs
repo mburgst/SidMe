@@ -63,6 +63,70 @@ internal static class Fixtures
         return null;
     }
 
+    /// <summary>
+    /// About two dozen tunes spread across a collection: from a few folders at each
+    /// level, first, middle and last, down to the first folder that holds tunes.
+    /// Listing all 60,000 files took 15 s over a WSL /mnt mount.
+    /// </summary>
+    public static IEnumerable<string> SpreadSample(string root)
+    {
+        HashSet<string> seen = new(StringComparer.Ordinal);
+        foreach (string top in new[] { "DEMOS", "GAMES", "MUSICIANS" }.Select(t => Path.Combine(root, t)).Where(Directory.Exists))
+        {
+            foreach (string tune in Descend(top, depth: 0))
+            {
+                if (seen.Add(tune))
+                    yield return tune;
+            }
+        }
+
+        if (LastTune(root) is string last && seen.Add(last))
+            yield return last;
+
+        static IEnumerable<string> Descend(string directory, int depth)
+        {
+            List<string> tunes = Directory.EnumerateFiles(directory, "*.sid").Order(StringComparer.Ordinal).ToList();
+            if (tunes.Count > 0)
+            {
+                yield return tunes[0];
+                yield return tunes[^1];
+                yield break;
+            }
+
+            List<string> children = Directory.EnumerateDirectories(directory).Order(StringComparer.Ordinal).ToList();
+            if (children.Count == 0 || depth > 4)
+                yield break;
+
+            int[] picks = depth == 0 ? [0, children.Count / 4, children.Count / 2, 3 * children.Count / 4, children.Count - 1] : [0, children.Count - 1];
+            foreach (int pick in picks.Distinct())
+            {
+                foreach (string tune in Descend(children[pick], depth + 1))
+                    yield return tune;
+            }
+        }
+    }
+
+    /// <summary>
+    /// The tune that sorts last in the collection, found by descending into the last
+    /// folder each time. Starts from the last music tree: HVSC's lower-case "update"
+    /// folder sorts after the others and holds no tunes.
+    /// </summary>
+    public static string? LastTune(string root)
+    {
+        string? directory = new[] { "DEMOS", "GAMES", "MUSICIANS" }
+            .Select(t => Path.Combine(root, t))
+            .LastOrDefault(Directory.Exists);
+        for (int depth = 0; directory is not null && depth < 8; depth++)
+        {
+            string? lastTune = Directory.EnumerateFiles(directory, "*.sid").Order(StringComparer.Ordinal).LastOrDefault();
+            string? lastChild = Directory.EnumerateDirectories(directory).Order(StringComparer.Ordinal).LastOrDefault();
+            if (lastChild is null)
+                return lastTune;
+            directory = lastChild;
+        }
+        return null;
+    }
+
     /// <summary>Waits for a cache render to stop, polling every 20 ms, and returns its final state.</summary>
     public static AudioCacheInfo WaitForCache(SidPlayer player, TimeSpan timeout)
     {
