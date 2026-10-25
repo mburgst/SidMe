@@ -122,10 +122,22 @@ internal static class AppChecks
             File.WriteAllBytes(Path.Combine(dir, "Chargen"), new byte[4096]);
 
             RomSet set = RomLocator.Locate(dir);
-            return set.Kernal is { Length: 8192 } kernal && kernal[0] == 1   // the higher-priority name wins
-                && set.Basic is null                                         // one byte short is not a ROM
+            bool ok = set.Kernal is { Length: 8192 } kernal && kernal[0] == 1   // the higher-priority name wins
+                && set.Basic is null                                            // one byte short is not a ROM
                 && set.Chargen is { Length: 4096 }
                 && set.SourceDirectory == dir;
+
+            // Where names differ only by case they are two files. A bad copy must not
+            // hide the good one, whichever the directory lists first.
+            if (ok && !OperatingSystem.IsWindows() && !OperatingSystem.IsMacOS())
+            {
+                string dupes = Path.Combine(env.Scratch, "roms-case");
+                Directory.CreateDirectory(dupes);
+                File.WriteAllBytes(Path.Combine(dupes, "kernal.bin"), new byte[8191]);
+                File.WriteAllBytes(Path.Combine(dupes, "KERNAL.BIN"), Enumerable.Repeat((byte)2, 8192).ToArray());
+                ok = RomLocator.Locate(dupes).Kernal is { Length: 8192 } good && good[0] == 2;
+            }
+            return ok;
         }, "KERNAL-901227-03.BIN beats Kernal.bin, an 8191-byte basic is ignored, Chargen is found");
 
         r.Check("the browser starts in the first folder that exists", () =>

@@ -28,6 +28,8 @@ internal sealed class CheckRunner(TestEnv env, string? onlySection)
     private int _passed;
     private int _failed;
     private int _skipped;
+    private readonly List<string> _skippedSections = new();
+    private bool _matchedAnySection;
     private bool _sectionActive = true;
 
     public int Failed => _failed;
@@ -41,6 +43,7 @@ internal sealed class CheckRunner(TestEnv env, string? onlySection)
         _sectionActive = onlySection is null || title.Contains(onlySection, StringComparison.OrdinalIgnoreCase);
         if (!_sectionActive)
             return false;
+        _matchedAnySection = true;
 
         Console.WriteLine();
         Console.ForegroundColor = ConsoleColor.Cyan;
@@ -49,8 +52,11 @@ internal sealed class CheckRunner(TestEnv env, string? onlySection)
 
         if (env.Missing(needs) is string reason)
         {
+            // Counted as a section, not as one skipped check: it may hold several,
+            // and "3 skipped" for a section of three plus two checks hid that five
+            // checks had not run.
             Write("SKIP", ConsoleColor.DarkYellow, $"whole section: {reason}", null);
-            _skipped++;
+            _skippedSections.Add(title);
             return false;
         }
 
@@ -104,8 +110,20 @@ internal sealed class CheckRunner(TestEnv env, string? onlySection)
     public int Summarize()
     {
         Console.WriteLine();
+        if (onlySection is not null && !_matchedAnySection)
+        {
+            // Running nothing is not a pass.
+            Console.ForegroundColor = ConsoleColor.Red;
+            Console.WriteLine($"No section title contains \"{onlySection}\"; nothing was run.");
+            Console.ResetColor();
+            return 1;
+        }
+
+        string sections = _skippedSections.Count == 0
+            ? string.Empty
+            : $", {_skippedSections.Count} section{(_skippedSections.Count == 1 ? "" : "s")} skipped ({string.Join(", ", _skippedSections)})";
         Console.ForegroundColor = _failed == 0 ? ConsoleColor.Green : ConsoleColor.Red;
-        Console.WriteLine($"{_passed} passed, {_failed} failed, {_skipped} skipped");
+        Console.WriteLine($"{_passed} passed, {_failed} failed, {_skipped} skipped{sections}");
         Console.ResetColor();
         return _failed == 0 ? 0 : 1;
     }

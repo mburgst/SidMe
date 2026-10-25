@@ -32,7 +32,9 @@ internal sealed record TestEnv(
             : RomLocator.Locate();
 
         string scratch = Directory.CreateTempSubdirectory("sidfp-checks-").FullName;
-        string? hvscRoot = AppConfigStore.DefaultHvscRootFolder is string root && Directory.Exists(Path.Combine(root, "DOCUMENTS")) ? root : null;
+        // Gated on STIL.txt itself, which every real-HVSC check reads; a DOCUMENTS
+        // folder without it would have failed them instead of skipping.
+        string? hvscRoot = AppConfigStore.DefaultHvscRootFolder is string root && File.Exists(Path.Combine(root, "DOCUMENTS", "STIL.txt")) ? root : null;
 
         string? tune = args.Contains("--synthetic-tune") ? null : tuneArgument ?? Fixtures.FindTune();
         bool tuneIsReal = tune is not null;
@@ -54,7 +56,7 @@ internal sealed record TestEnv(
     public string? Missing(Needs needs)
     {
         if (needs.HasFlag(Needs.Hvsc) && HvscRoot is null)
-            return "no HVSC collection with a DOCUMENTS folder was found";
+            return "no HVSC collection with DOCUMENTS/STIL.txt was found";
         if (needs.HasFlag(Needs.RealtimeAudio) && !RealtimeAudio)
             return "needs a real-time audio device; skipped on CI and with --no-realtime";
         return null;

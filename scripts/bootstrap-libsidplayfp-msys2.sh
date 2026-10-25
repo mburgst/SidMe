@@ -42,8 +42,10 @@ mkdir -p "$WORK_DIR" "$PREFIX"
 # Absolute from here on: prepare_checkout cd's into the first checkout, so a
 # relative work dir put the second clone inside it, and a relative prefix broke
 # configure --prefix and PKG_CONFIG_PATH.
-WORK_DIR="$(cd "$WORK_DIR" && pwd)"
-PREFIX="$(cd "$PREFIX" && pwd)"
+# CDPATH is cleared for the cd: with it exported, cd prints the directory it
+# chose and the result would hold the path twice.
+WORK_DIR="$(CDPATH='' cd -- "$WORK_DIR" >/dev/null && pwd)"
+PREFIX="$(CDPATH='' cd -- "$PREFIX" >/dev/null && pwd)"
 export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
 
 # Prepare an existing or fresh checkout at a pinned ref.

@@ -21,24 +21,33 @@ public sealed record HvscCollection(string? Root, string? RelativePath, string? 
     /// above C64Music, the key came out as "/C64Music/MUSICIANS/..." while the
     /// database came from C64Music/DOCUMENTS, so no STIL entry ever matched. With
     /// a tune from a second collection, the key came from that collection but the
-    /// databases from the configured one. Now: the configured root is used when
-    /// it is itself a collection and holds the tune; otherwise the tune's own
-    /// collection, found by walking up from it; otherwise, for a tune in no
-    /// collection, nothing gives it an HVSC path, and only the databases of the
-    /// configured root or beside the executable can still match it by MD5.
+    /// databases from the configured one. Now one root is chosen, in this order:
+    /// <list type="number">
+    /// <item>the configured root, when it is a collection and holds the tune;</item>
+    /// <item>the nearest collection above the tune;</item>
+    /// <item>the configured root, when it holds the tune;</item>
+    /// <item>the nearest folder named C64Music above the tune.</item>
+    /// </list>
+    /// A tune in none of these has no HVSC path, and only the databases of the
+    /// configured root or beside the executable can still match it, by MD5.
     /// </remarks>
     public static HvscCollection Resolve(string sidFilePath, string? configuredRoot)
     {
-        if (string.IsNullOrWhiteSpace(sidFilePath) || !File.Exists(sidFilePath))
-            return None;
-
-        string fullSidPath = Path.GetFullPath(sidFilePath);
         string? configured = HvscDatabaseLocator.NormalizeExistingDirectory(configuredRoot);
 
-        string? root = configured is not null && IsCollectionRoot(configured) && HvscDatabaseLocator.IsBelowDirectory(fullSidPath, configured)
+        // A tune whose file has gone (a moved file, an unplugged stick) still has
+        // the configured databases; saying "not found" there blamed the root.
+        if (string.IsNullOrWhiteSpace(sidFilePath) || !File.Exists(sidFilePath))
+            return new HvscCollection(null, null, FindDatabase(null, configured, "Songlengths.md5"), FindDatabase(null, configured, "STIL.txt"));
+
+        string fullSidPath = Path.GetFullPath(sidFilePath);
+        bool holdsTune = configured is not null && HvscDatabaseLocator.IsBelowDirectory(fullSidPath, configured);
+
+        string? root = holdsTune && HasDatabases(configured!)
             ? configured
-            : FindEnclosingCollection(fullSidPath)
-              ?? (configured is not null && HvscDatabaseLocator.IsBelowDirectory(fullSidPath, configured) ? configured : null);
+            : FindAbove(fullSidPath, HasDatabases)
+              ?? (holdsTune ? configured : null)
+              ?? FindAbove(fullSidPath, IsNamedC64Music);
 
         return new HvscCollection(
             root,
@@ -47,17 +56,31 @@ public sealed record HvscCollection(string? Root, string? RelativePath, string? 
             FindDatabase(root, configured, "STIL.txt"));
     }
 
-    /// <summary>A folder holding a DOCUMENTS folder, or one named C64Music, the way HVSC ships.</summary>
-    private static bool IsCollectionRoot(string directory) =>
-        Directory.Exists(Path.Combine(directory, "DOCUMENTS"))
-        || string.Equals(Path.GetFileName(Path.TrimEndingDirectorySeparator(directory)), "C64Music", StringComparison.OrdinalIgnoreCase);
+    /// <summary>
+    /// A collection is a folder whose DOCUMENTS folder holds one of the databases.
+    /// A DOCUMENTS folder alone is not enough: a Windows, macOS or WSL user profile
+    /// has a Documents folder, and on a case-insensitive file system that made the
+    /// whole home folder a collection, so every STIL key came out as
+    /// "/Music/HVSC/MUSICIANS/..." and nothing matched.
+    /// </summary>
+    private static bool HasDatabases(string directory) =>
+        InCollection(directory, "STIL.txt").Concat(InCollection(directory, "Songlengths.md5"))
+            .Where(path => !string.Equals(Path.GetDirectoryName(path), directory, StringComparison.Ordinal))
+            .Any(File.Exists);
 
-    /// <summary>The nearest folder above the tune that is a collection root.</summary>
-    private static string? FindEnclosingCollection(string fullSidPath)
+    /// <summary>
+    /// The way HVSC ships its music folder. Only a last resort, for a collection
+    /// whose databases live beside the executable rather than in DOCUMENTS.
+    /// </summary>
+    private static bool IsNamedC64Music(string directory) =>
+        string.Equals(Path.GetFileName(Path.TrimEndingDirectorySeparator(directory)), "C64Music", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The nearest folder above the tune that satisfies <paramref name="test"/>.</summary>
+    private static string? FindAbove(string fullSidPath, Func<string, bool> test)
     {
         for (DirectoryInfo? current = Directory.GetParent(fullSidPath); current is not null; current = current.Parent)
         {
-            if (IsCollectionRoot(current.FullName))
+            if (test(current.FullName))
                 return current.FullName;
         }
 

@@ -144,7 +144,10 @@ public static class FileBrowser
 
         while (true)
         {
-            int pageRows = Math.Max(3, Console.WindowHeight - FirstEntryRow - 1);
+            // Never more rows than fit below the header: a floor above that put the
+            // highlight off screen on a short window, where Enter then acted on an
+            // entry nobody could see.
+            int pageRows = Math.Max(1, Console.WindowHeight - FirstEntryRow - 1);
             selected = Math.Clamp(selected, 0, entries.Count - 1);
             if (selected < scroll) scroll = selected;
             if (selected >= scroll + pageRows) scroll = selected - pageRows + 1;
@@ -209,9 +212,12 @@ public static class FileBrowser
             if (line.Length > maxWidth)
                 line = line[..(maxWidth - 1)] + "…";
 
+            // Every row on a bar, black or the white highlight, as the picker has
+            // always drawn it; on a light terminal theme the bar is what keeps the
+            // yellow and gray entries readable.
             Screen.WriteAt(row++, line,
                 isSelected ? ConsoleColor.Black : Colour(entry.Kind),
-                background: isSelected ? ConsoleColor.White : null);
+                background: isSelected ? ConsoleColor.White : ConsoleColor.Black);
         }
 
         // Blank whatever a longer listing left behind.

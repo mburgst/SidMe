@@ -149,10 +149,14 @@ internal sealed class PlayerSession : IDisposable
     private (TimeSpan TargetLength, string? Failure) TryStartPrerender()
     {
         TimeSpan targetLength = CacheFiles.TargetLength(Hvsc, Player.CurrentInfo.CurrentSong);
+
+        // Counted before the attempt: the bridge cancels any running render first,
+        // so even a start that then fails has replaced it.
+        RenderChanged();
         try
         {
             Player.StartCacheRender(targetLength, wavPath: null);
-            RenderChanged(Player.CacheInfo);
+            RenderBaseline = Player.CacheInfo;
             return (targetLength, null);
         }
         catch (InvalidOperationException ex)
@@ -219,9 +223,10 @@ internal sealed class PlayerSession : IDisposable
         string folder = CacheFiles.DefaultFolder;
         Directory.CreateDirectory(folder);
         string wavPath = CacheFiles.WavPathFor(CurrentFile, Player.CurrentInfo, folder);
+        RenderChanged();   // before the attempt: the bridge cancels the running render first
         Player.StartCacheRender(targetLength, wavPath);
         AudioCacheInfo cache = Player.CacheInfo;
-        RenderChanged(cache);
+        RenderBaseline = cache;
 
         // Name the destination: it lands in LocalAppData, where nobody would think
         // to look for it.
@@ -241,8 +246,8 @@ internal sealed class PlayerSession : IDisposable
 
     public string CancelRender()
     {
-        Player.CancelCacheRender();
         RenderChanged();
+        Player.CancelCacheRender();
         return "PCM cache render cancelled.";
     }
 

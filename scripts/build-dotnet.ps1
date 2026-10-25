@@ -44,6 +44,9 @@ if ($Clean) {
 Invoke-Checked 'dotnet build'
 
 # Then copy the current native bridge and runtime DLLs, preventing managed/native export drift.
+# The folder starts empty, as it did when the script wiped bin/ every time: the
+# checks below then prove the DLLs came from this run, not from an earlier one.
+Remove-Item $outputNative -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $outputNative | Out-Null
 
 $bridgeA = Join-Path $nativeBuild 'libsidfpbridge.dll'

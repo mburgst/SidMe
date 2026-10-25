@@ -147,8 +147,12 @@ if [ -f "$CHECKS" ]; then
 
   # No ROMs or tune are needed any more, so every non-zero exit is a failure;
   # 2 means the shipped bridge could not even be loaded.
-  if ! dotnet run --project "$CHECKS" -c Release --no-build; then
-    echo "Interop checks failed. Nothing was packaged." >&2
+  set +e
+  dotnet run --project "$CHECKS" -c Release --no-build
+  checks_exit=$?
+  set -e
+  if [ "$checks_exit" != 0 ]; then
+    echo "Interop checks failed with exit code $checks_exit. Nothing was packaged." >&2
     exit 1
   fi
 fi

@@ -97,6 +97,61 @@ internal static class HvscChecks
                 && m.DescribeFor(SidTuneInfo.Empty).Any(l => l.Contains("could not be read", StringComparison.Ordinal));
         }, "StilError is set, the summary says STIL=unreadable and the info screen says it could not be read");
 
+        r.Check("a folder above the root with an empty DOCUMENTS folder does not become the collection", () =>
+        {
+            // A user profile has a Documents folder. Counting any DOCUMENTS folder as
+            // a collection made the home folder the root on Windows and macOS, so a
+            // root of ~/Music/HVSC keyed every tune as "/Music/HVSC/MUSICIANS/...".
+            // Named exactly DOCUMENTS here, so the rule is checked on Linux as well.
+            string home = Path.Combine(fixture, "Home");
+            Directory.CreateDirectory(Path.Combine(home, "DOCUMENTS"));
+            File.WriteAllText(Path.Combine(home, "DOCUMENTS", "letter.txt"), "not a database");
+            string hvsc = Path.Combine(home, "Music", "HVSC");
+            string tune = Path.Combine(hvsc, "MUSICIANS", "X", "Tune.sid");
+            Directory.CreateDirectory(Path.GetDirectoryName(tune)!);
+            File.Copy(mainTune, tune);
+            // The databases directly in the root, which the locator has always accepted.
+            File.Copy(Path.Combine(mainRoot, "DOCUMENTS", "STIL.txt"), Path.Combine(hvsc, "STIL.txt"));
+            File.Copy(Path.Combine(mainRoot, "DOCUMENTS", "Songlengths.md5"), Path.Combine(hvsc, "Songlengths.md5"));
+
+            HvscCollection collection = HvscCollection.Resolve(tune, hvsc);
+            return collection.Root == hvsc
+                && collection.RelativePath == "/MUSICIANS/X/Tune.sid"
+                && FindsOwnEntry(MetadataFor(tune, hvsc), "main collection");
+        }, "the configured root stays the root, the key is /MUSICIANS/X/Tune.sid and the STIL entry matches");
+
+        r.Check("a tune whose file has gone still shows the databases of the configured root", () =>
+        {
+            string gone = Path.Combine(mainRoot, "MUSICIANS", "X", "Moved-away.sid");
+            HvscCollection collection = HvscCollection.Resolve(gone, mainRoot);
+            HvscTuneMetadata m = HvscTuneMetadata.Load(gone, SidTuneInfo.Empty, mainRoot);
+            return collection.SongLengthsPath is not null && collection.StilPath is not null
+                && m.SongLengthError is null
+                && m.GetDatabaseSummary() == "songlengths=db only, STIL=db only";
+        }, "both database paths are found and reported as present, not as missing or unreadable");
+
+        r.Check("a tune that cannot be read is still matched by libsidplayfp's MD5, and the database is not blamed", () =>
+        {
+            // The whole-file hash failing (a locked file, or FIPS mode refusing MD5)
+            // used to be reported as Songlengths.md5 being unreadable.
+            string md5 = Convert.ToHexString(System.Security.Cryptography.MD5.HashData(File.ReadAllBytes(mainTune))).ToLowerInvariant();
+            SidTuneInfo info = SidTuneInfo.Empty with { Md5 = md5, CurrentSong = 1 };
+            HvscTuneMetadata m;
+            if (OperatingSystem.IsWindows())
+            {
+                using var lockIt = new FileStream(mainTune, FileMode.Open, FileAccess.Read, FileShare.None);
+                m = HvscTuneMetadata.Load(mainTune, info, mainRoot);
+            }
+            else
+            {
+                UnixFileMode mode = File.GetUnixFileMode(mainTune);
+                File.SetUnixFileMode(mainTune, UnixFileMode.None);
+                try { m = HvscTuneMetadata.Load(mainTune, info, mainRoot); }
+                finally { File.SetUnixFileMode(mainTune, mode); }
+            }
+            return m.SongLengths is not null && m.SongLengthError is null;
+        }, "song lengths matched through the tune's own MD5, no database error recorded");
+
         try { Directory.Delete(fixture, recursive: true); } catch { /* best effort */ }
     }
 

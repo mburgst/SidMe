@@ -43,9 +43,13 @@ public static class SongLengthDatabase
     /// </summary>
     public static SongLengthInfo? Lookup(string databasePath, string sidFilePath, SidTuneInfo tuneInfo)
     {
-        HashSet<string> wanted = new(StringComparer.OrdinalIgnoreCase) { ComputeFullFileMd5(sidFilePath) };
+        HashSet<string> wanted = new(StringComparer.OrdinalIgnoreCase);
+        if (TryComputeFullFileMd5(sidFilePath) is string fileMd5)
+            wanted.Add(fileMd5);
         if (IsMd5(tuneInfo.Md5))
             wanted.Add(tuneInfo.Md5);
+        if (wanted.Count == 0)
+            return null;
 
         if (HvscDatabaseIndex.FindSongLengthLine(databasePath, wanted) is not { } hit)
             return null;
@@ -106,10 +110,23 @@ public static class SongLengthDatabase
         return true;
     }
 
-    private static string ComputeFullFileMd5(string path)
+    /// <summary>
+    /// The whole-file MD5, or null when the tune cannot be hashed: a moved or
+    /// locked file, or an MD5 the platform refuses (FIPS mode). The tune's own key
+    /// from libsidplayfp still matches then. A failure here used to be reported as
+    /// the database being unreadable, or, for the FIPS case, broke every load.
+    /// </summary>
+    private static string? TryComputeFullFileMd5(string path)
     {
-        byte[] hash = MD5.HashData(File.ReadAllBytes(path));
-        return Convert.ToHexString(hash).ToLowerInvariant();
+        try
+        {
+            byte[] hash = MD5.HashData(File.ReadAllBytes(path));
+            return Convert.ToHexString(hash).ToLowerInvariant();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException or PlatformNotSupportedException)
+        {
+            return null;
+        }
     }
 
     /// <summary>True for a 32-character hex string, the shape of an HVSC song-length key.</summary>

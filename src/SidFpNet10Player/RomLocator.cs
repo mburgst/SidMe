@@ -58,12 +58,19 @@ public static class RomLocator
     internal static RomSet Locate(string directory)
     {
         // One listing, looked up by name, instead of a probe per candidate per
-        // spelling: up to 31 stat calls on every R key press.
-        Dictionary<string, string> files = new(StringComparer.OrdinalIgnoreCase);
+        // spelling: up to 31 stat calls on every R key press. Every case variant is
+        // kept: on a case-sensitive file system "kernal.bin" and "KERNAL.BIN" are
+        // two files, and dropping one could hide the good copy behind a bad one.
+        Dictionary<string, List<string>> files = new(StringComparer.OrdinalIgnoreCase);
         try
         {
             foreach (string file in Directory.EnumerateFiles(directory))
-                files.TryAdd(Path.GetFileName(file), file);
+            {
+                string name = Path.GetFileName(file);
+                if (!files.TryGetValue(name, out List<string>? variants))
+                    files[name] = variants = new List<string>();
+                variants.Add(file);
+            }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -82,21 +89,30 @@ public static class RomLocator
     /// would ignore any other size anyway: libsidplayfp copies a fixed length from
     /// each ROM pointer, so a short buffer would be a heap over-read.
     /// </summary>
-    private static byte[]? ReadFirst(Dictionary<string, string> files, string[] names, int expectedSize)
+    private static byte[]? ReadFirst(Dictionary<string, List<string>> files, string[] names, int expectedSize)
     {
         foreach (string name in names)
         {
-            if (!files.TryGetValue(name, out string? path))
+            if (!files.TryGetValue(name, out List<string>? variants))
                 continue;
 
-            try
+            // The spelling the list asks for first, then any other case variants in
+            // ordinal order, so the choice never depends on directory order.
+            IEnumerable<string> ordered = variants
+                .OrderBy(path => string.Equals(Path.GetFileName(path), name, StringComparison.Ordinal) ? 0 : 1)
+                .ThenBy(path => Path.GetFileName(path), StringComparer.Ordinal);
+
+            foreach (string path in ordered)
             {
-                if (new FileInfo(path).Length == expectedSize)
-                    return File.ReadAllBytes(path);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                // Unreadable: try the next name.
+                try
+                {
+                    if (new FileInfo(path).Length == expectedSize)
+                        return File.ReadAllBytes(path);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    // Unreadable: try the next variant, then the next name.
+                }
             }
         }
 

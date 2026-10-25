@@ -252,9 +252,20 @@ if (Test-Path $checks -PathType Leaf) {
     }
 
     # The runner needs no ROMs or tune, so any non-zero exit is a failure; 2 means
-    # the shipped bridge could not even be loaded.
-    & dotnet run --project $checks -c $configuration --no-build
-    Invoke-Checked 'Interop checks'
+    # the shipped bridge could not even be loaded. The preference is lifted for
+    # this one call so the failure reaches the message below on every PowerShell
+    # version, instead of a generic native-command error on 7.3 and later.
+    $PSNativeCommandUseErrorActionPreference = $false
+    try {
+        & dotnet run --project $checks -c $configuration --no-build
+        $checksExit = $LASTEXITCODE
+    }
+    finally {
+        $PSNativeCommandUseErrorActionPreference = $true
+    }
+    if ($checksExit -ne 0) {
+        throw "Interop checks failed with exit code $checksExit. The release was not packaged."
+    }
 }
 
 # Stage with a top-level folder inside the archive.

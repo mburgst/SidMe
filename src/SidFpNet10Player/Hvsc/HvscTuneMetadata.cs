@@ -35,12 +35,14 @@ public sealed record HvscTuneMetadata(
             {
                 songLengths = SongLengthDatabase.Lookup(songLengthsPath, sidFilePath, tuneInfo);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex)
             {
                 // Recorded, not swallowed: with the path known and no result, the
                 // screens used to say the tune was not in the database when the
                 // database could not even be read (locked during an HVSC update,
-                // access denied, a network share gone).
+                // access denied, a network share gone). Any exception, not only
+                // I/O: metadata is optional, and a lookup failure must never stop
+                // a tune from loading or a root from being set.
                 songLengthError = ex.Message;
             }
         }
@@ -53,7 +55,7 @@ public sealed record HvscTuneMetadata(
             {
                 stil = StilDatabase.Lookup(stilPath, relativePath, tuneInfo);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex)
             {
                 stilError = ex.Message;
             }

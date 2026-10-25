@@ -28,11 +28,32 @@ DateTime? realConfigStamp = File.Exists(realConfig) ? File.GetLastWriteTimeUtc(r
 string configSandbox = Directory.CreateTempSubdirectory("sidfp-checks-config-").FullName;
 Environment.SetEnvironmentVariable(AppConfigStore.ConfigDirectoryVariable, configSandbox);
 
+// Strict, because a mistake used to run the wrong thing quietly: "--only --no-roms"
+// took the option as the filter, and a second --only value became the tune path.
+string[] flags = ["--no-roms", "--synthetic-tune", "--no-realtime"];
 string? only = null;
-int onlyIndex = Array.IndexOf(args, "--only");
-if (onlyIndex >= 0 && onlyIndex + 1 < args.Length)
-    only = args[onlyIndex + 1];
-string[] rest = onlyIndex >= 0 ? args.Where((_, i) => i != onlyIndex && i != onlyIndex + 1).ToArray() : args;
+List<string> rest = new();
+for (int i = 0; i < args.Length; i++)
+{
+    if (args[i] == "--only")
+    {
+        if (only is not null || i + 1 >= args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal))
+            return Usage("--only takes one section name, once.");
+        only = args[++i];
+    }
+    else if (args[i].StartsWith("--", StringComparison.Ordinal) && !flags.Contains(args[i]))
+    {
+        return Usage($"unknown option {args[i]}.");
+    }
+    else if (!args[i].StartsWith("--", StringComparison.Ordinal) && rest.Any(a => !a.StartsWith("--", StringComparison.Ordinal)))
+    {
+        return Usage($"only one tune can be given; {args[i]} is a second.");
+    }
+    else
+    {
+        rest.Add(args[i]);
+    }
+}
 
 TestEnv env = TestEnv.Discover(rest, configSandbox, realConfig, realConfigStamp);
 AppDomain.CurrentDomain.ProcessExit += (_, _) =>
@@ -91,3 +112,10 @@ if (runner.Section("Isolation"))
 }
 
 return runner.Summarize();
+
+static int Usage(string problem)
+{
+    Console.Error.WriteLine(problem);
+    Console.Error.WriteLine("usage: SidFpNet10Player.Checks [tune.sid] [--only <section>] [--no-roms] [--synthetic-tune] [--no-realtime]");
+    return 2;
+}
