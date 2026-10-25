@@ -47,8 +47,9 @@ fi
 
 # The managed and native sides share structs passed by raw pointer, and the
 # startup handshake rejects a mismatch, so never ship a bridge older than its
-# sources.
-newest_source=$(find "$ROOT_DIR/native/sidfpbridge" -type f \( -name '*.c' -o -name '*.cpp' -o -name '*.h' -o -name 'CMakeLists.txt' \) -newer "$BRIDGE" -print -quit)
+# sources. Every file counts, not a list of extensions: sources, headers,
+# CMakeLists.txt and the linker export lists all change what gets built.
+newest_source=$(find "$ROOT_DIR/native/sidfpbridge" -type f -newer "$BRIDGE" -print -quit)
 if [ -n "$newest_source" ]; then
   echo "The native bridge is older than $newest_source. Run ./scripts/build-native-unix.sh." >&2
   exit 1

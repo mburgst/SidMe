@@ -535,6 +535,29 @@ Check("sustained playback under heavy UI polling stays free of buffer underruns"
         && drift < TimeSpan.FromMilliseconds(600);
 }, "no new underruns over 2.5 s, the ring stays ahead, and the clock tracks wall time");
 
+Check("playback resumes at full speed after a pause longer than the audio server's idle timeout", () =>
+{
+    // PulseAudio suspends an idle sink after 5 s, and a stream that sat corked
+    // through that came back consuming about two buffers a second: a full ring,
+    // a frozen clock, near silence. The TUI hit it on every first play, because
+    // the device is opened at startup and then idles while the user browses.
+    using var player = new SidPlayer(roms);
+    player.LoadSidFile(tunePath);
+    player.Play();
+    Thread.Sleep(500);
+    player.Pause();
+    Thread.Sleep(6500);
+
+    TimeSpan before = player.CurrentTime;
+    var clock = System.Diagnostics.Stopwatch.StartNew();
+    player.Play();
+    Thread.Sleep(2000);
+    TimeSpan played = player.CurrentTime - before;
+    double ratio = played.TotalSeconds / clock.Elapsed.TotalSeconds;
+    Console.WriteLine($"          after the pause the clock advanced {played.TotalSeconds:0.00}s in {clock.Elapsed.TotalSeconds:0.00}s");
+    return ratio > 0.75;
+}, "the clock advances at close to real time after the resume");
+
 // ------------------------------------------------------------------- cache render
 Section("PCM cache render");
 

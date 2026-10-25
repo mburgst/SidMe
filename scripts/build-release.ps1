@@ -138,8 +138,9 @@ function Copy-WindowsNativeDependencies([string]$nativeOut) {
     # startup handshake rejects a mismatch, so shipping a bridge older than its
     # sources produces an app that aborts on the downloader's machine.
     $bridgeBuilt = (Get-Item (Join-Path $nativeOut "sidfpbridge.dll")).LastWriteTime
+    # Every file counts, not a list of extensions: sources, headers, CMakeLists.txt
+    # and the linker export lists all change what gets built.
     $newestSource = Get-ChildItem (Join-Path $root "native/sidfpbridge") -Recurse -File |
-        Where-Object { $_.Extension -in ".c", ".cpp", ".h", ".txt" } |
         Sort-Object LastWriteTime -Descending |
         Select-Object -First 1
 

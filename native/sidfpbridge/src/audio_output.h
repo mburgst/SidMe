@@ -27,14 +27,16 @@ namespace sidfp::detail
         /// 0 on success. The callback may run as soon as start() succeeds.
         int init(const AudioFormat& format, Callback callback, void* user);
 
-        /// Returns miniaudio's ma_result, 0 on success.
+        /// Returns miniaudio's ma_result, 0 on success. On PulseAudio a stream
+        /// that has been idle long enough for the server to suspend its sink is
+        /// reopened first; see audio_output.cpp.
         int start();
 
         /// Blocks until the callback has returned and will not be called again
         /// before the next start(). Safe to call when not started or not open.
         void stop();
 
-        /// Releases the device. Idempotent.
+        /// Releases the device and its context. Idempotent.
         void uninit();
 
     private:

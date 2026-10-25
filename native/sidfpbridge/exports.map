@@ -1,0 +1,11 @@
+/* Linker version script for ELF platforms: export the C ABI and nothing else.
+   -fvisibility=hidden alone is not enough once the bridge spans several
+   translation units, because libstdc++ declares namespace std with default
+   visibility, so its templates instantiated on bridge types (std::thread state
+   vtables, vector helpers) would otherwise be exported as weak symbols. */
+{
+  global:
+    sidfp_*;
+  local:
+    *;
+};

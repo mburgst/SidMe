@@ -112,6 +112,20 @@ elseif(UNIX AND NOT WIN32)
     )
 endif()
 
+# Export exactly the sidfp_* functions. MinGW already does that through the
+# dllexport in sidfp_bridge.h; ELF and Mach-O need a symbol list, because hidden
+# visibility does not cover std templates instantiated on bridge types.
+# scripts/check-bridge-exports.sh verifies the result after every build.
+if (APPLE)
+    set(SIDFP_EXPORT_LIST "${CMAKE_CURRENT_SOURCE_DIR}/exports.darwin")
+    target_link_options(sidfpbridge PRIVATE "LINKER:-exported_symbols_list,${SIDFP_EXPORT_LIST}")
+    set_property(TARGET sidfpbridge APPEND PROPERTY LINK_DEPENDS "${SIDFP_EXPORT_LIST}")
+elseif(UNIX AND NOT WIN32)
+    set(SIDFP_EXPORT_LIST "${CMAKE_CURRENT_SOURCE_DIR}/exports.map")
+    target_link_options(sidfpbridge PRIVATE "LINKER:--version-script=${SIDFP_EXPORT_LIST}")
+    set_property(TARGET sidfpbridge APPEND PROPERTY LINK_DEPENDS "${SIDFP_EXPORT_LIST}")
+endif()
+
 if (WIN32)
     target_link_libraries(sidfpbridge PRIVATE ole32 uuid avrt winmm)
 elseif(APPLE)
