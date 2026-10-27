@@ -24,9 +24,18 @@ if [ $# -ge 2 ]; then shift 2; else shift $#; fi
 # commands, and its exit trap, reached sidfpdrive-12345.
 S="sidfpdrive-$$"
 T="=$S:"
-trap 'tmux kill-session -t "=$S" 2>/dev/null' EXIT
 
-tmux new-session -d -s "$S" -x "$COLS" -y "$ROWS" "cd '$APP_DIR' && ./SidFpNet10Player"
+# Never against the user's own settings.json: the app saves it on every load and
+# every applied setting, and a drive that loads a tune used to rewrite it. A copy
+# seeds the sandbox, so a drive still starts from the user's setup. The variable
+# goes on the command line rather than through export, because a tmux server
+# that is already running gives a new session its own environment, not ours.
+CFG="$(mktemp -d)"
+REAL_CFG="${XDG_CONFIG_HOME:-$HOME/.config}/SidFpNet10Player/settings.json"
+[ -f "$REAL_CFG" ] && cp "$REAL_CFG" "$CFG/"
+trap 'tmux kill-session -t "=$S" 2>/dev/null; rm -rf "$CFG"' EXIT
+
+tmux new-session -d -s "$S" -x "$COLS" -y "$ROWS" "cd '$APP_DIR' && SIDFP_CONFIG_DIR='$CFG' ./SidFpNet10Player"
 
 # Wait for the first paint rather than a fixed time: a cold start right after a
 # build, reading everything over a WSL /mnt mount, can take well over 4 s, and a

@@ -4,7 +4,7 @@ using SidFpNet10Player.Model;
 namespace SidFpNet10Player.Checks.Harness;
 
 /// <summary>What this machine offers the checks, found once at startup.</summary>
-/// <param name="TuneIsReal">False when no tune was found and a silent synthetic PSID stands in.</param>
+/// <param name="TuneIsReal">False when no tune was found and a synthetic PSID, a held triangle note, stands in.</param>
 internal sealed record TestEnv(
     RomSet Roms,
     string TunePath,
@@ -19,7 +19,7 @@ internal sealed record TestEnv(
     /// <summary>
     /// Discovers ROMs, a tune and the HVSC root. Nothing here is required: without
     /// ROMs the player runs PSID tunes on its built-in replacement KERNAL, and
-    /// without a tune a silent synthetic PSID is written. Only the checks that
+    /// without a tune a synthetic PSID is written. Only the checks that
     /// genuinely need the real HVSC or a real-time audio device are skipped.
     /// </summary>
     public static TestEnv Discover(IReadOnlyList<string> args, string configSandbox, string realConfig, DateTime? realConfigStamp)
@@ -41,7 +41,7 @@ internal sealed record TestEnv(
         if (tune is null)
         {
             tune = Path.Combine(scratch, "synthetic.sid");
-            File.WriteAllBytes(tune, Fixtures.SilentPsid());
+            File.WriteAllBytes(tune, Fixtures.AudiblePsid());
         }
 
         // GitHub Actions and most CI systems set CI=true. Their runners have no
@@ -65,7 +65,7 @@ internal sealed record TestEnv(
     public void Describe()
     {
         Console.WriteLine($"ROMs : {(Roms.HasKernal ? Roms.SourceDirectory : "none, using libsidplayfp's built-in KERNAL replacement")}");
-        Console.WriteLine($"Tune : {(TuneIsReal ? TunePath : "none found, using a silent synthetic PSID")}");
+        Console.WriteLine($"Tune : {(TuneIsReal ? TunePath : "none found, using a synthetic PSID (a held triangle note)")}");
         Console.WriteLine($"HVSC : {HvscRoot ?? "none"}");
         if (!RealtimeAudio)
             Console.WriteLine("Audio: timing checks skipped (CI or --no-realtime)");

@@ -25,10 +25,20 @@ sidfp_resolve() {
 # prefix, because make install never removes them, and the managed preloader then
 # loaded whichever spelling it met first: libresidfp 1.2.2 instead of 1.2.3. Stale
 # STEM.* files already in DEST are removed for the same reason.
+#
+# A missing library is fatal in "files" mode: a release without it cannot run
+# anywhere but the machine that built it. In "links" mode it is not, because the
+# development payload also works against distribution packages in system paths.
 sidfp_copy_library() {
   local libdir="$1" stem="$2" ext="$3" dest="$4" mode="$5" target candidate
   rm -f "$dest/$stem".*
-  [ -e "$libdir/$stem.$ext" ] || return 0
+  if [ ! -e "$libdir/$stem.$ext" ]; then
+    if [ "$mode" = files ]; then
+      echo "$libdir/$stem.$ext not found. Set SIDFP_PREFIX to where bootstrap-libsidplayfp-unix.sh installed the libraries." >&2
+      return 1
+    fi
+    return 0
+  fi
 
   target="$(sidfp_resolve "$libdir/$stem.$ext")"
   cp "$target" "$dest/"

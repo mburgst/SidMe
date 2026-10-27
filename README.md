@@ -60,21 +60,33 @@ libresidfp is older than 1.2.
 ## Runtime controls
 
 ```text
-B/O       browse and load a .sid file
-Space     play / pause
-S         stop and reset to tune start
-N/P       next / previous subtune
-+/-       volume
-K         render the tune to a PCM/WAV cache
-M         toggle playback source between live emulation and the PCM cache
-←/→       seek within the PCM cache
-X         cancel a running cache render
-I         HVSC info screen (STIL text, song lengths) for the loaded tune
-H         pick the HVSC root folder
-C         configuration screen for libsidplayfp/libresidfp options
-R         re-probe local roms folder
-Q/Esc     quit
+B/O        browse and load a .sid file
+PgDn/PgUp  next / previous .sid file in the same folder
+Space      play / pause
+S          stop and reset to tune start
+N/P        next / previous subtune
+A          auto-advance on / off
++/-        volume
+K          write the tune to a WAV
+M          toggle playback source between live emulation and the PCM cache
+←/→        seek within the PCM cache
+X          cancel a running cache render or WAV export
+I          HVSC info screen (STIL text, song lengths) for the loaded tune
+H          pick the HVSC root folder
+C          configuration screen for libsidplayfp/libresidfp options
+R          re-probe local roms folder
+Q/Esc      quit
 ```
+
+The Time row shows the song's HVSC length after the clock when the database has
+one. With auto-advance on, which is the default, a song that reaches that length
+moves on to the next subtune, then to the next file in its folder that loads, and
+playback stops after the last one. Songs without a known length play until they
+are stopped. `A` turns it off, and the choice is saved.
+
+`M` switches to the PCM cache at the position you are hearing. Going back to live
+emulation resumes where the live engine was when the cache took over, because the
+emulator cannot seek; the status line says where that is.
 
 ## ROMs
 
@@ -185,7 +197,8 @@ cd /mnt/c/Projects/SidFpNet10Player
 dotnet run --project tests/SidFpNet10Player.Checks -- /mnt/c/C64/C64Music/<some>.sid
 ```
 
-You need `autoconf automake libtool pkg-config xa65 ninja-build` and a .NET 10 SDK.
+You need `build-essential cmake git autoconf automake libtool pkg-config xa65 ninja-build`
+and a .NET 10 SDK.
 The `xa65` package is what provides `/usr/bin/xa`.
 
 A practical local source-build flow is:
@@ -270,8 +283,10 @@ dotnet run --project tests/SidFpNet10Player.Checks
 Run it after building the native bridge. It picks up the bridge and ROMs from the
 app's build output and finds a tune under the HVSC root, or takes one as its first
 argument. Nothing else is required: without ROMs libsidplayfp plays PSID tunes on
-its built-in KERNAL replacement, and without a tune a silent synthetic PSID is
-written, so the suite also runs on a bare CI runner. Only the checks that need the
+its built-in KERNAL replacement, and without a tune a synthetic PSID is written, a
+held triangle note, so the suite also runs on a bare CI runner. One check renders
+it on both engines and requires real signal, so a bridge that outputs only
+silence cannot pass. Only the checks that need the
 real HVSC, or a real-time audio device (skipped when `CI=true`), are skipped, and
 each one says why.
 
@@ -282,8 +297,9 @@ each one says why.
 --no-realtime       skip the wall-clock timing checks
 ```
 
-It exits 0 when nothing failed, 1 on a failure, and 2 when the bridge cannot be
-loaded at all. Every check prints how long it took. The checks drive the same
+It exits 0 when nothing failed, 1 on a failure, 2 when the bridge cannot be
+loaded at all, and 3 when the command line is not understood. Every check prints
+how long it took. The checks drive the same
 session code as the TUI, which saves `settings.json`, so the runner redirects that
 to a temporary folder (`SIDFP_CONFIG_DIR`) and its last check proves the real file
 was not touched. It uses no test framework, keeping the zero-dependency property
@@ -293,12 +309,13 @@ of the app itself.
 package, and refuses to package if the native bridge is older than its sources.
 A GitHub Actions workflow runs the Linux build, with compiler warnings as errors
 and the export table checked against `sidfp_bridge.h`, and then the checks, on
-every push.
+pushes to main or master, on pull requests, and when started by hand.
 
 The screen itself is checked with `scripts/tui-drive.sh`, which runs the real app
 in a tmux pty at a chosen size, sends keys to it, and prints what it actually
 painted. That is how the layout is verified at awkward sizes without a human
-watching:
+watching. It runs against a copy of your `settings.json` in a temporary folder,
+never the file itself:
 
 ```bash
 ./scripts/tui-drive.sh 80 25 C Down Down
@@ -312,10 +329,12 @@ only managed version to keep current is the .NET SDK itself.
 
 ## Notes
 
-- The realtime audio callback stays native, and does no locking, allocation or emulation. A render thread fills a lock-free ring buffer and the callback only copies out of it, so a UI frame can never stall the audio device. Underruns are counted and shown on the debug line.
+- The realtime audio callback stays native. In live mode it does no locking, allocation or emulation: a render thread fills a lock-free ring buffer and the callback only copies out of it, so a UI frame can never stall the audio device. In PCM-cache mode it copies from the prerendered buffer under the cache's mutex, which the UI and the render worker only ever hold briefly. Underruns are counted in live mode and shown on the debug line.
+- When live emulation fails, for example on a tune that runs into an illegal opcode, the audio already rendered plays out first, and the status line then says what failed instead of showing a silent pause.
+- Loading a file libsidplayfp cannot read leaves the tune that is playing loaded and playing, with its PCM cache. Only a file that parses but then fails to start in the engine unloads it.
 - The main TUI uses fixed-position drawing to avoid scroll/flicker.
 - The configuration screen exposes the current runtime libsidplayfp/ReSIDfp options wired through the native bridge.
-- Loading a tune prerenders it into memory so `M` and `←/→` work immediately. `K` additionally writes a WAV and tells you where; nothing is written to disk otherwise.
+- Loading a tune prerenders it into memory so `M` and `←/→` work immediately. `K` additionally writes a WAV and tells you where; nothing is written to disk otherwise. When the prerender is already complete, `K` writes it out as it is, without rendering again or interrupting cache playback. A WAV is written beside its final name and only replaces an existing file once it is complete.
 - The bridge and the managed app share a settings struct passed by raw pointer, so they must be rebuilt together. `sidfp_abi_version` plus a struct-size check make a mismatch fail at startup with a clear message instead of corrupting memory.
 - miniaudio is pinned to tag `0.11.25`. A branch ref made every CMake configure hit the network and fail when offline.
 - A `.sid` file is untrusted input. Its header strings reach the screen, so every control character is replaced before anything is drawn; otherwise a crafted tune could clear the terminal, recolour it or rewrite its title. Files larger than 1 MB are refused by length without being read, since libsidplayfp caps a tune at 65662 bytes.

@@ -12,12 +12,13 @@ using SidFpNet10Player.Interop;
 //
 //   --only <text>       run only the sections whose title contains <text>
 //   --no-roms           pretend there are no C64 ROMs
-//   --synthetic-tune    use the built-in silent PSID even when a real tune exists
+//   --synthetic-tune    use the built-in synthetic PSID even when a real tune exists
 //   --no-realtime       skip the wall-clock timing checks (implied by CI=true)
 //
 // No ROMs, tune or HVSC are required: what is missing is substituted or its
 // checks are skipped, so the suite also runs on a bare CI runner.
-// Exit code 0 nothing failed, 1 something failed, 2 the bridge could not be loaded.
+// Exit code 0 nothing failed, 1 something failed, 2 the bridge could not be
+// loaded, 3 the command line was not understood.
 
 // Before anything else: the checks drive the same session code as the TUI, and
 // that saves settings.json. Without this a check run replaced the user's real
@@ -117,5 +118,7 @@ static int Usage(string problem)
 {
     Console.Error.WriteLine(problem);
     Console.Error.WriteLine("usage: SidFpNet10Player.Checks [tune.sid] [--only <section>] [--no-roms] [--synthetic-tune] [--no-realtime]");
-    return 2;
+    // Not 2: that tells the reader to rebuild the native bridge, which a typo in
+    // an option does not call for.
+    return 3;
 }

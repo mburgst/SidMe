@@ -91,6 +91,17 @@ cp "$BRIDGE" "$NATIVE_OUT/"
 . "$ROOT_DIR/scripts/lib/native-libs.sh"
 sidfp_copy_library "$PREFIX/lib" libresidfp "$LIB_EXT" "$NATIVE_OUT" files
 sidfp_copy_library "$PREFIX/lib" libsidplayfp "$LIB_EXT" "$NATIVE_OUT" files
+
+# The checks below run on this machine, where an absolute RUNPATH in the bridge
+# would find the libraries whether or not the package holds them. Only $ORIGIN
+# may be there.
+if [ "$LIB_EXT" = so ] && command -v readelf >/dev/null 2>&1; then
+  runpath="$(readelf -d "$NATIVE_OUT/libsidfpbridge.so" | awk -F'[][]' '/\((RPATH|RUNPATH)\)/ {print $2}')"
+  if [ -n "$runpath" ] && [ "$runpath" != '$ORIGIN' ]; then
+    echo "The bridge searches $runpath for its libraries, so the package checks would not prove it is self-contained. Rebuild it with ./scripts/build-native-unix.sh." >&2
+    exit 1
+  fi
+fi
 # Data files stay 0644; only the app host and the loadable objects are executable.
 find "$PUBLISH_DIR" -type f -exec chmod 0644 {} +
 chmod 0755 "$NATIVE_OUT"/* "$PUBLISH_DIR/SidFpNet10Player"

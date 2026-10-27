@@ -115,6 +115,15 @@ function Copy-WindowsNativeDependencies([string]$nativeOut) {
 
     Assert-FileExists (Join-Path $nativeOut "sidfpbridge.dll") "sidfpbridge.dll was not copied."
 
+    # The same requirement build-dotnet.ps1 enforces. The checks below can pass
+    # without these on a machine whose PATH reaches the MSYS2 bin folder, and the
+    # package would then fail everywhere else.
+    foreach ($required in @('libsidplayfp', 'libresidfp')) {
+        if (-not (Get-ChildItem -Path $nativeOut -Filter "$required*.dll" -ErrorAction SilentlyContinue)) {
+            throw "$required DLL was not found in $ucrtBin. Run ./scripts/bootstrap-libsidplayfp-msys2.sh from MSYS2 UCRT64 first."
+        }
+    }
+
     # The managed and native sides share structs passed by raw pointer and the
     # startup handshake rejects a mismatch, so shipping a bridge older than its
     # sources produces an app that aborts on the downloader's machine.

@@ -1,6 +1,8 @@
 using System.Buffers.Binary;
+using System.Text;
 using SidFpNet10Player.Config;
 using SidFpNet10Player.Model;
+using SidFpNet10Player.Text;
 
 namespace SidFpNet10Player.Checks.Harness;
 
@@ -26,12 +28,111 @@ internal static class Fixtures
     /// A valid, playable, silent PSID with two subtunes: init at $1000 and play at
     /// $1003 are both RTS. Stands in for a real tune where none is available.
     /// </summary>
-    public static byte[] SilentPsid()
+    public static byte[] SilentPsid(int songs = 2)
     {
-        byte[] tune = Psid(songs: 2, startSong: 1, load: 0x1000, payload: 64);
+        byte[] tune = Psid(songs: songs, startSong: 1, load: 0x1000, payload: 64);
         tune[0x7c] = 0x60;       // $1000 RTS (init)
         tune[0x7c + 3] = 0x60;   // $1003 RTS (play)
         return tune;
+    }
+
+    /// <summary>
+    /// A playable PSID with two subtunes that is not silent: init holds a triangle
+    /// note of about 480 Hz at full sustain and volume, and play is an RTS. It
+    /// stands in for a real tune where none is available. It used to be silent, so
+    /// a bridge that produced only zeros passed every check on CI.
+    /// </summary>
+    public static byte[] AudiblePsid()
+    {
+        byte[] tune = Psid(songs: 2, startSong: 1, load: 0x1000, payload: 64);
+        byte[] code =
+        [
+            0x4C, 0x06, 0x10,               // $1000 init: JMP $1006
+            0x60, 0x00, 0x00,               // $1003 play: RTS
+            0xA9, 0x0F, 0x8D, 0x18, 0xD4,   // $1006 LDA #$0F  STA $D418   volume 15, no filter
+            0xA9, 0x20, 0x8D, 0x01, 0xD4,   //       LDA #$20  STA $D401   frequency high byte
+            0xA9, 0xF0, 0x8D, 0x06, 0xD4,   //       LDA #$F0  STA $D406   sustain 15, release 0
+            0xA9, 0x11, 0x8D, 0x04, 0xD4,   //       LDA #$11  STA $D404   triangle, gate on
+            0x60,                           //       RTS
+        ];
+        code.CopyTo(tune, 0x7c);
+        return tune;
+    }
+
+    /// <summary>The 16-bit samples of a canonical 44-byte-header PCM WAV, as the bridge writes it.</summary>
+    public static short[] WavSamples(string path)
+    {
+        byte[] bytes = File.ReadAllBytes(path);
+        short[] samples = new short[Math.Max(0, (bytes.Length - 44) / 2)];
+        for (int i = 0; i < samples.Length; i++)
+            samples[i] = BinaryPrimitives.ReadInt16LittleEndian(bytes.AsSpan(44 + i * 2));
+        return samples;
+    }
+
+    /// <summary>
+    /// A PSID whose play routine counts its calls in $FB and runs into the illegal
+    /// opcode $02 on the 64th, about 1.3 s in. libsidplayfp throws on it, so live
+    /// playback fails partway through the tune rather than while starting.
+    /// </summary>
+    public static byte[] JamPsid()
+    {
+        byte[] tune = Psid(songs: 1, startSong: 1, load: 0x1000, payload: 32);
+        byte[] code =
+        [
+            0x4C, 0x10, 0x10,   // $1000 init: JMP $1010
+            0xE6, 0xFB,         // $1003 play: INC $FB
+            0xA5, 0xFB,         //             LDA $FB
+            0xC9, 0x40,         //             CMP #$40
+            0xD0, 0x01,         //             BNE $100C
+            0x02,               // $100B       JAM
+            0x60,               // $100C       RTS
+            0x00, 0x00, 0x00,
+            0xA9, 0x00,         // $1010       LDA #$00
+            0x85, 0xFB,         //             STA $FB
+            0x60,               //             RTS
+        ];
+        code.CopyTo(tune, 0x7c);
+        return tune;
+    }
+
+    /// <summary>A PSID whose init routine is the illegal opcode $02, so it fails before a single frame plays.</summary>
+    public static byte[] JamAtInitPsid()
+    {
+        byte[] tune = Psid(songs: 1, startSong: 1, load: 0x1000, payload: 16);
+        tune[0x7c] = 0x02;       // $1000 init: JAM
+        tune[0x7c + 3] = 0x60;   // $1003 play: RTS
+        return tune;
+    }
+
+    /// <summary>
+    /// A miniature HVSC in <paramref name="parent"/>/<paramref name="label"/>: tunes
+    /// named <paramref name="names"/> in MUSICIANS/T, each listed with
+    /// <paramref name="songs"/> subtunes of <paramref name="length"/> in
+    /// DOCUMENTS/Songlengths.md5. Each is silent unless <paramref name="content"/>
+    /// returns other bytes for its index. Returns the root and the tunes in name order.
+    /// </summary>
+    public static (string Root, string[] Tunes) ShortTuneCollection(string parent, string label, string[] names, int songs, string length,
+        Func<int, byte[]?>? content = null)
+    {
+        string root = Path.Combine(parent, label);
+        string folder = Path.Combine(root, "MUSICIANS", "T");
+        Directory.CreateDirectory(folder);
+        Directory.CreateDirectory(Path.Combine(root, "DOCUMENTS"));
+
+        StringBuilder database = new("[Database]\n");
+        string[] tunes = new string[names.Length];
+        for (int i = 0; i < names.Length; i++)
+        {
+            byte[] data = content?.Invoke(i) ?? SilentPsid(songs);
+            data[0x7c + 30] ^= (byte)(i + 1);   // unused in every fixture ($101E), so every MD5 differs
+            tunes[i] = Path.Combine(folder, names[i]);
+            File.WriteAllBytes(tunes[i], data);
+            string md5 = Convert.ToHexString(System.Security.Cryptography.MD5.HashData(data)).ToLowerInvariant();
+            database.Append($"; /MUSICIANS/T/{names[i]}\n{md5}={string.Join(' ', Enumerable.Repeat(length, songs))}\n");
+        }
+
+        File.WriteAllText(Path.Combine(root, "DOCUMENTS", "Songlengths.md5"), database.ToString(), SidCharset.HvscDocuments);
+        return (root, tunes);
     }
 
     public static byte[] RandomBytes(int count)
@@ -125,6 +226,23 @@ internal static class Fixtures
             directory = lastChild;
         }
         return null;
+    }
+
+    /// <summary>
+    /// Waits until nothing is rendering or writing, polling every 20 ms. Unlike
+    /// <see cref="WaitForCache"/> this also waits out a WAV export of a cache that
+    /// is complete from the start.
+    /// </summary>
+    public static AudioCacheInfo WaitWhileRendering(SidPlayer player, TimeSpan timeout)
+    {
+        DateTime deadline = DateTime.UtcNow + timeout;
+        AudioCacheInfo info = player.CacheInfo;
+        while (info.Rendering && DateTime.UtcNow < deadline)
+        {
+            Thread.Sleep(20);
+            info = player.CacheInfo;
+        }
+        return info;
     }
 
     /// <summary>Waits for a cache render to stop, polling every 20 ms, and returns its final state.</summary>

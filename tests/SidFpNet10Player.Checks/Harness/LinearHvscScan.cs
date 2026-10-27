@@ -3,8 +3,10 @@ using SidFpNet10Player.Text;
 namespace SidFpNet10Player.Checks.Harness;
 
 /// <summary>
-/// The top-down scans the app used before it indexed the HVSC databases, kept
-/// verbatim as the reference the index is checked against.
+/// The top-down scans the app used before it indexed the HVSC databases, kept as
+/// the reference the index is checked against. The STIL scan carries the one
+/// change made to both since: an entry also ends at a section banner, and the
+/// blank lines after it are not part of it.
 /// </summary>
 internal static class LinearHvscScan
 {
@@ -52,6 +54,15 @@ internal static class LinearHvscScan
         {
             string line = rawLine.TrimEnd('\r', '\n');
 
+            // "### /DEMOS/A-F ####" ends an entry just as the next header does.
+            if (line.StartsWith('#'))
+            {
+                if (capturing is not null && ReferenceEquals(capturing, entry))
+                    break;
+                capturing = null;
+                continue;
+            }
+
             if (line.StartsWith('/'))
             {
                 string header = line.Trim();
@@ -72,6 +83,12 @@ internal static class LinearHvscScan
             }
 
             capturing?.Add(line);
+        }
+
+        foreach (List<string> lines in new[] { entry, directory })
+        {
+            while (lines.Count > 1 && string.IsNullOrWhiteSpace(lines[^1]))
+                lines.RemoveAt(lines.Count - 1);
         }
 
         return (entry, directory);

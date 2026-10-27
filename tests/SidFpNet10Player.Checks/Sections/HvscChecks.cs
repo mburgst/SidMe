@@ -36,8 +36,11 @@ internal static class HvscChecks
             string md5 = Convert.ToHexString(System.Security.Cryptography.MD5.HashData(data)).ToLowerInvariant();
             File.WriteAllText(Path.Combine(root, "DOCUMENTS", "Songlengths.md5"),
                 $"[Database]\n; /MUSICIANS/X/Tune.sid\n{md5}=1:23 0:45 9:9x 0:10.5\n", SidCharset.HvscDocuments);
+            // The section banner after the tune's entry is how the real STIL.txt
+            // continues with the next folder.
             File.WriteAllText(Path.Combine(root, "DOCUMENTS", "STIL.txt"),
-                $"/MUSICIANS/X/\nCOMMENT: folder comment\n\n/MUSICIANS/X/Tune.sid\nCOMMENT: {comment}\n", SidCharset.HvscDocuments);
+                $"/MUSICIANS/X/\nCOMMENT: folder comment\n\n/MUSICIANS/X/Tune.sid\nCOMMENT: {comment}\n\n### /MUSICIANS/Y ####\n\n/MUSICIANS/Y/Other.sid\nCOMMENT: another folder\n",
+                SidCharset.HvscDocuments);
         }
 
         HvscTuneMetadata MetadataFor(string tune, string? configuredRoot) =>
@@ -74,6 +77,31 @@ internal static class HvscChecks
                 && lengths.GetLengthForSubtune(3) is null
                 && lengths.GetLengthForSubtune(4) == TimeSpan.FromSeconds(10.5);
         }, "subtune 3's bad token reads as unknown and subtune 4 is still 0:10.5, not shifted onto 3");
+
+        r.Check("a STIL entry ends at the next section banner, and one without subtune blocks is shown once", () =>
+        {
+            // The last entry of every folder used to run on into the next folder's
+            // "### /DIR ###" banner, and an entry without (#n) blocks was printed
+            // twice on the info screen, as the current subtune and as the full entry.
+            StilInfo? stil = MetadataFor(mainTune, mainRoot).Stil;
+            return stil is not null
+                && stil.EntryLines.SequenceEqual(["/MUSICIANS/X/Tune.sid", "COMMENT: main collection"])
+                && stil.DirectoryLines.SequenceEqual(["/MUSICIANS/X/", "COMMENT: folder comment"])
+                && stil.CurrentSubtuneLines.Count == 0;
+        }, "entry and folder comment without the banner or the blank lines, and no separate current-subtune text");
+
+        r.Check("a tune copied out of the collection still gets its STIL text, through the path Songlengths.md5 records", () =>
+        {
+            // Its MD5 found the song lengths and their HVSC path, but STIL was only
+            // ever looked up by the tune's position inside a collection.
+            string loose = Path.Combine(fixture, "Loose", "Tune.sid");
+            Directory.CreateDirectory(Path.GetDirectoryName(loose)!);
+            File.Copy(mainTune, loose, overwrite: true);
+            HvscTuneMetadata m = MetadataFor(loose, mainRoot);
+            return m.SongLengths?.HvscPath == "/MUSICIANS/X/Tune.sid"
+                && m.Stil is { HvscPath: "/MUSICIANS/X/Tune.sid" } stil
+                && stil.EntryLines.Any(l => l.Contains("main collection", StringComparison.Ordinal));
+        }, "the copy's STIL entry is the original's, found under /MUSICIANS/X/Tune.sid");
 
         r.Check("an unreadable database is reported as unreadable, not as a missing entry", () =>
         {

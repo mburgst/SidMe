@@ -44,24 +44,25 @@ if ($Clean) {
 Invoke-Checked 'dotnet build'
 
 # Then copy the current native bridge and runtime DLLs, preventing managed/native export drift.
+# The bridge is looked up first. A missing one used to be only a warning, issued
+# after the folder holding a working copy had been wiped, and the script still
+# reported "Build complete." with exit code 0.
+$bridge = @('libsidfpbridge.dll', 'sidfpbridge.dll') |
+    ForEach-Object { Join-Path $nativeBuild $_ } |
+    Where-Object { Test-Path $_ -PathType Leaf } |
+    Select-Object -First 1
+if (-not $bridge) {
+    throw "Native bridge DLL was not found in $nativeBuild. Run ./scripts/build-native-msys2.sh from MSYS2 UCRT64 first."
+}
+
 # The folder starts empty, as it did when the script wiped bin/ every time: the
 # checks below then prove the DLLs came from this run, not from an earlier one.
 Remove-Item $outputNative -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $outputNative | Out-Null
 
-$bridgeA = Join-Path $nativeBuild 'libsidfpbridge.dll'
-$bridgeB = Join-Path $nativeBuild 'sidfpbridge.dll'
 $bridgeOut = Join-Path $outputNative 'sidfpbridge.dll'
-
-if (Test-Path $bridgeA) {
-    Copy-Item $bridgeA $bridgeOut -Force
-    Write-Host "Copied native bridge: $bridgeA -> $bridgeOut"
-} elseif (Test-Path $bridgeB) {
-    Copy-Item $bridgeB $bridgeOut -Force
-    Write-Host "Copied native bridge: $bridgeB -> $bridgeOut"
-} else {
-    Write-Warning "Native bridge DLL was not found in $nativeBuild. Run ./scripts/build-native-msys2.sh from MSYS2 UCRT64 first."
-}
+Copy-Item $bridge $bridgeOut -Force
+Write-Host "Copied native bridge: $bridge -> $bridgeOut"
 
 # Override with $env:SIDFP_UCRT64_BIN when MSYS2 is not at the default location.
 $ucrtBin = if ($env:SIDFP_UCRT64_BIN) { $env:SIDFP_UCRT64_BIN } else { 'C:\msys64\ucrt64\bin' }
