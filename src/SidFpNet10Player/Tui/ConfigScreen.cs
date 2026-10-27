@@ -7,6 +7,15 @@ internal static class ConfigScreen
 {
     private const int FirstOptionRow = 7;
 
+    // Each at most 79 characters, so nothing is cut off on an 80-column terminal.
+    // The notes used to run to 92-118 characters and lost their endings, the
+    // SIDLite one before it said what it ignores.
+    internal const string HelpLine = "Use ↑/↓ to select, ←/→ or Space to change, A/F10 apply, D defaults, Esc cancel.";
+    internal const string ReloadNote = "Applying a change reloads the tune; playback resumes if it was playing.";
+    internal const string SidLiteNote = "SIDLite/cRSID ignores digiboost, sampling method and all filter/DAC options.";
+    internal const string ReSidFpNote = "ReSIDfp is the high quality backend. The filter and DAC options apply to it.";
+    internal const string DefaultsNote = "Safe for most tunes: PAL, 6581, tune SID addresses, resample interpolate.";
+
     /// <summary>
     /// Lets the user edit a copy of <paramref name="original"/>. Returns the edited
     /// settings, or null when the user cancelled or changed nothing. Applying is
@@ -73,8 +82,8 @@ internal static class ConfigScreen
         IReadOnlyList<ConfigOption> options = ConfigOptions.All;
 
         Screen.Banner("SID emulation configuration");
-        Screen.WriteAt(4, "Use ↑/↓ to select, ←/→ or Space to change, A/F10 apply, D defaults, Esc cancel.", ConsoleColor.DarkGray);
-        Screen.WriteAt(5, "Most model options require a tune reload/restart internally; playback resumes if it was active.", ConsoleColor.DarkGray);
+        Screen.WriteAt(4, HelpLine, ConsoleTheme.Dim);
+        Screen.WriteAt(5, ReloadNote, ConsoleTheme.Dim);
 
         // Scroll rather than paint past the bottom. WriteAt silently drops any row at
         // or past the window height, so on an 80x25 console the last option and the
@@ -106,9 +115,7 @@ internal static class ConfigScreen
 
         bool sidLite = s.EmulationEngine == 1;
         Screen.WriteAt(notesRow, "Notes", ConsoleColor.Cyan);
-        Screen.WriteAt(notesRow + 1, sidLite
-            ? "SIDLite/cRSID is the lightweight backend. It ignores digiboost, the sampling method and every filter/DAC option below."
-            : "ReSIDfp/libresidfp is the high quality backend. The filter and DAC options apply to it only.", ConsoleColor.DarkGray);
-        Screen.WriteAt(notesRow + 2, "For most tunes: PAL, 6581, tune-provided SID addresses, resample-interpolate is the safe default.", ConsoleColor.DarkGray);
+        Screen.WriteAt(notesRow + 1, sidLite ? SidLiteNote : ReSidFpNote, ConsoleTheme.Dim);
+        Screen.WriteAt(notesRow + 2, DefaultsNote, ConsoleTheme.Dim);
     }
 }

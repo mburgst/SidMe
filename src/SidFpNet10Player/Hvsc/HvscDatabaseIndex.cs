@@ -77,7 +77,8 @@ internal static class HvscDatabaseIndex
 
     /// <summary>
     /// The lines of the STIL entry headed <paramref name="header"/>, header line
-    /// included, up to the next header. Empty when there is no such entry.
+    /// included, without the blank lines that separate entries. Empty when there
+    /// is no such entry.
     /// </summary>
     public static List<string> FindStilEntry(string stilPath, string header)
     {
@@ -91,11 +92,28 @@ internal static class HvscDatabaseIndex
         {
             lines.Add(line);
             line = reader.ReadLine();
-            if (line is not null && line.StartsWith('/'))
+            if (line is not null && IsStilEntryBoundary(line))
                 break;
         }
 
+        TrimTrailingBlankLines(lines);
         return lines;
+    }
+
+    /// <summary>
+    /// Whether a STIL line ends the entry before it: the next entry's header, or
+    /// a section banner such as "### /DEMOS/A-F ####". Only those start with '/'
+    /// or '#' in column 0; fields and their continuations are indented or start
+    /// with a field name, and subtune blocks with "(#". Stopping at headers alone
+    /// read the next folder's banner into the last tune of every folder, 1528
+    /// tunes in STIL v85, and the info screen showed it as part of their text.
+    /// </summary>
+    internal static bool IsStilEntryBoundary(string line) => line.StartsWith('/') || line.StartsWith('#');
+
+    internal static void TrimTrailingBlankLines(List<string> lines)
+    {
+        while (lines.Count > 1 && string.IsNullOrWhiteSpace(lines[^1]))
+            lines.RemoveAt(lines.Count - 1);
     }
 
     private static StreamReader OpenAt(string path, long offset)

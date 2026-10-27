@@ -35,7 +35,8 @@ public sealed record AudioCacheInfo(
         if (!Enabled)
             return "off";
 
-        string state = Rendering ? "rendering" : Complete ? "complete" : LastResult < 0 ? "error" : "partial";
+        // A complete cache that is busy is being exported: its samples are final.
+        string state = Rendering ? (Complete ? "writing WAV" : "rendering") : Complete ? "complete" : LastResult < 0 ? "error" : "partial";
         string mode = PlayingFromCache ? "cache-play" : "live";
         string rendered = TimeFormat.Clock(Rendered);
         string total = Total > TimeSpan.Zero ? TimeFormat.Clock(Total) : "?:??";

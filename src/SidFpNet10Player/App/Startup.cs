@@ -43,7 +43,8 @@ internal static class Startup
         }
 
         var player = new SidPlayer(roms, sampleRate: 48_000, stereo: true);
-        var session = new PlayerSession(player, config, roms);
+        var session = new PlayerSession(player, config, roms,
+            configWritable: load != AppConfigStore.ConfigLoadResult.Unreadable);
 
         try
         {

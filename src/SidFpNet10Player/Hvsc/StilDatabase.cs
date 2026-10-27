@@ -70,8 +70,11 @@ public static class StilDatabase
             }
         }
 
+        // No subtune blocks: the whole entry applies to every subtune, and the info
+        // screen shows it as the full entry. Returning it here as well printed it
+        // twice, once as the current subtune's text.
         if (firstBlock < 0)
-            return entryLines.Skip(1).ToArray();
+            return Array.Empty<string>();
 
         List<string> result = new();
 

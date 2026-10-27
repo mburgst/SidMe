@@ -42,6 +42,11 @@ internal sealed class PlayerApp
             new([ConsoleKey.S], NeedsTune: true, Modal: false, _ => _session.Stop()),
             new([ConsoleKey.N], NeedsTune: true, Modal: false, _ => _session.StepSubtune(+1)),
             new([ConsoleKey.P], NeedsTune: true, Modal: false, _ => _session.StepSubtune(-1)),
+            // Not NeedsTune: after a file in the folder failed to load, the next
+            // one must still be reachable without the browser.
+            new([ConsoleKey.PageDown], NeedsTune: false, Modal: false, _ => _session.StepFile(+1)),
+            new([ConsoleKey.PageUp], NeedsTune: false, Modal: false, _ => _session.StepFile(-1)),
+            new([ConsoleKey.A], NeedsTune: false, Modal: false, _ => _session.ToggleAutoAdvance()),
             new([ConsoleKey.Add, ConsoleKey.OemPlus], NeedsTune: false, Modal: false, _ => _session.AdjustVolume(+1)),
             new([ConsoleKey.Subtract, ConsoleKey.OemMinus], NeedsTune: false, Modal: false, _ => _session.AdjustVolume(-1)),
             new([ConsoleKey.K], NeedsTune: true, Modal: false, _ => _session.ExportWav()),
@@ -98,6 +103,8 @@ internal sealed class PlayerApp
                 _screen.Invalidate(clear: false);
             }
 
+            WatchPlayback();
+
             if (!Console.KeyAvailable)
             {
                 Thread.Sleep(IdlePoll);
@@ -136,25 +143,75 @@ internal sealed class PlayerApp
             _status.Fail(ex);
         }
 
-        // A render the command itself started, replaced or cancelled is not news,
-        // so take the state it left as the new baseline. Only then: re-baselining
-        // after every command swallowed a render that finished on its own while
-        // the info screen or a browser was open, failures and K's "WAV written"
-        // included.
-        if (_session.RenderGeneration != renderGeneration)
+        Rebaseline(renderGeneration);
+
+        // Whatever the command did to playback was asked for, so it must not be
+        // reported as a stop that happened by itself. A dialog that changed
+        // nothing (I, H, a cancelled browser or config screen) is skipped: the
+        // loop does not poll while one is open, and resyncing after it swallowed
+        // a song that ended or failed meanwhile, auto-advance included.
+        try
         {
-            try
-            {
-                _renders.Reset(_session.RenderBaseline ?? _session.Player.CacheInfo);
-            }
-            catch (Exception)
-            {
-                // The next poll reads it again; a failed read here must not replace
-                // the result of a command that worked.
-            }
+            if (!command.Modal || _session.RenderGeneration != renderGeneration)
+                _session.SyncPlaybackState();
+        }
+        catch (Exception)
+        {
+            // Read again on the next poll.
         }
 
         _screen.Invalidate(clear: false);
+    }
+
+    /// <summary>
+    /// Lets the session act on what playback did by itself: a song that reached
+    /// its length, a cache that ran out, an engine that failed.
+    /// </summary>
+    private void WatchPlayback()
+    {
+        long renderGeneration = _session.RenderGeneration;
+        string? message;
+        try
+        {
+            message = _session.Poll();
+        }
+        catch (Exception ex)
+        {
+            _status.Fail(ex);
+            _screen.Invalidate(clear: false);
+            Rebaseline(renderGeneration);
+            return;
+        }
+
+        Rebaseline(renderGeneration);
+        if (message is null)
+            return;
+
+        _status.Set(message);
+        _screen.Invalidate(clear: false);
+    }
+
+    /// <summary>
+    /// A render that a command or an advance started, replaced or cancelled is not
+    /// news, so take the state it left as the new baseline. Only then:
+    /// re-baselining after every command swallowed a render that finished on its
+    /// own while the info screen or a browser was open, failures and K's "WAV
+    /// written" included.
+    /// </summary>
+    private void Rebaseline(long renderGeneration)
+    {
+        if (_session.RenderGeneration == renderGeneration)
+            return;
+
+        try
+        {
+            _renders.Reset(_session.RenderBaseline ?? _session.Player.CacheInfo);
+        }
+        catch (Exception)
+        {
+            // The next poll reads it again; a failed read here must not replace
+            // the result of a command that worked.
+        }
     }
 
     private void ReportFinishedRender(AudioCacheInfo cache)

@@ -69,7 +69,7 @@ public static class FileBrowser
     // "*.SID" calls missed "Tune.Sid" on case-sensitive file systems, and on Windows
     // simply listed every file twice. The other options keep what the plain
     // overload does: hidden files listed, unreadable folders reported.
-    private static readonly EnumerationOptions SidFiles = new()
+    internal static readonly EnumerationOptions SidFiles = new()
     {
         MatchCasing = MatchCasing.CaseInsensitive,
         MatchType = MatchType.Win32,
@@ -135,7 +135,9 @@ public static class FileBrowser
 
         void Navigate(string directory)
         {
-            current = directory;
+            // A typed "C:\C64\C64Music\" kept its separator, and its [..] entry
+            // then pointed at the folder itself. Roots keep theirs.
+            current = Path.TrimEndingDirectorySeparator(directory);
             entries = BuildEntries(current, mode);
             selected = 0;
             scroll = 0;
@@ -184,8 +186,11 @@ public static class FileBrowser
                     break;
 
                 case ActionKind.Prompt:
-                    if (PromptForPath(current, mode) is string typed)
-                        return typed;
+                    BrowseAction typed = PromptForPath(current, mode);
+                    if (typed.Kind == ActionKind.Return)
+                        return typed.Path;
+                    if (typed.Kind == ActionKind.Navigate)
+                        Navigate(typed.Path!);
                     clear = true;
                     break;
             }
@@ -200,7 +205,7 @@ public static class FileBrowser
         // otherwise reach the terminal, or be long enough to wrap and push the
         // list out of line with the selection.
         Screen.WriteAt(1, current, ConsoleColor.Gray);
-        Screen.WriteAt(2, Console.WindowWidth > mode.LongHelp.Length ? mode.LongHelp : mode.ShortHelp, ConsoleColor.DarkGray);
+        Screen.WriteAt(2, Console.WindowWidth > mode.LongHelp.Length ? mode.LongHelp : mode.ShortHelp, ConsoleTheme.Dim);
         Screen.WriteAt(3, string.Empty, ConsoleColor.Gray);
 
         int row = FirstEntryRow;
@@ -209,8 +214,8 @@ public static class FileBrowser
         {
             bool isSelected = row - FirstEntryRow + scroll == selected;
             string line = $"{Prefix(entry.Kind),-5} {entry.Text}";
-            if (line.Length > maxWidth)
-                line = line[..(maxWidth - 1)] + "…";
+            if (TextColumns.Width(line) > maxWidth)
+                line = TextColumns.Clip(line, maxWidth - 1) + "…";
 
             // Every row on a bar, black or the white highlight, as the picker has
             // always drawn it; on a light terminal theme the bar is what keeps the
@@ -300,11 +305,42 @@ public static class FileBrowser
         return entries;
     }
 
-    /// <summary>Asks for a path; returns it only when the mode accepts it, else null.</summary>
-    private static string? PromptForPath(string currentDirectory, BrowseMode mode)
+    /// <summary>Asks for a path and decides what it means; says why when it means nothing.</summary>
+    private static BrowseAction PromptForPath(string currentDirectory, BrowseMode mode)
     {
         string? path = PromptManualPath(currentDirectory, mode.ManualTitle);
-        return !string.IsNullOrWhiteSpace(path) && mode.Accepts(path) ? path : null;
+        if (string.IsNullOrWhiteSpace(path))
+            return new(ActionKind.Stay);
+
+        (BrowseAction action, string? notice) = Typed(path, mode);
+        if (notice is not null)
+            ShowNotice(notice);
+        return action;
+    }
+
+    /// <summary>
+    /// What a typed full path does. Pure, so the checks pin it. A folder typed
+    /// into the SID picker opens it, the quickest way into a deep HVSC folder, and
+    /// a path that is not accepted is named. Both used to fall silently back to
+    /// the listing, which looked as though the typing had been lost.
+    /// </summary>
+    internal static (BrowseAction Action, string? Notice) Typed(string path, BrowseMode mode)
+    {
+        if (mode.Accepts(path))
+            return (new(ActionKind.Return, path), null);
+
+        if (!mode.PickDirectory && System.IO.Directory.Exists(path))
+            return (new(ActionKind.Navigate, path), null);
+
+        string problem = mode.PickDirectory && File.Exists(path) ? "That is a file, not a folder" : "Not found";
+        return (new(ActionKind.Stay), $"{problem}: {path}");
+    }
+
+    private static void ShowNotice(string message)
+    {
+        ConsoleTheme.WriteError(Screen.ClipToWidth(SidCharset.ForDisplay(message)));
+        Console.WriteLine("Press any key.");
+        Console.ReadKey(intercept: true);
     }
 
     private static string? PromptManualPath(string currentDirectory, string title)
@@ -341,22 +377,63 @@ public static class FileBrowser
         if (string.IsNullOrWhiteSpace(raw))
             return null;
 
-        string path = raw.Trim().Trim('"');
         try
         {
-            if (!Path.IsPathRooted(path))
-                path = Path.Combine(currentDirectory, path);
+            string literal = ResolveTyped(raw.Trim().Trim('"'), currentDirectory);
 
-            return Path.GetFullPath(path);
+            // A path dropped or pasted into a Unix terminal arrives shell-quoted:
+            // GNOME Terminal and the other VTE terminals wrap it in single quotes,
+            // and a path copied from a shell carries backslash escapes. The
+            // unquoted form is tried only when the literal one names nothing,
+            // because quotes and backslashes are legal in Linux file names.
+            if (!File.Exists(literal) && !System.IO.Directory.Exists(literal)
+                && ShellUnquote(raw.Trim(), OperatingSystem.IsWindows()) is string unquoted)
+            {
+                string candidate = ResolveTyped(unquoted, currentDirectory);
+                if (File.Exists(candidate) || System.IO.Directory.Exists(candidate))
+                    return candidate;
+            }
+
+            return literal;
         }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
         {
             // A malformed path threw out of the browser entirely. Treat it as a
             // cancelled entry so the user stays where they were.
-            ConsoleTheme.WriteError($"That is not a usable path: {ex.Message}");
-            Console.WriteLine("Press any key.");
-            Console.ReadKey(intercept: true);
+            ShowNotice($"That is not a usable path: {ex.Message}");
             return null;
         }
+    }
+
+    private static string ResolveTyped(string path, string currentDirectory) =>
+        Path.GetFullPath(Path.IsPathRooted(path) ? path : Path.Combine(currentDirectory, path));
+
+    /// <summary>
+    /// <paramref name="text"/> with one layer of shell quoting removed: a matching
+    /// pair of outer quotes, with g_shell_quote's '\'' inside single quotes, or
+    /// backslash escapes outside Windows, where a backslash is a path separator.
+    /// Null when there is no quoting to remove.
+    /// </summary>
+    internal static string? ShellUnquote(string text, bool isWindows)
+    {
+        if (text.Length >= 2 && (text[0] == '\'' || text[0] == '"') && text[^1] == text[0])
+        {
+            string inner = text[1..^1];
+            return text[0] == '\'' ? inner.Replace("'\\''", "'", StringComparison.Ordinal) : inner;
+        }
+
+        if (!isWindows && text.Contains('\\'))
+        {
+            var unescaped = new System.Text.StringBuilder(text.Length);
+            for (int i = 0; i < text.Length; i++)
+            {
+                if (text[i] == '\\' && i + 1 < text.Length)
+                    i++;
+                unescaped.Append(text[i]);
+            }
+            return unescaped.ToString();
+        }
+
+        return null;
     }
 }

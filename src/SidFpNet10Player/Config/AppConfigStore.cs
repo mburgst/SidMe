@@ -9,6 +9,13 @@ public sealed class AppConfiguration
     public string? LastDirectory { get; set; }
     public string? LastSidFile { get; set; }
     public string? HvscRootFolder { get; set; } = AppConfigStore.DefaultHvscRootFolder;
+
+    /// <summary>
+    /// At its HVSC song length a song moves on to the next subtune, then the next
+    /// file in its folder. On unless the user turned it off with A; an older
+    /// settings.json without the key gets the initializer.
+    /// </summary>
+    public bool AutoAdvance { get; set; } = true;
 }
 
 public static class AppConfigStore

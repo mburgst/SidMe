@@ -49,11 +49,21 @@ public sealed record HvscTuneMetadata(
 
         StilInfo? stil = null;
         string? stilError = null;
-        if (collection.StilPath is string stilPath && collection.RelativePath is string relativePath)
+        if (collection.StilPath is string stilPath)
         {
+            // STIL is keyed by HVSC path. The tune's place in its collection comes
+            // first, then the path Songlengths.md5 records for the same file: a tune
+            // copied out of HVSC has no collection, but its MD5 still finds it, and
+            // the info screen used to say STIL had no entry for it without looking.
+            string?[] keys = [collection.RelativePath, songLengths?.HvscPath];
             try
             {
-                stil = StilDatabase.Lookup(stilPath, relativePath, tuneInfo);
+                foreach (string key in keys.OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase))
+                {
+                    stil = StilDatabase.Lookup(stilPath, key, tuneInfo);
+                    if (stil is not null)
+                        break;
+                }
             }
             catch (Exception ex)
             {

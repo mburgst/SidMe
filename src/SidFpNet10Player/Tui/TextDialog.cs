@@ -1,3 +1,5 @@
+using SidFpNet10Player.Text;
+
 namespace SidFpNet10Player.Tui;
 
 /// <summary>A full-screen, scrollable page of wrapped text.</summary>
@@ -29,7 +31,7 @@ internal static class TextDialog
             foreach (string line in wrapped.Skip(scroll).Take(usableRows))
                 Screen.WriteAt(row++, line, ConsoleColor.Gray);
 
-            Screen.WriteAt(Math.Max(0, Console.WindowHeight - 2), "Keys    ↑/↓ scroll   PgUp/PgDn page   Home/End   Esc close", ConsoleColor.DarkGray);
+            Screen.WriteAt(Math.Max(0, Console.WindowHeight - 2), "Keys    ↑/↓ scroll   PgUp/PgDn page   Home/End   Esc close", ConsoleTheme.Dim);
 
             switch (Console.ReadKey(intercept: true).Key)
             {
@@ -60,8 +62,9 @@ internal static class TextDialog
     }
 
     /// <summary>
-    /// Word-wraps each line to <paramref name="width"/>, splitting at the last space
-    /// that fits and hard-splitting words longer than a line. Tabs become four spaces.
+    /// Word-wraps each line to <paramref name="width"/> terminal columns, splitting
+    /// at the last space that fits and hard-splitting words longer than a line, never
+    /// inside a character. Tabs become four spaces.
     /// </summary>
     internal static List<string> WrapLines(IEnumerable<string> lines, int width)
     {
@@ -75,11 +78,15 @@ internal static class TextDialog
             }
 
             string remaining = line.Replace("\t", "    ");
-            while (remaining.Length > width)
+            while (TextColumns.Width(remaining) > width)
             {
-                int split = remaining.LastIndexOf(' ', Math.Min(width, remaining.Length - 1), Math.Min(width, remaining.Length - 1));
+                // The chars that fit in the line, which is width itself for plain
+                // text; a line of wide characters fits half as many.
+                int fit = Math.Max(1, TextColumns.Fit(remaining, width));
+                int searchFrom = Math.Min(fit, remaining.Length - 1);
+                int split = remaining.LastIndexOf(' ', searchFrom, searchFrom);
                 if (split <= 0)
-                    split = width;
+                    split = fit;
 
                 result.Add(remaining[..split].TrimEnd());
                 remaining = remaining[split..].TrimStart();

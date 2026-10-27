@@ -52,7 +52,7 @@ internal static class Screen
 
         string keyPart = clipped.Length <= keyLength ? clipped : clipped[..keyLength];
         string valuePart = clipped.Length <= keyLength ? string.Empty : clipped[keyLength..];
-        Console.ForegroundColor = ConsoleColor.DarkGray;
+        Console.ForegroundColor = ConsoleTheme.Dim;
         Console.Write(keyPart);
         Console.ResetColor();
         Console.ForegroundColor = foreground;
@@ -66,7 +66,7 @@ internal static class Screen
 
     /// <summary>A horizontal rule, at most 78 wide and at least 20.</summary>
     public static void DrawLineAt(int row) =>
-        WriteAt(row, new string('─', Math.Min(78, Math.Max(20, Console.WindowWidth - 1))), ConsoleColor.DarkGray);
+        WriteAt(row, new string('─', Math.Min(78, Math.Max(20, Console.WindowWidth - 1))), ConsoleTheme.Dim);
 
     /// <summary>
     /// The three-row title box at the top of every full-screen view. It shrinks
@@ -86,8 +86,9 @@ internal static class Screen
     }
 
     /// <summary>
-    /// Text cut to one less than the window width, so writing it never wraps.
-    /// Never splits a surrogate pair, which would leave half a character.
+    /// Text cut to one column less than the window width, so writing it never
+    /// wraps. Measured in terminal columns rather than chars, and never splits a
+    /// character: see <see cref="TextColumns"/>.
     /// </summary>
     public static string ClipToWidth(string text)
     {
@@ -95,13 +96,7 @@ internal static class Screen
         if (width <= 1)
             return string.Empty;
 
-        if (text.Length < width)
-            return text;
-
-        int cut = width - 1;
-        if (char.IsHighSurrogate(text[cut - 1]))
-            cut--;
-        return text[..cut];
+        return TextColumns.Clip(text, width - 1);
     }
 
     /// <summary>Puts the terminal back the way the shell expects it.</summary>

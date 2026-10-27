@@ -27,11 +27,19 @@ internal sealed class MainScreen
     private static readonly TimeSpan TimeRefresh = TimeSpan.FromMilliseconds(200);
     private static readonly TimeSpan DebugRefresh = TimeSpan.FromMilliseconds(500);
 
-    // The full hint is 119 characters and gets clipped on an 80-column console,
-    // which used to hide Q quit with no other way to discover it. Drop to a short
-    // form that still ends with Q when the window cannot fit the long one.
-    private const string LongKeys = "Keys    B/O browse Space play S stop N/P subtune +/- vol C config H root I info K cache M mode ←/→ seek X cancel Q quit";
-    private const string ShortKeys = "Keys    B browse Space play S stop N/P subtune C config I info K cache M mode Q quit";
+    /// <summary>
+    /// The key hint, widest first; the first one that fits the window is shown.
+    /// Every one ends with "Q quit" and the narrowest fits 80 columns: the old
+    /// short form was 84 characters, so on an 80-column terminal it ended in a
+    /// bare "Q", which was the only way to discover how to quit.
+    /// </summary>
+    internal static readonly string[] KeyHints =
+    [
+        "Keys    B/O browse  Space play  S stop  N/P subtune  PgUp/PgDn file  A auto-advance  +/- vol  C config  H root  I info  K WAV  M mode  ←/→ seek  X cancel  Q quit",
+        "Keys    B browse Space play S stop N/P subtune PgUp/PgDn file A auto +/- vol C config H root I info K WAV M mode ←/→ seek X cancel Q quit",
+        "Keys  B browse Space play S stop N/P subtune PgUp/PgDn file A auto C config I info Q quit",
+        "Keys  B load Spc play S stop N/P song PgUp/Dn file A auto C cfg I info Q quit",
+    ];
 
     private bool _needsPaint = true;
     private bool _clearFirst = true;
@@ -79,8 +87,8 @@ internal sealed class MainScreen
         Screen.Banner("SidFpNet10Player - libsidplayfp + libresidfp + miniaudio");
 
         Screen.WritePairAt(FileRow, "File", session.CurrentFile ?? "<none loaded>");
-        Screen.WritePairAt(StateRow, "State", StateText(snapshot.HasTune, snapshot.Playing));
-        Screen.WritePairAt(TimeRow, "Time", TimeFormat.ClockTenths(snapshot.Time));
+        Screen.WritePairAt(StateRow, "State", StateText(snapshot.HasTune, snapshot.Playing, session.AutoAdvance));
+        Screen.WritePairAt(TimeRow, "Time", TimeText(snapshot.Time, session.CurrentSongLength));
         Screen.WritePairAt(AudioRow, "Audio", $"{session.Player.SampleRate} Hz, {(session.Player.Stereo ? "stereo" : "mono")}, volume {(int)Math.Round(session.Volume * 100)}%");
         Screen.WritePairAt(NativeRow, "Native", snapshot.Debug.ToShortString());
         Screen.WritePairAt(RomsRow, "ROMs", $"{session.Roms.Summary} [{session.Roms.SourceDirectory}]");
@@ -93,7 +101,7 @@ internal sealed class MainScreen
         PaintTuneInfo(session.Player.CurrentInfo, session.Hvsc);
 
         PaintStatus(status);
-        Screen.WriteAt(KeysRow, Console.WindowWidth >= LongKeys.Length + 1 ? LongKeys : ShortKeys, ConsoleColor.DarkGray);
+        Screen.WriteAt(KeysRow, KeyHints.FirstOrDefault(hint => hint.Length < Console.WindowWidth) ?? KeyHints[^1], ConsoleTheme.Dim);
 
         _clearFirst = false;
         _needsPaint = false;
@@ -117,13 +125,13 @@ internal sealed class MainScreen
 
         if (playing != _playingDrawn)
         {
-            Screen.WritePairAt(StateRow, "State", StateText(hasTune: true, playing));
+            Screen.WritePairAt(StateRow, "State", StateText(hasTune: true, playing, session.AutoAdvance));
             _playingDrawn = playing;
         }
 
         if (_timeDrawn is not TimeSpan drawn || (currentTime - drawn).Duration() >= TimeRefresh)
         {
-            Screen.WritePairAt(TimeRow, "Time", TimeFormat.ClockTenths(currentTime));
+            Screen.WritePairAt(TimeRow, "Time", TimeText(currentTime, session.CurrentSongLength));
             _timeDrawn = currentTime;
         }
 
@@ -145,7 +153,7 @@ internal sealed class MainScreen
         else if (!string.IsNullOrWhiteSpace(status.Message))
             Screen.WriteAt(StatusRow, "Status  " + status.Message, ConsoleColor.Green);
         else
-            Screen.WriteAt(StatusRow, "Status  Ready.", ConsoleColor.DarkGray);
+            Screen.WriteAt(StatusRow, "Status  Ready.", ConsoleTheme.Dim);
     }
 
     // Floored below the fixed block at rows 0-12. On a very short console these
@@ -184,8 +192,16 @@ internal sealed class MainScreen
         Info("MD5", info.Md5);
     }
 
-    private static string StateText(bool hasTune, bool playing) =>
-        hasTune ? (playing ? "Playing" : "Stopped/Paused") : "No tune";
+    private static string StateText(bool hasTune, bool playing, bool autoAdvance) =>
+        (hasTune ? (playing ? "Playing" : "Stopped/Paused") : "No tune")
+        + (autoAdvance ? ", auto-advance on" : ", auto-advance off");
+
+    /// <summary>
+    /// The clock, followed by the song's HVSC length when there is one. The length
+    /// was only on the Song length info row, which an 80x25 terminal does not show.
+    /// </summary>
+    internal static string TimeText(TimeSpan time, TimeSpan? length) =>
+        length is TimeSpan l ? $"{TimeFormat.ClockTenths(time)} / {TimeFormat.ClockTenths(l)}" : TimeFormat.ClockTenths(time);
 
     private static string FormatHvscRoot(string? path)
     {

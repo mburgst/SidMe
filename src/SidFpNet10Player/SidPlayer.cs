@@ -134,9 +134,10 @@ public sealed class SidPlayer : IDisposable
 
     /// <summary>
     /// Throws on a native failure, but refreshes the cached tune info either way.
-    /// The bridge tears the old tune down before it can fail, so throwing without
-    /// refreshing left HasTune true and CurrentInfo describing a tune that is no
-    /// longer loaded, and every later call failed with "No SID tune is loaded."
+    /// Some failures come after the bridge has let go of the old tune, so throwing
+    /// without refreshing left HasTune true and CurrentInfo describing a tune that
+    /// was no longer loaded, and every later call failed with "No SID tune is
+    /// loaded." Others leave the old tune in place, and the refresh says so.
     /// </summary>
     private void RefreshAfter(int result)
     {
