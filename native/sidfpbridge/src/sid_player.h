@@ -67,8 +67,8 @@ namespace sidfp::detail
         void pcmThreadMain();
 
         /// Renders one live chunk. Must be called with mutex_ held. On failure the
-        /// reason is already in lastError_.
-        bool renderLive(std::vector<int16_t>& output);
+        /// reason has been written to error.
+        bool renderLive(std::vector<int16_t>& output, ErrorText& error);
 
         void recreateBuilder();
         void releaseUnusedBuilders();
@@ -109,6 +109,10 @@ namespace sidfp::detail
         // Raised when playback runs out on its own. The device callback must never
         // call ma_device_stop itself; miniaudio documents that as a deadlock.
         std::atomic<bool> endOfStream_{false};
+        // Set when live rendering failed. Nothing more is rendered, and the device
+        // callback ends the stream once the ring has played out. clearQueue()
+        // resets it, on every path that resets or reloads the engine.
+        std::atomic<bool> liveExhausted_{false};
 
         PcmCache cache_;
 
@@ -120,6 +124,10 @@ namespace sidfp::detail
         std::atomic<int> lastDeviceStartResult_{0};
 
         ErrorText lastError_;
+        // Why live rendering stopped, reported in place of lastError_ while
+        // liveExhausted_ is set. Written under mutex_, by the render thread and by
+        // play() when priming fails.
+        ErrorText liveError_;
 
         // Declared last so it is constructed after, and destroyed before, every
         // member the device callback reads. The destructor does not rely on that:

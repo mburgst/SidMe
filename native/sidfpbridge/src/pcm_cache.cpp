@@ -38,10 +38,93 @@ namespace sidfp::detail
         cancelLocked();
     }
 
+    namespace
+    {
+        // Field by field rather than memcmp, so a padding byte or a future field
+        // cannot make two different configurations look alike unnoticed. A NaN
+        // never compares equal, which only costs a re-render.
+        bool sameSettings(const SidFpSettings& a, const SidFpSettings& b)
+        {
+            return a.emulationEngine == b.emulationEngine
+                && a.defaultC64Model == b.defaultC64Model
+                && a.forceC64Model == b.forceC64Model
+                && a.defaultSidModel == b.defaultSidModel
+                && a.forceSidModel == b.forceSidModel
+                && a.digiBoost == b.digiBoost
+                && a.ciaModel == b.ciaModel
+                && a.samplingMethod == b.samplingMethod
+                && a.powerOnDelay == b.powerOnDelay
+                && a.secondSidAddress == b.secondSidAddress
+                && a.thirdSidAddress == b.thirdSidAddress
+                && a.filter6581Curve == b.filter6581Curve
+                && a.filter6581Range == b.filter6581Range
+                && a.filter8580Curve == b.filter8580Curve
+                && a.enableOld6581Caps == b.enableOld6581Caps
+                && a.combinedWaveformsStrength == b.combinedWaveformsStrength
+                && a.dacLeakage == b.dacLeakage
+                && a.offset6581 == b.offset6581
+                && a.dcbRes == b.dcbRes;
+        }
+
+        // Every field is listed above. A new one has to be added there as well.
+        static_assert(sizeof(SidFpSettings) == 96, "SidFpSettings changed - update sameSettings");
+    }
+
+    bool PcmCache::sameSource(const CacheRenderJob& job) const
+    {
+        return job.subtune == source_.subtune
+            && job.totalSamples == source_.totalSamples
+            && job.sidData == source_.sidData
+            && sameSettings(job.settings, source_.settings);
+    }
+
+    bool PcmCache::spawn(void (PcmCache::*body)(CacheRenderJob), CacheRenderJob job)
+    {
+        cancel_.store(false, std::memory_order_release);
+        rendering_.store(true, std::memory_order_release);
+        try
+        {
+            worker_ = std::thread(body, this, std::move(job));
+        }
+        catch (...)
+        {
+            // system_error when no thread is available, bad_alloc for its state.
+            // Without this the flag stays true forever and the UI reports a render
+            // that is not running.
+            rendering_.store(false, std::memory_order_release);
+            return false;
+        }
+
+        return true;
+    }
+
+    bool PcmCache::startExport(CacheRenderJob job)
+    {
+        {
+            std::lock_guard<std::mutex> guard(mutex_);
+            wavPath_ = job.wavPath;
+            std::memset(error_, 0, sizeof(error_));
+            lastResult_.store(0, std::memory_order_release);
+        }
+
+        return spawn(&PcmCache::exportMain, std::move(job));
+    }
+
     bool PcmCache::start(CacheRenderJob job)
     {
         std::lock_guard<std::mutex> threadGuard(threadMutex_);
         cancelLocked();
+
+        // K used to throw away a cache identical to the one it was about to
+        // render: the user waited for the whole tune a second time, M and the
+        // seek keys failed meanwhile, and cache playback dropped back to live.
+        // complete_ is only ever set for the job recorded in source_ below, and
+        // start() and clear() are the only writers of samples_ besides the worker,
+        // which cancelLocked() has just joined.
+        if (!job.wavPath.empty() && complete_.load(std::memory_order_acquire) && sameSource(job))
+            return startExport(std::move(job));
+
+        source_ = Source{job.sidData, job.settings, job.subtune, job.totalSamples};
 
         // Swapped out and freed after the lock is released: clear() keeps the
         // capacity, which after a long render is hundreds of megabytes, and the
@@ -60,22 +143,7 @@ namespace sidfp::detail
             playback_.store(false, std::memory_order_release);
         }
 
-        cancel_.store(false, std::memory_order_release);
-        rendering_.store(true, std::memory_order_release);
-        try
-        {
-            worker_ = std::thread(&PcmCache::workerMain, this, std::move(job));
-        }
-        catch (...)
-        {
-            // system_error when no thread is available, bad_alloc for its state.
-            // Without this the flag stays true forever and the UI reports a render
-            // that is not running.
-            rendering_.store(false, std::memory_order_release);
-            return false;
-        }
-
-        return true;
+        return spawn(&PcmCache::workerMain, std::move(job));
     }
 
     void PcmCache::clear()
@@ -146,6 +214,18 @@ namespace sidfp::detail
     {
         std::lock_guard<std::mutex> guard(mutex_);
         cursor_ = 0;
+    }
+
+    bool PcmCache::rewindIfFinished()
+    {
+        std::lock_guard<std::mutex> guard(mutex_);
+        // The same test fill() uses to end the stream: nothing more is coming.
+        const bool finished = complete_.load(std::memory_order_acquire) || !rendering_.load(std::memory_order_acquire);
+        if (samples_.empty() || cursor_ < samples_.size() || !finished)
+            return false;
+
+        cursor_ = 0;
+        return true;
     }
 
     uint32_t PcmCache::positionMs() const
@@ -234,6 +314,66 @@ namespace sidfp::detail
         }
 
         publish(result, caught[0] != '\0' ? caught : error.c_str(), job, std::move(job.wavPath));
+    }
+
+    void PcmCache::exportMain(CacheRenderJob job)
+    {
+        int result = 0;
+        std::string error;
+        char caught[256]{};
+
+        try
+        {
+            // samples_ is stable: complete_ is set, nothing appends, and start()
+            // and clear() join this thread before they touch it. The device
+            // callback only reads it, under mutex_.
+            if (!writeWavFile(job.wavPath, samples_, format_, error, &cancel_))
+                result = -96;
+        }
+        catch (const std::exception& ex)
+        {
+            result = -97;
+            copyText(caught, ex.what());
+        }
+        catch (...)
+        {
+            result = -98;
+            copyText(caught, "Unknown exception while writing the WAV export.");
+        }
+
+        publishExport(result, caught[0] != '\0' ? caught : error.c_str(), std::move(job.wavPath));
+    }
+
+    void PcmCache::publishExport(int result, const char* error, std::string wavPath)
+    {
+        {
+            std::lock_guard<std::mutex> guard(mutex_);
+            // The samples are untouched whatever happened to the file, so the
+            // cache stays complete and playable. Only the export is reported, and
+            // a file that was not written is not named. Success first: a cancel
+            // that arrived after the file had been renamed into place cannot undo
+            // it, and reporting it cancelled would hide a file that was replaced.
+            if (result == 0)
+            {
+                std::memset(error_, 0, sizeof(error_));
+                lastResult_.store(0, std::memory_order_release);
+                wavPath_ = std::move(wavPath);
+            }
+            else if (cancel_.load(std::memory_order_acquire))
+            {
+                copyText(error_, "WAV export cancelled.");
+                lastResult_.store(1, std::memory_order_release);
+                wavPath_.clear();
+            }
+            else
+            {
+                copyText(error_, error != nullptr && *error != '\0' ? error : "WAV export failed.");
+                lastResult_.store(result, std::memory_order_release);
+                wavPath_.clear();
+            }
+        }
+
+        rendering_.store(false, std::memory_order_release);
     }
 
     int PcmCache::render(const CacheRenderJob& job, std::string& error)

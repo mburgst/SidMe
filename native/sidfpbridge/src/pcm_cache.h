@@ -41,6 +41,11 @@ namespace sidfp::detail
         /// Cancels any running render, resets the cache for the job and starts the
         /// worker. Returns false if the thread could not be started, in which case
         /// nothing is rendering.
+        ///
+        /// A job with a WAV path whose tune, subtune, settings and length match the
+        /// cache already complete in memory only writes that cache out: the samples,
+        /// the cursor and the playback source are left as they are, so an export
+        /// neither renders the tune a second time nor interrupts cache playback.
         bool start(CacheRenderJob job);
 
         /// Stops a running render and waits for the worker to finish. Leaves
@@ -62,6 +67,11 @@ namespace sidfp::detail
         bool seekMs(uint32_t positionMs);
 
         void rewind();
+
+        /// Rewinds the cursor when it has reached the end of everything there will
+        /// be: the render is complete or has stopped. Returns whether it did.
+        bool rewindIfFinished();
+
         uint32_t positionMs() const;
 
         /// Whether the device callback plays from here instead of the live ring.
@@ -81,9 +91,25 @@ namespace sidfp::detail
                     std::atomic<bool>& playing, std::atomic<bool>& endOfStream);
 
     private:
+        /// What the samples in a complete cache were rendered from. Guarded by
+        /// threadMutex_; only start() reads or writes it.
+        struct Source
+        {
+            std::vector<uint8_t> sidData;
+            SidFpSettings settings{};
+            unsigned int subtune = 0;
+            uint64_t totalSamples = 0;
+        };
+
+        bool sameSource(const CacheRenderJob& job) const;
+        bool startExport(CacheRenderJob job);
+        bool spawn(void (PcmCache::*body)(CacheRenderJob), CacheRenderJob job);
+
         void workerMain(CacheRenderJob job);
+        void exportMain(CacheRenderJob job);
         int render(const CacheRenderJob& job, std::string& error);
         void publish(int result, const char* error, const CacheRenderJob& job, std::string wavPath);
+        void publishExport(int result, const char* error, std::string wavPath);
 
         /// Cancel and join. Caller holds threadMutex_.
         void cancelLocked();
@@ -111,5 +137,6 @@ namespace sidfp::detail
         // thread, and assigning over a joinable std::thread calls std::terminate.
         std::mutex threadMutex_;
         std::thread worker_;
+        Source source_;
     };
 }

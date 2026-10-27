@@ -34,11 +34,11 @@ namespace sidfp::detail
         // Close before removing: on Windows the delete fails while the handle is
         // open, which would leave a truncated file whose header claims the full
         // length.
-        void discard(std::ofstream& stream, const std::string& path)
+        void discard(std::ofstream& stream, const std::filesystem::path& partial)
         {
             stream.close();
             std::error_code ignored;
-            std::filesystem::remove(std::filesystem::u8path(path), ignored);
+            std::filesystem::remove(partial, ignored);
         }
     }
 
@@ -64,7 +64,16 @@ namespace sidfp::detail
         // profile such as C:\Users\Mueller (with an umlaut) the open simply failed.
         // A filesystem::path carries the wide form on Windows, and is a no-op
         // everywhere else.
-        std::ofstream stream(std::filesystem::u8path(path), std::ios::binary | std::ios::trunc);
+        //
+        // Written beside the target and renamed over it at the end. Truncating the
+        // target first meant that exporting the same subtune again, after a
+        // settings change say, destroyed the earlier good file the moment the new
+        // export failed or was cancelled.
+        const std::filesystem::path target = std::filesystem::u8path(path);
+        std::filesystem::path partial = target;
+        partial += ".part";
+
+        std::ofstream stream(partial, std::ios::binary | std::ios::trunc);
         if (!stream)
         {
             error = "Could not create WAV cache file: " + path;
@@ -101,7 +110,7 @@ namespace sidfp::detail
         {
             if (cancel != nullptr && cancel->load(std::memory_order_acquire))
             {
-                discard(stream, path);
+                discard(stream, partial);
                 error = "WAV export cancelled.";
                 return false;
             }
@@ -118,8 +127,29 @@ namespace sidfp::detail
         stream.flush();
         if (!stream)
         {
-            discard(stream, path);
+            discard(stream, partial);
             error = "Failed while writing WAV cache file: " + path;
+            return false;
+        }
+
+        stream.close();
+        if (!stream)
+        {
+            discard(stream, partial);
+            error = "Failed while closing WAV cache file: " + path;
+            return false;
+        }
+
+        // Replaces an existing file: libstdc++ uses MoveFileExW with
+        // MOVEFILE_REPLACE_EXISTING on Windows, and rename(2) replaces atomically
+        // elsewhere. A target held open by another program makes this fail, and
+        // the export is then reported failed like any other write error.
+        std::error_code renamed;
+        std::filesystem::rename(partial, target, renamed);
+        if (renamed)
+        {
+            discard(stream, partial);
+            error = "Could not replace WAV file " + path + ": " + renamed.message();
             return false;
         }
 

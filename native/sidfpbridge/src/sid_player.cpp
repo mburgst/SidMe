@@ -76,10 +76,6 @@ namespace sidfp::detail
 
     int SidFpPlayer::loadMemory(const uint8_t* sidData, int32_t sidDataLength, int32_t subtune)
     {
-        cache_.clear();
-        stopDevice();
-        std::lock_guard<std::recursive_mutex> guard(mutex_);
-
         if (sidData == nullptr || sidDataLength <= 0)
             return fail("No SID data was supplied.", -10);
 
@@ -88,6 +84,29 @@ namespace sidfp::detail
         // rejected, and the copy was never released.
         if (sidDataLength > MaxSidDataLength)
             return fail("File is far too large to be a SID tune.", -17);
+
+        // Parse and validate the new tune before touching the one that is
+        // playing. A file libsidplayfp cannot read used to stop the current tune,
+        // discard its PCM cache and unload it, all to report an error about a
+        // different file. Parsing touches neither the engine nor the cache, and
+        // the cache worker already builds SidTunes off this lock, so it needs none.
+        std::vector<uint8_t> data(sidData, sidData + sidDataLength);
+        auto tune = std::make_unique<SidTune>(data.data(), static_cast<uint_least32_t>(data.size()));
+        if (!tune->getStatus())
+            return fail(tune->statusString(), -11);
+
+        const SidTuneInfo* info = tune->getInfo();
+        if (info == nullptr)
+            return fail("SidTune returned no metadata.", -12);
+
+        unsigned int requested = 0;
+        if (!resolveSubtune(*info, subtune, requested))
+            return fail("Invalid subtune selection.", -16);
+
+        // From here on the old tune is replaced, and a failure leaves none loaded.
+        cache_.clear();
+        stopDevice();
+        std::lock_guard<std::recursive_mutex> guard(mutex_);
 
         resetRuntimeState();
         tuneLoaded_ = false;
@@ -102,7 +121,8 @@ namespace sidfp::detail
         // Player::config, which is why builders are retired rather than freed.
         engine_.load(nullptr);
 
-        currentSidData_.assign(sidData, sidData + sidDataLength);
+        currentSidData_ = std::move(data);
+        tune_ = std::move(tune);
 
         // Frees the copy on any failure below. clear() would keep the capacity,
         // so the rejected file stayed resident for the life of the handle.
@@ -112,18 +132,6 @@ namespace sidfp::detail
             bool keep = false;
             ~DataGuard() { if (!keep) std::vector<uint8_t>().swap(*data); }
         } dataGuard{&currentSidData_};
-
-        tune_ = std::make_unique<SidTune>(currentSidData_.data(), static_cast<uint_least32_t>(currentSidData_.size()));
-        if (!tune_->getStatus())
-            return fail(tune_->statusString(), -11);
-
-        const SidTuneInfo* info = tune_->getInfo();
-        if (info == nullptr)
-            return fail("SidTune returned no metadata.", -12);
-
-        unsigned int requested = 0;
-        if (!resolveSubtune(*info, subtune, requested))
-            return fail("Invalid subtune selection.", -16);
 
         currentSubtune_ = tune_->selectSong(requested);
 
@@ -169,6 +177,20 @@ namespace sidfp::detail
             {
                 if (!cache_.hasSamples())
                     return fail("PCM cache is empty. Start cache rendering first.", -33);
+
+                // A cache that has played to its end would end again in the first
+                // device callback, so Space reported "Playing." over silence.
+                // Start it over instead, as the live engine does after S.
+                cache_.rewindIfFinished();
+            }
+            else if (liveExhausted_.load(std::memory_order_acquire))
+            {
+                // Live rendering failed earlier. Play out what is still buffered,
+                // but never prime again: after a halt the emulated CPU is never
+                // rescheduled, so a new render would succeed and play frozen SID
+                // registers as though the tune were still going.
+                if (pcmRing_.available() == 0)
+                    return fail("Live playback stopped after an emulation error. Press S to start the tune again.", -32);
             }
             else
             {
@@ -183,8 +205,16 @@ namespace sidfp::detail
                 std::vector<int16_t> primer;
                 while (pcmRing_.available() < PcmPrimeSamples)
                 {
-                    if (!renderLive(primer))
+                    if (!renderLive(primer, liveError_))
+                    {
+                        // The rule the render thread follows on a failure: what was
+                        // primed may still play, but this engine renders nothing more
+                        // until it is reset or reloaded. Without it the next Space
+                        // primed again, and a halted CPU then "rendered" fine.
+                        liveExhausted_.store(true, std::memory_order_release);
+                        lastError_.set(liveError_);
                         return -32;
+                    }
                     if (pcmRing_.write(primer.data(), primer.size()) < primer.size())
                         break;
                 }
@@ -376,8 +406,12 @@ namespace sidfp::detail
 
     int SidFpPlayer::cancelCache()
     {
+        // Stops the worker and nothing else. It used to switch playback back to
+        // live as well, so X pressed while listening to a complete cache jumped
+        // to wherever the live engine had stopped. Playback from an interrupted
+        // render needs no help either: PcmCache::fill ends the stream at the
+        // last sample that was rendered.
         cache_.cancel();
-        cache_.setPlayback(false);
         return 0;
     }
 
@@ -425,7 +459,11 @@ namespace sidfp::detail
         target->installedSids = engine_.installedSIDs();
         target->queueSamples = static_cast<uint32_t>(std::min<std::size_t>(pcmRing_.available(), UINT32_MAX));
         target->underruns = static_cast<uint32_t>(std::min<uint64_t>(underrunCount_.load(std::memory_order_acquire), UINT32_MAX));
-        lastError_.copyTo(target->lastError);
+        // While a live failure is playing out, or once it has, its reason is what
+        // the debug line must show. It has its own slot because lastError_ is
+        // cleared by the next successful call, and the prerender that follows
+        // every load usually makes one before anyone has read the failure.
+        (liveExhausted_.load(std::memory_order_acquire) ? liveError_ : lastError_).copyTo(target->lastError);
 
         return 0;
     }
@@ -466,11 +504,23 @@ namespace sidfp::detail
             return;
         }
 
-        // Realtime section: two atomics and a memcpy. No lock, no allocation, no
+        // Realtime section: a few atomics and a memcpy. No lock, no allocation, no
         // emulation. The render thread keeps the ring fed.
         const size_t read = pcmRing_.read(out, requestedSamples);
         if (read < requestedSamples)
-            underrunCount_.fetch_add(1, std::memory_order_acq_rel);
+        {
+            if (liveExhausted_.load(std::memory_order_acquire))
+            {
+                // Everything rendered before the failure has now been played.
+                // The render thread sees the flags and releases the device.
+                playing_.store(false, std::memory_order_release);
+                endOfStream_.store(true, std::memory_order_release);
+            }
+            else
+            {
+                underrunCount_.fetch_add(1, std::memory_order_acq_rel);
+            }
+        }
 
         if (volume != 1.0f)
         {
@@ -508,6 +558,7 @@ namespace sidfp::detail
                     // flushed.
                     wanted = playing_.load(std::memory_order_acquire)
                         && !cache_.playbackActive()
+                        && !liveExhausted_.load(std::memory_order_acquire)
                         && tune_ && tuneLoaded_;
 
                     if (wanted && pcmRing_.space() >= PcmChunkHeadroom)
@@ -519,15 +570,15 @@ namespace sidfp::detail
                         bool ok = false;
                         try
                         {
-                            ok = renderLive(chunk);
+                            ok = renderLive(chunk, liveError_);
                         }
                         catch (const std::exception& ex)
                         {
-                            reportException(ex.what());
+                            liveError_.set("Native exception: ", ex.what() != nullptr ? ex.what() : "");
                         }
                         catch (...)
                         {
-                            reportException(nullptr);
+                            liveError_.set("Unknown native exception.");
                         }
 
                         if (ok)
@@ -537,9 +588,12 @@ namespace sidfp::detail
                         }
                         else
                         {
-                            // renderLive or the handler above recorded why.
-                            playing_.store(false, std::memory_order_release);
-                            endOfStream_.store(true, std::memory_order_release);
+                            // renderLive or the handler above recorded why. What is
+                            // already in the ring was rendered correctly, so the
+                            // device plays it out and the callback ends the stream
+                            // when it runs dry, as PcmCache::fill does. Stopping here
+                            // threw away up to 1.2 s of the tune before the failure.
+                            liveExhausted_.store(true, std::memory_order_release);
                         }
                     }
                 }
@@ -576,7 +630,7 @@ namespace sidfp::detail
         }
     }
 
-    bool SidFpPlayer::renderLive(std::vector<int16_t>& output)
+    bool SidFpPlayer::renderLive(std::vector<int16_t>& output, ErrorText& error)
     {
         renderChunkCount_.fetch_add(1, std::memory_order_acq_rel);
 
@@ -584,7 +638,7 @@ namespace sidfp::detail
         lastBufferBytes_.store(bufferBytes, std::memory_order_release);
         if (bufferBytes <= 0)
         {
-            lastError_.set("libsidplayfp returned no mixer buffer size.");
+            error.set("libsidplayfp returned no mixer buffer size.");
             return false;
         }
 
@@ -608,13 +662,13 @@ namespace sidfp::detail
             case RenderStatus::Ok:
                 return true;
             case RenderStatus::PlayFailed:
-                lastError_.set(engine_.error());
+                error.set(engine_.error());
                 return false;
             case RenderStatus::MixOverrun:
-                lastError_.set("libsidplayfp mixed more samples than the allocated buffer.");
+                error.set("libsidplayfp mixed more samples than the allocated buffer.");
                 return false;
             case RenderStatus::Empty:
-                lastError_.set("libsidplayfp produced zero PCM samples. Check installed SID emulation and config/load order.");
+                error.set("libsidplayfp produced zero PCM samples. Check installed SID emulation and config/load order.");
                 return false;
         }
 
@@ -712,6 +766,10 @@ namespace sidfp::detail
     void SidFpPlayer::clearQueue()
     {
         pcmRing_.clear();
+
+        // Every caller is about to reset, reload or reconfigure the engine, which
+        // also revives a CPU that had halted, so live rendering may resume.
+        liveExhausted_.store(false, std::memory_order_release);
     }
 
     void SidFpPlayer::resetRuntimeState()

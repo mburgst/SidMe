@@ -20,8 +20,11 @@ namespace sidfp::detail
     // prerender is not a sensible thing to ask for.
     constexpr uint32_t MaxCacheRenderMs = 3600000;
 
-    // About 1.3 s of stereo 48 kHz audio. Large enough to ride out scheduler jitter
-    // on the render thread, small enough that a settings change is heard promptly.
+    // 1.37 s of stereo 48 kHz audio. The render thread tops it up whenever
+    // PcmChunkHeadroom is free, so about 1.2 s is buffered: enough to ride out
+    // scheduler jitter on that thread. Loads and subtune and settings changes
+    // flush it, so its size delays none of them. It is also how far ahead of the
+    // heard position the engine runs, which timeMs() subtracts.
     constexpr size_t PcmRingCapacity = 1u << 17;
 
     // Buffer filled before the device is started: roughly 250 ms at 48 kHz stereo.
@@ -108,6 +111,16 @@ namespace sidfp::detail
         }
 
         void set(const std::string& message) noexcept { set(message.c_str()); }
+
+        /// Copies another message whole. Not through set(const char*): strncpy
+        /// from a buffer of the same size is what -Wstringop-truncation flags.
+        void set(const ErrorText& other) noexcept
+        {
+            char copy[Capacity];
+            other.copyTo(copy);
+            std::lock_guard<std::mutex> guard(mutex_);
+            std::memcpy(text_, copy, Capacity);
+        }
 
         /// Writes prefix + detail, truncating rather than allocating.
         void set(const char* prefix, const char* detail) noexcept

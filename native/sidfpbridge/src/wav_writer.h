@@ -11,10 +11,12 @@ namespace sidfp::detail
 {
     /// Writes interleaved int16 samples as a canonical 44-byte-header PCM WAV.
     ///
-    /// An empty path is a successful no-op. The path is UTF-8. Writing happens in
-    /// chunks and stops early when cancel becomes true. On cancellation or any
-    /// I/O failure the partial file is removed, so a file left on disk always
-    /// holds what its header claims, and error says why.
+    /// An empty path is a successful no-op. The path is UTF-8. The samples go to
+    /// a sibling "<path>.part" in chunks, stopping early when cancel becomes true,
+    /// and only a complete file replaces <path>. On cancellation or any I/O
+    /// failure the partial file is removed and error says why, so a file at <path>
+    /// always holds what its header claims, and an earlier export there survives
+    /// a failed or cancelled one.
     bool writeWavFile(
         const std::string& path,
         const std::vector<int16_t>& samples,

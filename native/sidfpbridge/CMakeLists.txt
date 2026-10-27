@@ -106,9 +106,14 @@ if (APPLE)
         INSTALL_RPATH "@loader_path"
     )
 elseif(UNIX AND NOT WIN32)
+    # BUILD_WITH_INSTALL_RPATH: the build tree's bridge is what gets packaged, and
+    # CMake otherwise appends the absolute directory of every linked library to
+    # its RUNPATH. The release checks then found libsidplayfp through that path on
+    # the build machine, passed, and shipped a package that could not load it
+    # anywhere else, with the builder's home directory baked in.
     set_target_properties(sidfpbridge PROPERTIES
-        BUILD_RPATH "\$ORIGIN"
         INSTALL_RPATH "\$ORIGIN"
+        BUILD_WITH_INSTALL_RPATH ON
     )
 endif()
 
