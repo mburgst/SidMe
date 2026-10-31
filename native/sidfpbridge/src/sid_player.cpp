@@ -103,13 +103,24 @@ namespace sidfp::detail
         if (!resolveSubtune(*info, subtune, requested))
             return fail("Invalid subtune selection.", -16);
 
+        // A BASIC tune runs the C64's BASIC interpreter, for which libsidplayfp has
+        // no stand-in: without the ROM image its bank holds whatever the heap held,
+        // and the tune played that as garbage or silence while the screen said
+        // Playing. The interpreter calls KERNAL routines too, which the built-in
+        // KERNAL replacement does not provide. 402 HVSC tunes are BASIC.
+        if (info->compatibility() == SidTuneInfo::COMPATIBILITY_BASIC && (roms_.basic.empty() || roms_.kernal.empty()))
+            return fail("This tune is a C64 BASIC program and needs the KERNAL and BASIC ROMs (kernal-901227-03.bin, basic-901226-01.bin) in the roms folder.", -18);
+
         // From here on the old tune is replaced, and a failure leaves none loaded.
-        cache_.clear();
+        // The device stops first: clearing the cache switches the source back to
+        // the live ring, and a callback in between played its stale audio.
         stopDevice();
+        cache_.clear();
         std::lock_guard<std::recursive_mutex> guard(mutex_);
 
         resetRuntimeState();
         tuneLoaded_ = false;
+
 
         // Detach the previous tune before loading the next one.
         //
@@ -256,8 +267,9 @@ namespace sidfp::detail
 
     int SidFpPlayer::setSubtune(int32_t subtune)
     {
-        cache_.clear();
+        // The device first, as in loadMemory.
         stopDevice();
+        cache_.clear();
         std::lock_guard<std::recursive_mutex> guard(mutex_);
 
         if (!tune_ || !tuneLoaded_)
@@ -333,8 +345,8 @@ namespace sidfp::detail
             return fail("SidFpSettings source was null.", -71);
 
         const bool wasPlaying = playing_.load(std::memory_order_acquire);
-        cache_.clear();
         stopDevice();
+        cache_.clear();
 
         std::lock_guard<std::recursive_mutex> guard(mutex_);
         settings_ = normalizeSettings(*source);
@@ -366,8 +378,8 @@ namespace sidfp::detail
 
     int SidFpPlayer::startCacheRender(uint32_t targetMs, const char* wavPath)
     {
-        cache_.cancel();
-
+        // No cancel here: PcmCache::start decides whether the running render is
+        // replaced, or kept and given the WAV path to write when it finishes.
         CacheRenderJob job;
         job.wavPath = wavPath != nullptr ? wavPath : "";
 
@@ -459,6 +471,7 @@ namespace sidfp::detail
         target->installedSids = engine_.installedSIDs();
         target->queueSamples = static_cast<uint32_t>(std::min<std::size_t>(pcmRing_.available(), UINT32_MAX));
         target->underruns = static_cast<uint32_t>(std::min<uint64_t>(underrunCount_.load(std::memory_order_acquire), UINT32_MAX));
+        target->outputPeak = outputPeak_.load(std::memory_order_relaxed);
         // While a live failure is playing out, or once it has, its reason is what
         // the debug line must show. It has its own slot because lastError_ is
         // cleared by the next successful call, and the prerender that follows
@@ -494,13 +507,17 @@ namespace sidfp::detail
         std::memset(out, 0, requestedSamples * sizeof(int16_t));
 
         if (!playing_.load(std::memory_order_acquire))
+        {
+            outputPeak_.store(0, std::memory_order_relaxed);
             return;
+        }
 
         const float volume = volume_.load(std::memory_order_acquire);
 
         if (cache_.playbackActive())
         {
             cache_.fill(out, requestedSamples, volume, playing_, endOfStream_);
+            publishPeak(out, requestedSamples);
             return;
         }
 
@@ -530,6 +547,19 @@ namespace sidfp::detail
 
         // Anything not filled stays as the silence memset above, so an underrun
         // is a short gap rather than a stalled device.
+        publishPeak(out, read);
+    }
+
+    void SidFpPlayer::publishPeak(const int16_t* out, size_t count)
+    {
+        int peak = 0;
+        for (size_t i = 0; i < count; i++)
+        {
+            const int magnitude = out[i] < 0 ? -static_cast<int>(out[i]) : static_cast<int>(out[i]);
+            if (magnitude > peak)
+                peak = magnitude;
+        }
+        outputPeak_.store(peak, std::memory_order_relaxed);
     }
 
     /// Producer for pcmRing_. Runs for the life of the player and idles unless
@@ -627,6 +657,15 @@ namespace sidfp::detail
             // the system timer at 1 ms resolution the whole time.
             if (!rendered)
                 std::this_thread::sleep_for(std::chrono::milliseconds(wanted ? 2 : 25));
+
+            // Rendering back to back re-took the mutex the moment it was released,
+            // so a query waited for the whole burst: after every load the clock and
+            // the debug line froze while the ring filled, and auto-advance with
+            // them, for about 0.15 s on an idle machine and up to a second on a
+            // busy one. With the device a good half second ahead, a pause between
+            // chunks costs nothing and lets them in.
+            else if (pcmRing_.available() >= PcmYieldLead)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
     }
 
@@ -758,6 +797,11 @@ namespace sidfp::detail
     {
         playing_.store(false, std::memory_order_release);
         audio_.stop();
+
+        // The callback that would zero it on seeing playing_ false normally never
+        // comes once the device stops, so a paused or stopped player kept showing
+        // the level of its last block. No callback runs after audio_.stop().
+        outputPeak_.store(0, std::memory_order_relaxed);
     }
 
     /// Drops buffered audio. Safe only after stopDevice(), because ma_device_stop

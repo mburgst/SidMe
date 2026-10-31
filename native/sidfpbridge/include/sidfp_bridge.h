@@ -68,6 +68,9 @@ typedef struct SidFpDebugInfo
     uint32_t queueSamples;   // samples buffered in the PCM ring
     uint32_t underruns;      // device callbacks that found too little buffered audio
     char lastError[256];
+    // Appended in ABI 6: the largest sample magnitude in the last block handed to
+    // the device, after volume scaling. 0 when paused or silent.
+    int32_t outputPeak;
 } SidFpDebugInfo;
 
 typedef struct SidFpCacheInfo
@@ -117,7 +120,8 @@ typedef struct SidFpSettings
 // Result codes. Every int32_t-returning entry point returns 0 on success and a
 // negative value on failure; sidfp_last_error describes the most recent one.
 //   -1         invalid handle
-//   -10..-17   tune load and engine configuration
+//   -10..-18   tune load and engine configuration (-18: a BASIC tune without
+//              the KERNAL and BASIC ROMs it needs)
 //   -20, -21   tune info
 //   -30..-33   playback start
 //   -40        stop and reset
@@ -139,7 +143,7 @@ typedef struct SidFpSettings
 // ABI handshake. Bumped whenever a struct passed across this boundary changes
 // shape. The managed side checks it once at startup so a stale bridge DLL next
 // to the executable fails loudly instead of reading past the end of a struct.
-#define SIDFP_ABI_VERSION 5
+#define SIDFP_ABI_VERSION 6
 
 SIDFP_API int32_t sidfp_abi_version(void);
 

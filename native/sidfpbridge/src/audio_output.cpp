@@ -125,8 +125,18 @@ namespace sidfp::detail
 
         bool shouldReopen() const
         {
-            return contextReady
-                && context.backend == ma_backend_pulseaudio
+            if (!contextReady)
+                return false;
+
+            // The null device is the fallback for "no audio at all". Settling on it
+            // for good meant that one start while the sound server was restarting,
+            // or before WSLg's had come up, left the session silent until the app
+            // was restarted, with the clock running as if all were well. Every
+            // start from the stopped state tries the real backends again first.
+            if (context.backend == ma_backend_null)
+                return true;
+
+            return context.backend == ma_backend_pulseaudio
                 && std::chrono::steady_clock::now() - idleSince >= PulseReopenAfterIdle;
         }
     };
@@ -166,12 +176,30 @@ namespace sidfp::detail
         if (!device_->initialized || device_->shouldReopen())
         {
             device_->close();
-            ma_result opened = device_->contextReady ? device_->open() : MA_DEVICE_NOT_INITIALIZED;
+            // From the null device, back to the top of the backend list: open()
+            // on the current context would only open the null device again.
+            const bool onNull = device_->contextReady && device_->context.backend == ma_backend_null;
+            ma_result opened = device_->contextReady && !onNull ? device_->open() : MA_DEVICE_NOT_INITIALIZED;
             if (opened != MA_SUCCESS)
                 opened = device_->openOnAnyBackend();
             if (opened != MA_SUCCESS)
                 return static_cast<int>(opened);
         }
+
+        const ma_result started = ma_device_start(&device_->device);
+        if (started == MA_SUCCESS)
+            return static_cast<int>(started);
+
+        // A device whose stream died under it fails to start: a restarted Windows
+        // Audio service invalidates the WASAPI client, a restarted PulseAudio or
+        // PipeWire server the stream. Nothing reopened it, so every later start
+        // failed the same way for the rest of the session. Reopen once and retry.
+        device_->close();
+        ma_result reopened = device_->contextReady ? device_->open() : MA_DEVICE_NOT_INITIALIZED;
+        if (reopened != MA_SUCCESS)
+            reopened = device_->openOnAnyBackend();
+        if (reopened != MA_SUCCESS)
+            return static_cast<int>(reopened);
 
         return static_cast<int>(ma_device_start(&device_->device));
     }

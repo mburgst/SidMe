@@ -35,6 +35,11 @@ namespace sidfp::detail
     // generous room so a write is never truncated.
     constexpr size_t PcmChunkHeadroom = 16384;
 
+    // Lead over the device, twice the prime, above which the render thread
+    // pauses between chunks so the queries that share its mutex get a turn.
+    // Below it the device needs the audio more than the UI needs the clock.
+    constexpr size_t PcmYieldLead = 2 * PcmPrimeSamples;
+
     // What libsidplayfp's romBank<N>::set copies out of each ROM pointer.
     constexpr size_t KernalRomBytes = 0x2000;
     constexpr size_t BasicRomBytes = 0x2000;

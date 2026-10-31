@@ -11,7 +11,8 @@ public sealed record AudioDebugInfo(
     uint InstalledSids,
     uint QueueSamples,
     uint Underruns,
-    string LastError)
+    string LastError,
+    int OutputPeak)
 {
     /// <summary>
     /// Filled by callers that want the playback clock sampled alongside the rest,
@@ -19,8 +20,8 @@ public sealed record AudioDebugInfo(
     /// </summary>
     public TimeSpan CurrentTimeAtSample { get; init; }
 
-    public static AudioDebugInfo Empty { get; } = new(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, string.Empty);
+    public static AudioDebugInfo Empty { get; } = new(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, string.Empty, 0);
 
     public string ToShortString() =>
-        $"cb={CallbackCount}, chunks={RenderChunkCount}, play={LastPlayFrames}, mix={LastMixedSamples}, buf={LastBufferBytes}, sids={InstalledSids}, buffered={QueueSamples}, underruns={Underruns}, ma={LastDeviceStartResult}";
+        $"cb={CallbackCount}, chunks={RenderChunkCount}, play={LastPlayFrames}, mix={LastMixedSamples}, buf={LastBufferBytes}, sids={InstalledSids}, buffered={QueueSamples}, underruns={Underruns}, peak={OutputPeak}, ma={LastDeviceStartResult}";
 }

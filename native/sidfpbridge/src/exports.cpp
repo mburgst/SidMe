@@ -22,7 +22,8 @@
 static_assert(sizeof(SidFpSettings) == 96, "SidFpSettings ABI changed - update NativeSidSettings.cs and SIDFP_ABI_VERSION");
 static_assert(offsetof(SidFpSettings, dacLeakage) == 72, "SidFpSettings tail moved - update NativeSidSettings.cs");
 static_assert(sizeof(SidFpTuneInfo) == 1684, "SidFpTuneInfo ABI changed - update NativeTuneInfo.cs and SIDFP_ABI_VERSION");
-static_assert(sizeof(SidFpDebugInfo) == 304, "SidFpDebugInfo ABI changed - update NativeDebugInfo.cs and SIDFP_ABI_VERSION");
+static_assert(sizeof(SidFpDebugInfo) == 312, "SidFpDebugInfo ABI changed - update NativeDebugInfo.cs and SIDFP_ABI_VERSION");
+static_assert(offsetof(SidFpDebugInfo, outputPeak) == 304, "SidFpDebugInfo tail moved - update NativeDebugInfo.cs");
 static_assert(sizeof(SidFpCacheInfo) == 824, "SidFpCacheInfo ABI changed - update NativeCacheInfo.cs and SIDFP_ABI_VERSION");
 
 using sidfp::detail::SidFpPlayer;

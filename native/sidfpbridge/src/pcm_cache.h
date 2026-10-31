@@ -107,7 +107,8 @@ namespace sidfp::detail
 
         void workerMain(CacheRenderJob job);
         void exportMain(CacheRenderJob job);
-        int render(const CacheRenderJob& job, std::string& error);
+        /// Renders the job; wavPath receives the WAV path it wrote, if any.
+        int render(const CacheRenderJob& job, std::string& error, std::string& wavPath);
         void publish(int result, const char* error, const CacheRenderJob& job, std::string wavPath);
         void publishExport(int result, const char* error, std::string wavPath);
 
@@ -124,6 +125,9 @@ namespace sidfp::detail
         uint64_t targetSamples_ = 0;
         uint32_t targetMs_ = 0;
         std::string wavPath_;
+        // Set once the worker has read wavPath_ to write it. Until then start()
+        // may attach an export to the render that is running.
+        bool wavPathTaken_ = false;
         char error_[256]{};
 
         std::atomic<bool> playback_{false};

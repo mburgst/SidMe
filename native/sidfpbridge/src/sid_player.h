@@ -64,6 +64,11 @@ namespace sidfp::detail
     private:
         static void audioCallback(void* user, int16_t* out, uint32_t frameCount);
         void fillDeviceBuffer(int16_t* out, uint32_t frameCount);
+
+        /// The largest magnitude among the samples just handed to the device,
+        /// after volume scaling. Lock-free, for the device callback.
+        void publishPeak(const int16_t* out, size_t count);
+
         void pcmThreadMain();
 
         /// Renders one live chunk. Must be called with mutex_ held. On failure the
@@ -97,6 +102,7 @@ namespace sidfp::detail
         unsigned int currentSubtune_ = 0;
         SidFpSettings settings_ = defaultSettings();
 
+
         mutable std::recursive_mutex mutex_;
         std::atomic<bool> playing_{false};
         std::atomic<float> volume_{1.0f};
@@ -122,6 +128,8 @@ namespace sidfp::detail
         std::atomic<int> lastMixedSamples_{0};
         std::atomic<int> lastBufferBytes_{0};
         std::atomic<int> lastDeviceStartResult_{0};
+        // What the device was last given, for the checks and the debug line.
+        std::atomic<int> outputPeak_{0};
 
         ErrorText lastError_;
         // Why live rendering stopped, reported in place of lastError_ while

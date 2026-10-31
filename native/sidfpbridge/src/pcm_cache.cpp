@@ -113,6 +113,34 @@ namespace sidfp::detail
     bool PcmCache::start(CacheRenderJob job)
     {
         std::lock_guard<std::mutex> threadGuard(threadMutex_);
+
+        // A worker already busy with this very cache. Checked under the lock,
+        // which the worker takes to read its path.
+        if (!job.wavPath.empty() && worker_.joinable()
+            && rendering_.load(std::memory_order_acquire)
+            && sameSource(job))
+        {
+            std::lock_guard<std::mutex> guard(mutex_);
+
+            // K again while this file is being written, by the render that was
+            // given it or by an export of the complete cache: it is already being
+            // done. Falling through cancelled the write and started it over. A
+            // failed or cancelled write clears the path, so it never matches.
+            if (wavPath_ == job.wavPath)
+                return true;
+
+            // K while the prerender is still running: hand it the WAV path to
+            // write when it finishes. Starting the same render over threw away the
+            // samples already made and, while they were playing, dropped playback
+            // back to wherever the live engine had stopped. Too late once the
+            // worker has read its path.
+            if (!complete_.load(std::memory_order_acquire) && !wavPathTaken_)
+            {
+                wavPath_ = job.wavPath;
+                return true;
+            }
+        }
+
         cancelLocked();
 
         // K used to throw away a cache identical to the one it was about to
@@ -137,6 +165,7 @@ namespace sidfp::detail
             targetMs_ = job.targetMs;
             targetSamples_ = job.totalSamples;
             wavPath_ = job.wavPath;
+            wavPathTaken_ = false;
             std::memset(error_, 0, sizeof(error_));
             lastResult_.store(0, std::memory_order_release);
             complete_.store(false, std::memory_order_release);
@@ -163,6 +192,7 @@ namespace sidfp::detail
             targetSamples_ = 0;
             targetMs_ = 0;
             wavPath_.clear();
+            wavPathTaken_ = false;
             std::memset(error_, 0, sizeof(error_));
             lastResult_.store(0, std::memory_order_release);
         }
@@ -298,9 +328,10 @@ namespace sidfp::detail
         // would leave this thread function and call std::terminate.
         char caught[256]{};
 
+        std::string written;
         try
         {
-            result = render(job, error);
+            result = render(job, error, written);
         }
         catch (const std::exception& ex)
         {
@@ -313,7 +344,7 @@ namespace sidfp::detail
             copyText(caught, "Unknown exception in background PCM cache renderer.");
         }
 
-        publish(result, caught[0] != '\0' ? caught : error.c_str(), job, std::move(job.wavPath));
+        publish(result, caught[0] != '\0' ? caught : error.c_str(), job, std::move(written));
     }
 
     void PcmCache::exportMain(CacheRenderJob job)
@@ -376,7 +407,7 @@ namespace sidfp::detail
         rendering_.store(false, std::memory_order_release);
     }
 
-    int PcmCache::render(const CacheRenderJob& job, std::string& error)
+    int PcmCache::render(const CacheRenderJob& job, std::string& error, std::string& wavPath)
     {
         sidplayfp engine;
         job.roms.applyTo(engine);
@@ -463,7 +494,16 @@ namespace sidfp::detail
         // writer and samples_ is stable. Taking a full copy doubled peak memory
         // and, worse, held the mutex across a multi-megabyte memcpy that the
         // device callback needs when it is playing from the cache.
-        if (!writeWavFile(job.wavPath, samples_, format_, error, &cancel_))
+        // The path is read only now: an export requested while this render ran
+        // was attached to it by start(), which checks wavPathTaken_ to know
+        // whether it is still in time.
+        {
+            std::lock_guard<std::mutex> guard(mutex_);
+            wavPathTaken_ = true;
+            wavPath = wavPath_;
+        }
+
+        if (!writeWavFile(wavPath, samples_, format_, error, &cancel_))
             return -96;
 
         return 0;
@@ -473,29 +513,45 @@ namespace sidfp::detail
     {
         {
             std::lock_guard<std::mutex> guard(mutex_);
-            if (cancel_.load(std::memory_order_acquire))
-            {
-                copyText(error_, "Cache render cancelled.");
-                lastResult_.store(1, std::memory_order_release);
-                complete_.store(false, std::memory_order_release);
-            }
-            else if (result == 0)
+
+            // Once the loop has rendered every sample the cache is complete,
+            // whatever then happens to the WAV: a cancel or a failed write loses
+            // only the file, as with the export of a cache that was already
+            // complete. The samples used to go with it, so K pressed again during
+            // the write rendered the whole tune a second time, X dropped the cache
+            // M was playing from, and a WAV that could not be created took a good
+            // cache down with it.
+            const bool rendered = job.totalSamples > 0 && samples_.size() >= job.totalSamples;
+            complete_.store(rendered, std::memory_order_release);
+            if (rendered)
             {
                 // Re-stamped rather than trusted: a clear() from another thread
                 // during the render zeroes them, and a completed cache must still
                 // report its length.
-                std::memset(error_, 0, sizeof(error_));
-                lastResult_.store(0, std::memory_order_release);
-                complete_.store(true, std::memory_order_release);
                 targetMs_ = job.targetMs;
                 targetSamples_ = job.totalSamples;
+            }
+
+            // Success first, as in publishExport: a cancel that arrived after the
+            // file had been renamed into place cannot undo it. A render stopped
+            // by a cancel returns 0 too, so 0 alone is not success.
+            if (rendered && result == 0)
+            {
+                std::memset(error_, 0, sizeof(error_));
+                lastResult_.store(0, std::memory_order_release);
                 wavPath_ = std::move(wavPath);
+            }
+            else if (cancel_.load(std::memory_order_acquire) || result == 0)
+            {
+                copyText(error_, rendered ? "WAV export cancelled." : "Cache render cancelled.");
+                lastResult_.store(1, std::memory_order_release);
+                wavPath_.clear();
             }
             else
             {
                 copyText(error_, error != nullptr && *error != '\0' ? error : "PCM cache render failed.");
                 lastResult_.store(result, std::memory_order_release);
-                complete_.store(false, std::memory_order_release);
+                wavPath_.clear();
             }
         }
 
