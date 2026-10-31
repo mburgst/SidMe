@@ -64,9 +64,11 @@ internal static class TextDialog
     /// <summary>
     /// Word-wraps each line to <paramref name="width"/> terminal columns, splitting
     /// at the last space that fits and hard-splitting words longer than a line, never
-    /// inside a character. Tabs become four spaces.
+    /// inside a character. Tabs become four spaces. With <paramref name="fillRows"/>
+    /// a word longer than a line is split where the line ends instead of starting a
+    /// line of its own, so the line before it is not left short.
     /// </summary>
-    internal static List<string> WrapLines(IEnumerable<string> lines, int width)
+    internal static List<string> WrapLines(IEnumerable<string> lines, int width, bool fillRows = false)
     {
         List<string> result = new();
         foreach (string line in lines)
@@ -85,7 +87,7 @@ internal static class TextDialog
                 int fit = Math.Max(1, TextColumns.Fit(remaining, width));
                 int searchFrom = Math.Min(fit, remaining.Length - 1);
                 int split = remaining.LastIndexOf(' ', searchFrom, searchFrom);
-                if (split <= 0)
+                if (split <= 0 || fillRows && TextColumns.Width(WordAt(remaining, split + 1)) > width)
                     split = fit;
 
                 result.Add(remaining[..split].TrimEnd());
@@ -96,5 +98,12 @@ internal static class TextDialog
         }
 
         return result;
+    }
+
+    /// <summary>The word of <paramref name="text"/> that starts at <paramref name="start"/>.</summary>
+    private static string WordAt(string text, int start)
+    {
+        int end = text.IndexOf(' ', start);
+        return end < 0 ? text[start..] : text[start..end];
     }
 }

@@ -43,15 +43,14 @@ internal sealed class CacheRenderWatcher
         if (now.LastResult > 0)
             return "PCM/WAV render cancelled.";
 
-        if (now.Complete)
-        {
-            // Name the file when the render was an export: K's own message gave the
-            // path, and replacing it with a generic "render complete" a few seconds
-            // later lost the only place it was shown.
-            return string.IsNullOrWhiteSpace(now.WavPath)
-                ? $"PCM/WAV render complete: {TimeFormat.ClockTenths(now.Rendered)}. Press M for cache mode, ←/→ to seek."
-                : $"WAV written: {now.WavPath} ({TimeFormat.ClockTenths(now.Rendered)}). Press M for cache mode, ←/→ to seek.";
-        }
+        // Only an export is news. Every load, subtune change, settings change and
+        // auto-advance starts a prerender, and its completion replaced, half a
+        // minute later, the message that said why the tune had changed, which file
+        // was skipped or why one crashed. The PCM cache row shows it complete.
+        // An export names its file: K's own message gave the path, and this is
+        // the only other place it is shown.
+        if (now.Complete && !string.IsNullOrWhiteSpace(now.WavPath))
+            return $"WAV written: {now.WavPath} ({TimeFormat.ClockTenths(now.Rendered)}).";
 
         return null;
     }

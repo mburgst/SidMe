@@ -37,11 +37,13 @@ public sealed record AudioCacheInfo(
 
         // A complete cache that is busy is being exported: its samples are final.
         string state = Rendering ? (Complete ? "writing WAV" : "rendering") : Complete ? "complete" : LastResult < 0 ? "error" : "partial";
-        string mode = PlayingFromCache ? "cache-play" : "live";
+        // The position only while playing from the cache. In live mode the cursor
+        // stands wherever the last cache playback left it, and printing it put a
+        // second, different playing position next to the Time row.
+        string mode = PlayingFromCache ? $"cache-play at {TimeFormat.Clock(Position)}" : "live";
         string rendered = TimeFormat.Clock(Rendered);
         string total = Total > TimeSpan.Zero ? TimeFormat.Clock(Total) : "?:??";
-        string pos = TimeFormat.Clock(Position);
         string path = string.IsNullOrWhiteSpace(WavPath) ? string.Empty : $" | wav {Path.GetFileName(WavPath)}";
-        return $"{state}, {mode}, pos {pos}, rendered {rendered}/{total}{path}";
+        return $"{state}, {mode}, rendered {rendered}/{total}{path}";
     }
 }

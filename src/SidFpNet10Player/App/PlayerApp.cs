@@ -21,6 +21,14 @@ internal sealed class PlayerApp
     private readonly Dictionary<ConsoleKey, Command> _commands = new();
     private bool _quit;
 
+    /// <summary>
+    /// A command has just set the status and no playback watch has run since. An
+    /// advance that a dialog deferred comes in the very next pass, about 40 ms
+    /// later, and it used to replace the command's error before anyone could read
+    /// it: a file from B that would not load, say.
+    /// </summary>
+    private bool _commandResultFresh;
+
     public PlayerApp(PlayerSession session, string? firstStatus, Exception? firstError)
     {
         _session = session;
@@ -143,6 +151,7 @@ internal sealed class PlayerApp
             _status.Fail(ex);
         }
 
+        _commandResultFresh = true;
         Rebaseline(renderGeneration);
 
         // Whatever the command did to playback was asked for, so it must not be
@@ -171,13 +180,15 @@ internal sealed class PlayerApp
     {
         long renderGeneration = _session.RenderGeneration;
         string? message;
+        Exception? commandError = _commandResultFresh ? _status.Error : null;
+        _commandResultFresh = false;
         try
         {
             message = _session.Poll();
         }
         catch (Exception ex)
         {
-            _status.Fail(ex);
+            _status.Fail(commandError is null ? ex : new InvalidOperationException($"{commandError.Message} Meanwhile: {ex.Message}", ex));
             _screen.Invalidate(clear: false);
             Rebaseline(renderGeneration);
             return;
@@ -187,7 +198,10 @@ internal sealed class PlayerApp
         if (message is null)
             return;
 
-        _status.Set(message);
+        if (commandError is not null)
+            _status.Fail(new InvalidOperationException($"{commandError.Message} Meanwhile: {message}", commandError));
+        else
+            _status.Set(message);
         _screen.Invalidate(clear: false);
     }
 

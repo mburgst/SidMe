@@ -37,6 +37,7 @@ internal sealed class MainScreen
     [
         "Keys    B/O browse  Space play  S stop  N/P subtune  PgUp/PgDn file  A auto-advance  +/- vol  C config  H root  I info  K WAV  M mode  ←/→ seek  X cancel  Q quit",
         "Keys    B browse Space play S stop N/P subtune PgUp/PgDn file A auto +/- vol C config H root I info K WAV M mode ←/→ seek X cancel Q quit",
+        "Keys  B load Spc play S stop N/P song PgUp/Dn file A auto +/- vol K WAV M cache ←/→ seek C cfg H root I info Q quit",
         "Keys  B browse Space play S stop N/P subtune PgUp/PgDn file A auto C config I info Q quit",
         "Keys  B load Spc play S stop N/P song PgUp/Dn file A auto C cfg I info Q quit",
     ];
@@ -86,8 +87,8 @@ internal sealed class MainScreen
 
         Screen.Banner("SidFpNet10Player - libsidplayfp + libresidfp + miniaudio");
 
-        Screen.WritePairAt(FileRow, "File", session.CurrentFile ?? "<none loaded>");
-        Screen.WritePairAt(StateRow, "State", StateText(snapshot.HasTune, snapshot.Playing, session.AutoAdvance));
+        Screen.WritePairAt(FileRow, "File", FileText(session.CurrentFile));
+        Screen.WritePairAt(StateRow, "State", StateText(snapshot.HasTune, snapshot.Playing, session.AutoAdvance, session.CurrentSongLength is not null));
         Screen.WritePairAt(TimeRow, "Time", TimeText(snapshot.Time, session.CurrentSongLength));
         Screen.WritePairAt(AudioRow, "Audio", $"{session.Player.SampleRate} Hz, {(session.Player.Stereo ? "stereo" : "mono")}, volume {(int)Math.Round(session.Volume * 100)}%");
         Screen.WritePairAt(NativeRow, "Native", snapshot.Debug.ToShortString());
@@ -125,7 +126,7 @@ internal sealed class MainScreen
 
         if (playing != _playingDrawn)
         {
-            Screen.WritePairAt(StateRow, "State", StateText(hasTune: true, playing, session.AutoAdvance));
+            Screen.WritePairAt(StateRow, "State", StateText(hasTune: true, playing, session.AutoAdvance, session.CurrentSongLength is not null));
             _playingDrawn = playing;
         }
 
@@ -146,20 +147,61 @@ internal sealed class MainScreen
     }
 
     /// <summary>Repaints only the status row.</summary>
+    private const string StatusLabel = "Status  ";
+
+    /// <summary>
+    /// Paints the status, over two rows when the window has them: from 21 rows the
+    /// row above the status is otherwise blank. One 80-column row left about 70
+    /// columns for a message, and a save warning, a skipped-files note or the name
+    /// of the next tune after a routine first sentence was simply not there.
+    /// </summary>
     public static void PaintStatus(StatusLine status)
     {
-        if (status.Error is not null)
-            Screen.WriteAt(StatusRow, "Status  Error: " + status.Error.Message, ConsoleColor.Red);
-        else if (!string.IsNullOrWhiteSpace(status.Message))
-            Screen.WriteAt(StatusRow, "Status  " + status.Message, ConsoleColor.Green);
-        else
-            Screen.WriteAt(StatusRow, "Status  Ready.", ConsoleTheme.Dim);
+        (string text, ConsoleColor colour) = status.Error is not null
+            ? ("Error: " + status.Error.Message, ConsoleColor.Red)
+            : !string.IsNullOrWhiteSpace(status.Message)
+                ? (status.Message, ConsoleColor.Green)
+                : ("Ready.", ConsoleTheme.Dim);
+
+        if (UpperStatusRow is not int upper)
+        {
+            Screen.WriteAt(StatusRow, StatusLabel + text, colour);
+            return;
+        }
+
+        foreach ((int row, string line) in StatusLines(text, Console.WindowWidth - 1, upper, StatusRow))
+            Screen.WriteAt(row, line, colour);
+    }
+
+    /// <summary>
+    /// The rows a status message is painted on, label and indent included: one
+    /// line on the lower row with the upper one blank, or two lines, the second
+    /// ending in "…" when even that was not enough.
+    /// </summary>
+    internal static IReadOnlyList<(int Row, string Line)> StatusLines(string text, int width, int upperRow, int lowerRow)
+    {
+        string indent = new(' ', StatusLabel.Length);
+        int textWidth = Math.Max(10, width - StatusLabel.Length);
+        // Filling rows: a path longer than a row, which most WAV paths are, used to
+        // start the second row and was cut there, with the first row nearly empty.
+        List<string> wrapped = TextDialog.WrapLines([SidCharset.ForDisplay(text)], textWidth, fillRows: true);
+
+        if (wrapped.Count <= 1)
+            return [(upperRow, string.Empty), (lowerRow, StatusLabel + text)];
+
+        string second = wrapped[1];
+        if (wrapped.Count > 2)
+            second = TextColumns.Clip(second, textWidth - 1) + "…";
+        return [(upperRow, StatusLabel + wrapped[0]), (lowerRow, indent + second)];
     }
 
     // Floored below the fixed block at rows 0-12. On a very short console these
     // used to land on row 12, where the cache row overwrites them twice a second,
     // which silently destroyed the app's only error channel.
     private static int StatusRow => Math.Max(TuneHeaderRow, Console.WindowHeight - 3);
+
+    /// <summary>The second status row, the one between the tune information and the status, when the window has it.</summary>
+    private static int? UpperStatusRow => Console.WindowHeight >= 21 ? Console.WindowHeight - 4 : null;
     private static int KeysRow => Math.Max(TuneHeaderRow + 1, Console.WindowHeight - 2);
 
     private static void PaintTuneInfo(SidTuneInfo info, HvscTuneMetadata hvsc)
@@ -192,9 +234,30 @@ internal sealed class MainScreen
         Info("MD5", info.Md5);
     }
 
-    private static string StateText(bool hasTune, bool playing, bool autoAdvance) =>
+    /// <summary>
+    /// The playback state and what auto-advance will do. "auto-advance on" alone
+    /// promised a move that never came for a song without an HVSC length, which
+    /// is every song on a first run without HVSC.
+    /// </summary>
+    private static string StateText(bool hasTune, bool playing, bool autoAdvance, bool hasLength) =>
         (hasTune ? (playing ? "Playing" : "Stopped/Paused") : "No tune")
-        + (autoAdvance ? ", auto-advance on" : ", auto-advance off");
+        + (!autoAdvance ? ", auto-advance off"
+            : hasTune && !hasLength ? ", auto-advance on (no song length, plays on)"
+            : ", auto-advance on");
+
+    /// <summary>
+    /// The file name, then its folder. The full path came first and was clipped at
+    /// the window edge, which on a deep HVSC path cut off exactly the part that
+    /// PgDn and auto-advance change.
+    /// </summary>
+    internal static string FileText(string? path)
+    {
+        if (string.IsNullOrEmpty(path))
+            return "<none loaded>";
+
+        string? folder = Path.GetDirectoryName(path);
+        return string.IsNullOrEmpty(folder) ? Path.GetFileName(path) : $"{Path.GetFileName(path)}  in {folder}";
+    }
 
     /// <summary>
     /// The clock, followed by the song's HVSC length when there is one. The length

@@ -199,8 +199,21 @@ public static class AppConfigStore
         // Write to a sibling file and replace, so an interrupted save cannot leave a
         // truncated settings.json behind. LoadOrDefault swallows a parse failure and
         // silently returns defaults, which would look like the config had vanished.
-        string temporaryPath = ConfigPath + ".tmp";
-        File.WriteAllText(temporaryPath, json);
-        File.Move(temporaryPath, ConfigPath, overwrite: true);
+        // Per process: two instances saving at once used to write the same
+        // settings.json.tmp, and one could move the other's half-written file.
+        string temporaryPath = $"{ConfigPath}.{Environment.ProcessId}.tmp";
+        try
+        {
+            File.WriteAllText(temporaryPath, json);
+            File.Move(temporaryPath, ConfigPath, overwrite: true);
+        }
+        catch
+        {
+            // No later save reuses a per-process name, so a file left by a move
+            // that failed, onto a read-only or locked settings.json say, stayed for
+            // good, one more for every session.
+            try { File.Delete(temporaryPath); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            throw;
+        }
     }
 }

@@ -36,6 +36,15 @@ internal sealed class PlayerSession : IDisposable
     private bool _advancePending;
 
     /// <summary>
+    /// The subtune the current file's round started on: its default song, or the
+    /// one last picked with N/P. Auto-advance wraps past the last subtune to the
+    /// first and moves to the next file only when it comes back here; counting
+    /// upward alone never played the subtunes below a default song of 12, and
+    /// keeping the default after P left the file after the one song picked.
+    /// </summary>
+    private int _firstSubtune = 1;
+
+    /// <summary>
     /// Set once the current song's end has been acted on, so an advance that
     /// failed is not retried on every poll. Cleared whenever the clock is before
     /// the end again: after a load, a subtune change, a stop or a seek back.
@@ -132,7 +141,56 @@ internal sealed class PlayerSession : IDisposable
 
     public string LoadTune(string path)
     {
+        LoadOutcome loaded = Load(path);
+
+        string outcome;
+        string? hint = null;
+        if (loaded.PlayFailure is not null)
+        {
+            outcome = $"SID loaded, but playback could not start: {loaded.PlayFailure}";
+        }
+        else if (loaded.PrerenderFailure is not null)
+        {
+            outcome = $"SID loaded, playing; PCM cache not started: {loaded.PrerenderFailure}";
+        }
+        else if (loaded.CacheComplete)
+        {
+            outcome = $"SID loaded, playing; PCM cache ready ({TimeFormat.ClockTenths(loaded.CacheLength)}).";
+            hint = "M plays from it, ←/→ seek.";
+        }
+        else
+        {
+            outcome = $"SID loaded, playing; PCM cache rendering ({TimeFormat.ClockTenths(loaded.CacheLength)}).";
+            hint = "K writes a WAV.";
+        }
+
+        return Compose(
+            loaded.AbandonedExport,
+            outcome,
+            loaded.PlayFailure is not null && loaded.PrerenderFailure is not null ? $"PCM cache not started: {loaded.PrerenderFailure}" : null,
+            SaveNote(loaded.SaveWarning),
+            hint);
+    }
+
+    /// <param name="AbandonedExport">A note that the load discarded a running WAV export.</param>
+    /// <param name="CacheLength">What the prerender covers, or will once it is complete.</param>
+    private sealed record LoadOutcome(
+        string? AbandonedExport,
+        string? PlayFailure,
+        string? SaveWarning,
+        string? PrerenderFailure,
+        bool CacheComplete,
+        TimeSpan CacheLength);
+
+    /// <summary>
+    /// Loads, plays, saves and prerenders. Throws only when the tune could not be
+    /// loaded; everything after that is reported in the outcome, for the caller
+    /// to word: a user's load and an auto-advance say different things.
+    /// </summary>
+    private LoadOutcome Load(string path)
+    {
         _lastAttempted = path;
+        string? abandoned = AbandonedExportNote();
 
         // No managed Stop or cache cancel first: the bridge's load already cancels
         // the render, clears the cache and stops the device, and the extra Stop also
@@ -159,9 +217,11 @@ internal sealed class PlayerSession : IDisposable
 
         RenderChanged();
         _endHandled = false;
+        _advancePending = false;
 
         CurrentFile = path;
         Hvsc = HvscTuneMetadata.Load(path, Player.CurrentInfo, Config.HvscRootFolder);
+        _firstSubtune = Math.Max(1, Player.CurrentInfo.CurrentSong);
         _lastDirectory = Path.GetDirectoryName(path) ?? _lastDirectory;
         Config.LastSidFile = path;
         Config.LastDirectory = _lastDirectory;
@@ -173,18 +233,46 @@ internal sealed class PlayerSession : IDisposable
         string? saveWarning = TrySaveConfig();
         (TimeSpan targetLength, string? prerenderFailure) = TryStartPrerender();
 
-        if (playFailure is not null)
-            return WithSaveWarning(WithPrerenderNote($"SID loaded, but playback could not start: {playFailure}", prerenderFailure), saveWarning);
-
-        if (prerenderFailure is not null)
-            return WithSaveWarning($"SID loaded, playing; PCM cache not started: {prerenderFailure}", saveWarning);
-
         AudioCacheInfo cache = RenderBaseline ?? Player.CacheInfo;
-        return WithSaveWarning(cache.Complete
-            ? $"SID loaded, playing; PCM cache ready: {TimeFormat.ClockTenths(cache.Rendered)}. Press M for cache mode, ←/→ to seek."
-            : $"SID loaded, playing; PCM cache rendering: {TimeFormat.ClockTenths(targetLength)} target. K writes a WAV.",
-            saveWarning);
+        bool complete = prerenderFailure is null && cache.Complete;
+        return new LoadOutcome(abandoned, playFailure, saveWarning, prerenderFailure, complete, complete ? cache.Rendered : targetLength);
     }
+
+    /// <summary>
+    /// The non-empty parts as one status message, in order. The outcome goes
+    /// first and the routine hint last: the status shows at most two rows, and
+    /// whatever comes last is what gets cut. Save warnings and skipped-file
+    /// notes used to come after messages that already filled a row.
+    /// </summary>
+    private static string Compose(params string?[] parts) =>
+        string.Join(' ', parts.Where(part => !string.IsNullOrEmpty(part)));
+
+    private static string? SaveNote(string? saveWarning) =>
+        saveWarning is null ? null : $"Settings not saved: {saveWarning}";
+
+    /// <summary>
+    /// A note for a command that is about to discard a running WAV export:
+    /// changing the tune, the subtune or the settings clears the cache in the
+    /// bridge, export and all, and it used to vanish without a word. Read before
+    /// the command acts.
+    /// </summary>
+    private string? AbandonedExportNote()
+    {
+        if (!HasTune)
+            return null;
+
+        AudioCacheInfo cache = Player.CacheInfo;
+        return cache.Rendering && cache.WavPath.Length > 0
+            ? $"The WAV export to {Path.GetFileName(cache.WavPath)} was cancelled."
+            : null;
+    }
+
+    /// <summary>How the WAV export that auto-advance waited for ended, or null.</summary>
+    private static string? ExportOutcome(AudioCacheInfo cache) =>
+        cache.LastResult < 0 ? $"WAV export failed: {(cache.LastError.Length > 0 ? cache.LastError.TrimEnd('.') : $"result {cache.LastResult}")}."
+        : cache.LastResult > 0 ? "WAV export cancelled."
+        : cache.WavPath.Length > 0 ? $"WAV written: {cache.WavPath}."
+        : null;
 
     /// <summary>Starts playback, returning why it could not start instead of throwing.</summary>
     private string? TryPlay()
@@ -241,6 +329,9 @@ internal sealed class PlayerSession : IDisposable
         if (Player.IsPlaying)
         {
             Player.Pause();
+            // A pause while auto-advance waits for an export holds: the next
+            // song used to start by itself the moment the export finished.
+            _advancePending = false;
             return "Paused.";
         }
 
@@ -265,13 +356,15 @@ internal sealed class PlayerSession : IDisposable
             target = info.Songs;
 
         bool wasPlaying = Player.IsPlaying;
+        string? abandoned = AbandonedExportNote();
         Player.SetSubtune(target);
         RenderChanged();
+        _firstSubtune = target;
         Hvsc = Hvsc.WithSubtune(Player.CurrentInfo.CurrentSong);
         if (wasPlaying)
             Player.Play();
 
-        return WithPrerenderNote($"Selected subtune {target}.", TryStartPrerender().Failure);
+        return WithPrerenderNote(Compose(abandoned, $"Selected subtune {target}."), TryStartPrerender().Failure);
     }
 
     /// <summary>
@@ -286,14 +379,31 @@ internal sealed class PlayerSession : IDisposable
             return "Load a SID first.";
 
         IReadOnlyList<string> files = TunesBeside(anchor);
-        int index = IndexOf(files, anchor);
-        if (files.Count == 0 || (files.Count == 1 && index == 0))
+        (int index, bool present) = Locate(files, anchor);
+        if (files.Count == 0 || (files.Count == 1 && present))
             return "There is no other .sid file in this folder.";
 
-        int target = index < 0
-            ? (delta > 0 ? 0 : files.Count - 1)
-            : ((index + delta) % files.Count + files.Count) % files.Count;
+        // A file that has gone from the folder sits between its old neighbours:
+        // index is where it would sort, so +1 goes to index and -1 to the one
+        // before. It used to jump back to the folder's first file.
+        int target = present ? index + delta : (delta > 0 ? index : index - 1);
+        target = (target % files.Count + files.Count) % files.Count;
         return LoadTune(files[target]);
+    }
+
+    /// <summary>
+    /// Where <paramref name="file"/> is in the listing, or, when it is not there any
+    /// more (deleted or renamed while it played), where it would sort, with
+    /// Present false.
+    /// </summary>
+    private static (int Index, bool Present) Locate(IReadOnlyList<string> files, string file)
+    {
+        int index = IndexOf(files, file);
+        if (index >= 0)
+            return (index, true);
+
+        string name = Path.GetFileName(file);
+        return (files.Count(f => StringComparer.OrdinalIgnoreCase.Compare(Path.GetFileName(f), name) < 0), false);
     }
 
     /// <summary>
@@ -397,7 +507,10 @@ internal sealed class PlayerSession : IDisposable
                     return $"End of song ({TimeFormat.ClockTenths(songLength)}). Moving on once the WAV export has finished.";
                 }
 
-                return Advance($"End of song ({TimeFormat.ClockTenths(songLength)}).");
+                // The export it waited for has finished. Say how: the advance
+                // replaces the cache, and nothing else would ever report it.
+                string ended = $"End of song ({TimeFormat.ClockTenths(songLength)}).";
+                return Advance(_advancePending ? Compose(ExportOutcome(cache), ended) : ended);
             }
         }
 
@@ -443,29 +556,44 @@ internal sealed class PlayerSession : IDisposable
     private string AdvanceAfter(string ended)
     {
         SidTuneInfo info = Player.CurrentInfo;
-        if (info.CurrentSong < info.Songs)
+
+        // Past the last subtune to the first, and on to the next file only on
+        // getting back to the one this file started on: its default song.
+        int next = info.CurrentSong % Math.Max(1, info.Songs) + 1;
+        if (info.Songs > 1 && next != _firstSubtune)
         {
-            int next = info.CurrentSong + 1;
             Player.SetSubtune(next);
             RenderChanged();
             Hvsc = Hvsc.WithSubtune(Player.CurrentInfo.CurrentSong);
             string? playFailure = TryPlay();
             string? prerenderFailure = TryStartPrerender().Failure;
-            return WithPrerenderNote(playFailure is null
-                ? $"{ended} Subtune {next} of {info.Songs}."
-                : $"{ended} Subtune {next} of {info.Songs} could not start: {playFailure}", prerenderFailure);
+            return Compose(
+                ended,
+                $"Subtune {next} of {info.Songs}.",
+                playFailure is null ? null : $"It could not start: {playFailure}",
+                prerenderFailure is null ? null : $"PCM cache not started: {prerenderFailure}");
         }
 
         int skipped = 0;
         if (CurrentFile is string current)
         {
             IReadOnlyList<string> files = TunesBeside(current);
-            int index = IndexOf(files, current);
-            for (int i = index + 1; index >= 0 && i < files.Count; i++)
+            // From the current file's place in the folder, or from where it would
+            // sort when it has been deleted or renamed meanwhile: that used to read
+            // as the end of the folder and stop the session.
+            (int index, bool present) = Locate(files, current);
+            for (int i = present ? index + 1 : index; i < files.Count; i++)
             {
                 try
                 {
-                    return $"{ended} {Path.GetFileName(files[i])}: {LoadTune(files[i])}{SkippedNote(skipped)}";
+                    LoadOutcome loaded = Load(files[i]);
+                    return Compose(
+                        ended,
+                        SkippedNote(skipped),
+                        $"Now {Path.GetFileName(files[i])}.",
+                        loaded.PlayFailure is null ? null : $"It could not start: {loaded.PlayFailure}",
+                        loaded.PrerenderFailure is null ? null : $"PCM cache not started: {loaded.PrerenderFailure}",
+                        SaveNote(loaded.SaveWarning));
                 }
                 catch (Exception ex) when (ex is InvalidOperationException or InvalidDataException or IOException or UnauthorizedAccessException)
                 {
@@ -479,14 +607,14 @@ internal sealed class PlayerSession : IDisposable
         // Nothing left: stop, rather than let the last song loop on past its end.
         if (HasTune)
             Player.Stop();
-        return $"{ended} That was the last tune in the folder; stopped.{SkippedNote(skipped)}";
+        return Compose(ended, SkippedNote(skipped), "That was the last tune in the folder; stopped.");
     }
 
-    private static string SkippedNote(int skipped) => skipped switch
+    private static string? SkippedNote(int skipped) => skipped switch
     {
-        0 => string.Empty,
-        1 => " Skipped 1 file that would not load.",
-        _ => $" Skipped {skipped} files that would not load.",
+        0 => null,
+        1 => "Skipped 1 file that would not load.",
+        _ => $"Skipped {skipped} files that would not load.",
     };
 
     /// <summary>Changes the volume by delta steps. Shows no message; the Audio row has the value.</summary>
@@ -608,6 +736,7 @@ internal sealed class PlayerSession : IDisposable
             return "Config unchanged.";
 
         bool wasPlaying = Player.IsPlaying;
+        string? abandoned = AbandonedExportNote();
         Player.ApplySettings(edited);
         RenderChanged();
         Config.Playback = edited with { };
@@ -624,7 +753,7 @@ internal sealed class PlayerSession : IDisposable
             (true, false) => "Settings applied; playback restarted.",
             (false, false) => "Settings applied.",
         };
-        return WithPrerenderNote(WithSaveWarning(status, saveWarning), prerenderFailure);
+        return WithPrerenderNote(WithSaveWarning(Compose(abandoned, status), saveWarning), prerenderFailure);
     }
 
     /// <param name="selected">The folder browser's result: null when cancelled, empty to clear the root.</param>
