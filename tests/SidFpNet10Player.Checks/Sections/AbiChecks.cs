@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using SidFpNet10Player.App;
@@ -34,6 +35,25 @@ internal static class AbiChecks
         r.Check("the new tunables sit at the end of the struct",
             () => (int)Marshal.OffsetOf<NativeSidSettings>(nameof(NativeSidSettings.DacLeakage)) == 72,
             "DacLeakage at offset 72, so every pre-existing field keeps its offset");
+
+        r.Check("every managed import binds to an export of the loaded bridge", () =>
+        {
+            // The export script compares the header with the library and the
+            // handshake compares versions and sizes; nothing compared the managed
+            // imports with the exports. An import that is only called on a rare path
+            // (sidfp_last_create_error runs only when a player cannot be created)
+            // would have failed for the first time on a user's machine. The
+            // LibraryImport stubs call generated P/Invoke methods on the same class.
+            MethodInfo[] imports = typeof(SidFpNative)
+                .GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly)
+                .Where(method => (method.Attributes & MethodAttributes.PinvokeImpl) != 0)
+                .ToArray();
+            foreach (MethodInfo import in imports)
+                Marshal.Prelink(import);
+
+            Console.WriteLine($"          {imports.Length} imports bound");
+            return imports.Length == 27;
+        }, "all 27 imports, one per SIDFP_API export in sidfp_bridge.h, resolve without being called");
 
         r.Check("the tune-info struct still agrees field for field", () =>
         {

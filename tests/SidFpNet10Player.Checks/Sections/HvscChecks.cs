@@ -278,12 +278,11 @@ internal static class HvscChecks
             if (!Directory.Exists(folder))
                 CheckRunner.Skip("this HVSC has no DEMOS/Commodore folder");
 
-            string? tune = Directory.EnumerateFiles(folder, "*.sid").FirstOrDefault();
-            if (tune is null)
-                CheckRunner.Skip("DEMOS/Commodore holds no .sid file");
-
             using var player = new SidPlayer(env.Roms);
-            player.LoadSidFile(tune);
+            string? tune = FirstThatLoads(player, Directory.EnumerateFiles(folder, "*.sid"));
+            if (tune is null)
+                CheckRunner.Skip("DEMOS/Commodore holds no .sid file that loads with these ROMs");
+
             var metadata = HvscTuneMetadata.Load(tune, player.CurrentInfo, hvscRoot);
 
             // /DEMOS/Commodore/ carries a directory comment that applies to every tune
@@ -293,12 +292,11 @@ internal static class HvscChecks
 
         r.Check("changing subtune re-slices the loaded STIL entry instead of reloading it", () =>
         {
-            string? tune = Directory.EnumerateFiles(hvscRoot, "*.sid", SearchOption.AllDirectories).FirstOrDefault();
-            if (tune is null)
-                CheckRunner.Skip("the HVSC root holds no .sid file");
-
             using var player = new SidPlayer(env.Roms);
-            player.LoadSidFile(tune);
+            string? tune = FirstThatLoads(player, Directory.EnumerateFiles(hvscRoot, "*.sid", SearchOption.AllDirectories));
+            if (tune is null)
+                CheckRunner.Skip("the HVSC root holds no .sid file that loads with these ROMs");
+
             var metadata = HvscTuneMetadata.Load(tune, player.CurrentInfo, hvscRoot);
 
             // A full reload re-hashes the .sid and rescans both multi-megabyte
@@ -309,4 +307,23 @@ internal static class HvscChecks
             return Environment.TickCount64 - start < 250;
         }, "50 subtune changes complete in well under a second");
     }
+
+    /// <summary>
+    /// Loads the first of <paramref name="files"/> that <paramref name="player"/>
+    /// accepts. Without the ROMs a BASIC program is refused, and DEMOS/Commodore
+    /// starts with one.
+    /// </summary>
+    private static string? FirstThatLoads(SidPlayer player, IEnumerable<string> files) =>
+        files.FirstOrDefault(path =>
+        {
+            try
+            {
+                player.LoadSidFile(path);
+                return true;
+            }
+            catch (InvalidOperationException)
+            {
+                return false;
+            }
+        });
 }

@@ -19,51 +19,92 @@ internal static class AppChecks
         if (!r.Section("App logic", Needs.None))
             return;
 
-        r.Check("a cache file name falls back to the tune name when the MD5 is the '-' sentinel", () =>
+        r.Check("a WAV export is named after the tune, with part of its MD5 when it has one", () =>
         {
-            // The interop layer turns an empty native string into "-", so a test for
-            // emptiness never fired and every tune without an MD5 shared one cache file.
-            string folder = Path.Combine(Path.GetTempPath(), "cache");
+            // Exports were named by MD5 alone, so a folder of them said nothing about
+            // which was which. The interop layer turns an empty native string into
+            // "-", so the MD5 is validated rather than tested for emptiness.
+            string folder = Path.Combine(Path.GetTempPath(), "wav");
             SidTuneInfo noMd5 = SidTuneInfo.Empty with { CurrentSong = 2 };
-            SidTuneInfo withMd5 = SidTuneInfo.Empty with { Md5 = "0123456789abcdef0123456789abcdef", CurrentSong = 0 };
+            SidTuneInfo withMd5 = SidTuneInfo.Empty with { Md5 = "0123456789ABCDEF0123456789abcdef", CurrentSong = 0 };
+            // A long name is clipped, or the WAV and its .part file went past the
+            // path and name limits and K failed; a surrogate pair is not cut in half.
+            string clipped = Path.GetFileName(CacheFiles.WavPathFor($"/music/{new string('z', 300)}.sid", withMd5, folder));
+            string beforePair = Path.GetFileName(CacheFiles.WavPathFor($"/music/{new string('x', 63)}\U0001F3B5{new string('y', 200)}.sid", withMd5, folder));
             return CacheFiles.WavPathFor("/music/Some Tune.sid", noMd5, folder) == Path.Combine(folder, "Some Tune_song2.wav")
-                && CacheFiles.WavPathFor("/music/Some Tune.sid", withMd5, folder) == Path.Combine(folder, "0123456789abcdef0123456789abcdef_song1.wav")
+                && CacheFiles.WavPathFor("/music/Some Tune.sid", withMd5, folder) == Path.Combine(folder, "Some Tune_song1_01234567.wav")
+                && clipped == new string('z', CacheFiles.MaxStemLength) + "_song1_01234567.wav"
+                && beforePair == new string('x', 63) + "_song1_01234567.wav"
                 && !SongLengthDatabase.IsMd5("-") && !SongLengthDatabase.IsMd5("");
-        }, "the file name stands in for the '-' sentinel, a real hash is used as is, subtune 0 counts as 1");
+        }, "\"Some Tune_song2.wav\" without an MD5, \"Some Tune_song1_01234567.wav\" with one, subtune 0 counting as 1; a long name clipped to 64 units, short of a split surrogate pair");
 
         r.Check("a render that ends on its own is reported once, naming the WAV when there is one", () =>
         {
             AudioCacheInfo rendering = AudioCacheInfo.Empty with { Enabled = true, Rendering = true };
             var watcher = new CacheRenderWatcher();
 
-            watcher.Reset(rendering);
-            string? memory = watcher.Observe(rendering with { Rendering = false, Complete = true }, out Exception? e1);
-            string? again = watcher.Observe(rendering with { Rendering = false, Complete = true }, out _);
+            // Every ending is seen twice. The main loop observes on every refresh,
+            // so a watcher that reported the same ending again would put "WAV
+            // written" back over whatever the status said next, every half second.
+            (string? First, Exception? FirstFailure, bool Quiet) Twice(AudioCacheInfo before, AudioCacheInfo after)
+            {
+                watcher.Reset(before);
+                string? first = watcher.Observe(after, out Exception? firstFailure);
+                string? second = watcher.Observe(after, out Exception? secondFailure);
+                return (first, firstFailure, second is null && secondFailure is null);
+            }
 
-            watcher.Reset(rendering with { WavPath = "/tmp/x.wav" });
-            string? wav = watcher.Observe(rendering with { Rendering = false, Complete = true, WavPath = "/tmp/x.wav" }, out _);
-
-            watcher.Reset(rendering);
-            string? failed = watcher.Observe(rendering with { Rendering = false, LastResult = -96, LastError = "disk full" }, out Exception? e2);
-
-            watcher.Reset(rendering);
-            string? cancelled = watcher.Observe(rendering with { Rendering = false, LastResult = 1 }, out _);
+            var memory = Twice(rendering, rendering with { Rendering = false, Complete = true });
+            var wav = Twice(rendering with { WavPath = "/tmp/x.wav" }, rendering with { Rendering = false, Complete = true, WavPath = "/tmp/x.wav" });
+            var failed = Twice(rendering, rendering with { Rendering = false, LastResult = -96, LastError = "disk full" });
+            var cancelled = Twice(rendering, rendering with { Rendering = false, LastResult = 1 });
 
             // Exporting a cache that is already complete keeps it complete whatever
-            // happens to the file, so a failed or cancelled export must not read as written.
-            watcher.Reset(rendering with { Complete = true });
-            string? exportFailed = watcher.Observe(rendering with { Rendering = false, Complete = true, LastResult = -96, LastError = "disk full" }, out Exception? e3);
-            watcher.Reset(rendering with { Complete = true });
-            string? exportCancelled = watcher.Observe(rendering with { Rendering = false, Complete = true, LastResult = 1 }, out _);
+            // happens to the file, so a failed or cancelled export must not read as
+            // written. A render whose WAV write fails or is cancelled ends the same way.
+            var exportFailed = Twice(rendering with { Complete = true }, rendering with { Rendering = false, Complete = true, LastResult = -96, LastError = "disk full" });
+            var exportCancelled = Twice(rendering, rendering with { Rendering = false, Complete = true, LastResult = 1 });
 
-            return memory is not null && memory.StartsWith("PCM/WAV render complete", StringComparison.Ordinal) && e1 is null
-                && again is null
-                && wav is not null && wav.StartsWith("WAV written: /tmp/x.wav", StringComparison.Ordinal)
-                && failed is null && e2?.Message == "disk full"
-                && cancelled == "PCM/WAV render cancelled."
-                && exportFailed is null && e3?.Message == "disk full"
-                && exportCancelled == "PCM/WAV render cancelled.";
-        }, "complete, complete-with-WAV, failed and cancelled each produce their message once, exports of a complete cache included");
+            // A prerender finishing in the background is not news: its message
+            // replaced why the tune had changed, half a minute after the change.
+            return new[] { memory, wav, failed, cancelled, exportFailed, exportCancelled }.All(ending => ending.Quiet)
+                && memory.First is null && memory.FirstFailure is null
+                && wav.First is not null && wav.First.StartsWith("WAV written: /tmp/x.wav", StringComparison.Ordinal)
+                && failed.First is null && failed.FirstFailure?.Message == "disk full"
+                && cancelled.First == "PCM/WAV render cancelled."
+                && exportFailed.First is null && exportFailed.FirstFailure?.Message == "disk full"
+                && exportCancelled.First == "PCM/WAV render cancelled.";
+        }, "a WAV written, a failure and a cancel each reported once and never again, a memory-only completion not at all, failed and cancelled exports not as written");
+
+        r.Check("a settings save that cannot replace settings.json leaves no temporary file behind", () =>
+        {
+            // The temporary name is per process, so no later save reuses it: one left
+            // by a move that failed stayed for good, one more for every session.
+            string dir = Directory.CreateTempSubdirectory("sidfp-save-").FullName;
+            string? previous = Environment.GetEnvironmentVariable(AppConfigStore.ConfigDirectoryVariable);
+            Environment.SetEnvironmentVariable(AppConfigStore.ConfigDirectoryVariable, dir);
+            try
+            {
+                // A folder in its place makes the replace fail everywhere; a
+                // read-only file would only on Windows.
+                Directory.CreateDirectory(AppConfigStore.ConfigPath);
+                bool failed = false;
+                try
+                {
+                    AppConfigStore.Save(new AppConfiguration());
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    failed = true;
+                }
+                return failed && !Directory.EnumerateFiles(dir, "*.tmp").Any();
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable(AppConfigStore.ConfigDirectoryVariable, previous);
+                try { Directory.Delete(dir, recursive: true); } catch (IOException) { }
+            }
+        }, "the save throws, and the folder holds no *.tmp file");
 
         r.Check("dialog text wraps at spaces, splits words longer than a line, and expands tabs", () =>
         {
@@ -168,8 +209,48 @@ internal static class AppChecks
             return hints.Zip(hints.Skip(1)).All(pair => pair.First.Length > pair.Second.Length)
                 && hints.All(hint => hint.EndsWith("Q quit", StringComparison.Ordinal))
                 && hints[^1].Length <= 79
+                && hints.First(hint => hint.Length < 120) is string at120
+                && at120.Contains("+/- vol", StringComparison.Ordinal) && at120.Contains("K WAV", StringComparison.Ordinal) && at120.Contains("H root", StringComparison.Ordinal)
                 && notes.All(note => note.Length <= 79);
-        }, "hints widest first, each ending in \"Q quit\", the narrowest and every note at most 79 characters");
+        }, "hints widest first, each ending in \"Q quit\", the narrowest and every note at most 79 characters, volume, K and H shown at 120 columns");
+
+        r.Check("a status longer than one row continues on the second, and only what does not fit there is cut", () =>
+        {
+            // One 80-column row left about 70 columns for a message, and the save
+            // warning or skipped-files note after its first sentence fell off it.
+            string twoRows = string.Join(' ', Enumerable.Repeat("word", 25));
+            string tooLong = string.Join(' ', Enumerable.Repeat("word", 60));
+            var two = MainScreen.StatusLines(twoRows, width: 79, upperRow: 21, lowerRow: 22);
+            var one = MainScreen.StatusLines("Playing.", width: 79, upperRow: 21, lowerRow: 22);
+            var cut = MainScreen.StatusLines(tooLong, width: 79, upperRow: 21, lowerRow: 22);
+
+            // A path longer than a row, as most WAV paths are, used to start the
+            // second row on its own: the first held "WAV written:" and the end of
+            // the path was cut, in a message that fitted the two rows easily.
+            string written = @"WAV written: C:\Users\someone\AppData\Local\SidFpNet10Player\WAV\Commando_song1_0123abcd.wav (03:00.0).";
+            var path = MainScreen.StatusLines(written, width: 79, upperRow: 21, lowerRow: 22);
+            return two.Count == 2 && two[0].Row == 21 && two[1].Row == 22
+                && two[0].Line.StartsWith("Status  word", StringComparison.Ordinal) && two[1].Line.StartsWith("        word", StringComparison.Ordinal)
+                && two.Concat(cut).Concat(path).All(line => TextColumns.Width(line.Line) <= 79)
+                && one[0] == (21, string.Empty) && one[1] == (22, "Status  Playing.")
+                && cut[1].Line.EndsWith('…')
+                && path[0].Line["Status  ".Length..] + path[1].Line.TrimStart() == written;
+        }, "two rows with the label and an aligned continuation, one message on the lower row, an overlong one ending in \"…\", a long path continued from the first row whole");
+
+        r.Check("the File row puts the file name first, and the cache row shows a position only in cache mode", () =>
+        {
+            // The full path was clipped at the window edge, cutting off the name that
+            // PgDn and auto-advance change; and in live mode the cache row showed the
+            // cache cursor, a second playing position next to the Time row.
+            AudioCacheInfo cache = AudioCacheInfo.Empty with
+            {
+                Enabled = true, Complete = true, Rendered = TimeSpan.FromSeconds(120), Total = TimeSpan.FromSeconds(120), Position = TimeSpan.FromSeconds(70),
+            };
+            return MainScreen.FileText(Path.Combine("music", "deep", "Tune.sid")) == $"Tune.sid  in {Path.Combine("music", "deep")}"
+                && MainScreen.FileText(null) == "<none loaded>"
+                && cache.ToShortString() == "complete, live, rendered 02:00/02:00"
+                && (cache with { PlayingFromCache = true }).ToShortString() == "complete, cache-play at 01:10, rendered 02:00/02:00";
+        }, "\"Tune.sid  in music/deep\", and \"cache-play at 01:10\" only while the cache plays");
 
         r.Check("text is measured in terminal columns, so a row of wide characters cannot wrap", () =>
             TextColumns.Width("abc") == 3 && TextColumns.Width("日本語") == 6
@@ -393,7 +474,7 @@ internal static class AppChecks
                         && loaded.Contains("Settings not saved", StringComparison.Ordinal)
                         && toggled.Contains("Settings not saved", StringComparison.Ordinal)
                         && File.ReadAllText(path) == original
-                        && !File.Exists(path + ".tmp");
+                        && !Directory.EnumerateFiles(dir, "*.tmp").Any();
                 }
             }
             finally
@@ -428,8 +509,16 @@ internal static class AppChecks
 
             // M used to restart the tune from the stale cache cursor, 0:00 after every load.
             TimeSpan heard = session.Player.CurrentTime;
+            var handoff = System.Diagnostics.Stopwatch.StartNew();
             session.ToggleCacheSource();
             AudioCacheInfo inCache = session.Player.CacheInfo;
+            TimeSpan during = handoff.Elapsed;
+
+            // A cache that started over at 0:00 has played at most this long by now,
+            // so a switch that took about as long as what had been heard cannot tell
+            // the two apart.
+            if (during >= heard - TimeSpan.FromMilliseconds(400))
+                CheckRunner.Skip($"the switch took {during.TotalMilliseconds:0} ms of the {heard.TotalSeconds:0.00} s heard, so a restart would look the same");
 
             // X used to switch back to live as well, and to claim a cancel. With the
             // render finished, nothing is running for it to cancel.
@@ -440,24 +529,51 @@ internal static class AppChecks
             AudioCacheInfo afterX = session.Player.CacheInfo;
 
             string back = session.ToggleCacheSource();
-            Console.WriteLine($"          heard {heard.TotalSeconds:0.00} s, the cache took over at {inCache.Position.TotalSeconds:0.00} s");
-            return inCache.PlayingFromCache && (inCache.Position - heard).Duration() < TimeSpan.FromMilliseconds(400)
+            Console.WriteLine($"          heard {heard.TotalSeconds:0.00} s, the cache took over at {inCache.Position.TotalSeconds:0.00} s, read back {during.TotalMilliseconds:0} ms later");
+
+            // The cache plays on while the switch is made and read back, so on a busy
+            // machine it is that much further on, and a fixed 0.4 s either way would
+            // fail a handoff that was exact.
+            bool continued = inCache.Position >= heard - TimeSpan.FromMilliseconds(400)
+                && inCache.Position <= heard + during + TimeSpan.FromMilliseconds(400);
+            return inCache.PlayingFromCache && continued
                 && x == "No PCM cache render is running." && afterX.PlayingFromCache && session.RenderGeneration == generation
                 && !session.Player.CacheInfo.PlayingFromCache && back.StartsWith("Playback source: live", StringComparison.Ordinal);
-        }, "the cache takes over within 0.4 s of what was heard; X then changes nothing; M returns to live");
+        }, "the cache takes over within 0.4 s of what was heard, plus however long the switch took; X then changes nothing; M returns to live");
 
         r.Check("auto-advance moves on at the HVSC length: the next subtune, then the next file, then stops", () =>
         {
             (string root, string[] tunes) = Fixtures.ShortTuneCollection(env.Scratch, "advance", ["A.sid", "B.sid"], songs: 2, length: "0:01");
             using var session = new PlayerSession(new SidPlayer(env.Roms), new AppConfiguration { HvscRootFolder = root }, env.Roms);
+            var clock = System.Diagnostics.Stopwatch.StartNew();   // before the load, which starts the first song
             session.LoadTune(tunes[0]);
             session.SyncPlaybackState();
 
             // Four one-second songs; the margin is for a slow runner, where every
-            // load and prerender start takes a while.
-            List<string> events = PollFor(session, TimeSpan.FromSeconds(40), stopAfter: 4);
-            events.ForEach(e => Console.WriteLine($"          {e}"));
-            return events.Count == 4
+            // load and prerender start takes a while. Timed too: an advance that came
+            // early, on the rendered rather than the heard position say, would have
+            // cut every song short and still produced these four events in order.
+            // A song starts inside the poll that reports the end of the one before
+            // and ends inside the poll that reports its own end, so it played at
+            // most from the start of the one to the end of the other. Stamping a
+            // report when its poll returned failed on a busy machine, where the poll
+            // that loads the next song can take most of a second.
+            List<(string Message, TimeSpan Start, TimeSpan End)> timed = PollTimed(session, clock, TimeSpan.FromSeconds(40), stopAfter: 4);
+            timed.ForEach(e => Console.WriteLine($"          {e.Start.TotalSeconds,4:0.0}-{e.End.TotalSeconds:0.0} s  {e.Message}"));
+            if (timed.Count < 4)
+            {
+                // Said rather than skipped: a device starved by a busy machine and a
+                // render thread that stopped feeding it both look like a slow clock.
+                // The song began inside the last reporting poll, so this errs high.
+                TimeSpan songStart = timed.Count > 0 ? timed[^1].End : TimeSpan.Zero;
+                double rate = session.Player.CurrentTime.TotalSeconds / Math.Max(0.001, (clock.Elapsed - songStart).TotalSeconds);
+                Console.WriteLine($"          {timed.Count} of 4 events; the song being heard played at {rate:P0} of real time, playing {session.Player.IsPlaying}");
+            }
+            List<string> events = timed.Select(e => e.Message).ToList();
+            bool paced = timed.Count == 4
+                && timed[0].End >= TimeSpan.FromSeconds(0.8)
+                && timed.Zip(timed.Skip(1)).All(pair => pair.Second.End - pair.First.Start >= TimeSpan.FromSeconds(0.8));
+            return paced && events.Count == 4
                 && events[0].Contains("Subtune 2 of 2", StringComparison.Ordinal)
                 && events[1].Contains("B.sid", StringComparison.Ordinal)
                 && events[2].Contains("Subtune 2 of 2", StringComparison.Ordinal)
@@ -546,6 +662,103 @@ internal static class AppChecks
                 && session.CurrentFile == tunes[1] && session.Player.IsPlaying;
         }, "the failure is named and B.sid plays next");
 
+        r.Check("auto-advance plays the subtunes below a tune's default song before it moves on", () =>
+        {
+            // It counted upward from the default song and then went to the next file,
+            // so a tune whose default is 12 of 13 never had 1 to 11 played.
+            (string root, string[] tunes) = Fixtures.ShortTuneCollection(env.Scratch, "wrap", ["A.sid", "B.sid"], songs: 3, length: "0:01",
+                content: i => i == 0 ? Fixtures.SilentPsid(songs: 3, startSong: 2) : null);
+            using var session = new PlayerSession(new SidPlayer(env.Roms), new AppConfiguration { HvscRootFolder = root }, env.Roms);
+            session.LoadTune(tunes[0]);
+            bool startedOnDefault = session.Player.CurrentInfo.CurrentSong == 2;
+            session.SyncPlaybackState();
+
+            List<string> events = PollFor(session, TimeSpan.FromSeconds(30), stopAfter: 3);
+            events.ForEach(e => Console.WriteLine($"          {e}"));
+            return startedOnDefault && events.Count == 3
+                && events[0].Contains("Subtune 3 of 3", StringComparison.Ordinal)
+                && events[1].Contains("Subtune 1 of 3", StringComparison.Ordinal)
+                && events[2].Contains("B.sid", StringComparison.Ordinal);
+        }, "from the default subtune 2: subtune 3, then 1, then the next file");
+
+        r.Check("a subtune picked with N or P starts auto-advance's round of the file", () =>
+        {
+            // The round ended on getting back to the default song, so P from the
+            // default 2 played subtune 1 and then left the file: 2 and 3 never played.
+            (string root, string[] tunes) = Fixtures.ShortTuneCollection(env.Scratch, "picked", ["A.sid", "B.sid"], songs: 3, length: "0:01",
+                content: i => i == 0 ? Fixtures.SilentPsid(songs: 3, startSong: 2) : null);
+            using var session = new PlayerSession(new SidPlayer(env.Roms), new AppConfiguration { HvscRootFolder = root }, env.Roms);
+            session.LoadTune(tunes[0]);
+            session.StepSubtune(-1);
+            bool picked = session.Player.CurrentInfo.CurrentSong == 1;
+            session.SyncPlaybackState();
+
+            List<string> events = PollFor(session, TimeSpan.FromSeconds(30), stopAfter: 3);
+            events.ForEach(e => Console.WriteLine($"          {e}"));
+            return picked && events.Count == 3
+                && events[0].Contains("Subtune 2 of 3", StringComparison.Ordinal)
+                && events[1].Contains("Subtune 3 of 3", StringComparison.Ordinal)
+                && events[2].Contains("B.sid", StringComparison.Ordinal);
+        }, "from subtune 1, picked with P below the default 2: subtune 2, then 3, then the next file");
+
+        r.Check("PgDn and PgUp from a tune whose file has gone go to its old neighbours", () =>
+        {
+            // The loaded file was no longer in the listing, so PgDn went back to the
+            // folder's first file and auto-advance took it for the end of the folder.
+            (string root, string[] tunes) = Fixtures.ShortTuneCollection(env.Scratch, "gone", ["A.sid", "B.sid", "C.sid"], songs: 1, length: "0:30");
+            byte[] middle = File.ReadAllBytes(tunes[1]);
+            using var session = new PlayerSession(new SidPlayer(env.Roms), new AppConfiguration { HvscRootFolder = root }, env.Roms);
+
+            session.LoadTune(tunes[1]);
+            File.Delete(tunes[1]);
+            session.StepFile(+1);
+            bool forward = session.CurrentFile == tunes[2];
+
+            File.WriteAllBytes(tunes[1], middle);
+            session.LoadTune(tunes[1]);
+            File.Delete(tunes[1]);
+            session.StepFile(-1);
+            bool back = session.CurrentFile == tunes[0];
+            return forward && back;
+        }, "with B.sid deleted while it played, PgDn loads C.sid and PgUp loads A.sid");
+
+        r.Check("auto-advance waits for a WAV export that is running, then says how the export ended", () =>
+        {
+            // Moving on discards the cache and the export with it. A long render to a
+            // file in the scratch folder stands in for K, which writes to LocalAppData.
+            (string root, string[] tunes) = Fixtures.ShortTuneCollection(env.Scratch, "export-wait", ["A.sid", "B.sid"], songs: 1, length: "0:01");
+            using var session = new PlayerSession(new SidPlayer(env.Roms), new AppConfiguration { HvscRootFolder = root }, env.Roms);
+            session.LoadTune(tunes[0]);
+            session.SyncPlaybackState();
+            session.Player.StartCacheRender(TimeSpan.FromMinutes(5), Path.Combine(env.Scratch, "wait.wav"));
+
+            List<string> waiting = PollFor(session, TimeSpan.FromSeconds(4), stopAfter: 2);
+            bool held = waiting.Count == 1
+                && waiting[0].Contains("Moving on once the WAV export has finished", StringComparison.Ordinal)
+                && session.CurrentFile == tunes[0];
+
+            session.Player.CancelCacheRender();
+            List<string> after = PollFor(session, TimeSpan.FromSeconds(5), stopAfter: 1);
+            waiting.Concat(after).ToList().ForEach(e => Console.WriteLine($"          {e}"));
+            return held && after.Count == 1
+                && after[0].StartsWith("WAV export cancelled.", StringComparison.Ordinal)
+                && after[0].Contains("B.sid", StringComparison.Ordinal);
+        }, "one waiting message with A still loaded; after the cancel, \"WAV export cancelled. End of song ... Now B.sid.\"");
+
+        r.Check("a seek that reaches the end of a finished cache ends the song instead of restarting it", () =>
+        {
+            (string root, string[] tunes) = Fixtures.ShortTuneCollection(env.Scratch, "seek-end", ["A.sid"], songs: 1, length: "0:03");
+            using var session = new PlayerSession(new SidPlayer(env.Roms), new AppConfiguration { HvscRootFolder = root, AutoAdvance = false }, env.Roms);
+            session.LoadTune(tunes[0]);
+            if (!Fixtures.WaitWhileRendering(session.Player, TimeSpan.FromSeconds(60)).Complete)
+                return false;
+
+            session.Seek(+1);
+            Thread.Sleep(300);
+            Console.WriteLine($"          playing {session.Player.IsPlaying} at {session.Player.CurrentTime.TotalSeconds:0.00} s");
+            return !session.Player.IsPlaying && session.Player.CurrentTime >= TimeSpan.FromSeconds(2.9);
+        }, "stopped at the 3-second end, not playing again from 0:00");
+
         r.Check("a tune that crashes the emulated CPU partway through is reported, not shown as a pause", () =>
         {
             // The render thread stopped playback on a libsidplayfp failure and the
@@ -580,15 +793,24 @@ internal static class AppChecks
     }
 
     /// <summary>Polls the session as the main loop does, collecting what it reports.</summary>
-    private static List<string> PollFor(PlayerSession session, TimeSpan timeout, int stopAfter)
+    private static List<string> PollFor(PlayerSession session, TimeSpan timeout, int stopAfter) =>
+        PollTimed(session, System.Diagnostics.Stopwatch.StartNew(), timeout, stopAfter).Select(e => e.Message).ToList();
+
+    /// <summary>
+    /// Polls as the main loop does, stamping each report with when its poll began
+    /// and returned on <paramref name="clock"/>; <paramref name="timeout"/> counts
+    /// from this call.
+    /// </summary>
+    private static List<(string Message, TimeSpan Start, TimeSpan End)> PollTimed(PlayerSession session, System.Diagnostics.Stopwatch clock, TimeSpan timeout, int stopAfter)
     {
-        List<string> events = new();
-        var clock = System.Diagnostics.Stopwatch.StartNew();
-        while (clock.Elapsed < timeout && events.Count < stopAfter)
+        List<(string, TimeSpan, TimeSpan)> events = new();
+        TimeSpan deadline = clock.Elapsed + timeout;
+        while (clock.Elapsed < deadline && events.Count < stopAfter)
         {
             Thread.Sleep(40);
+            TimeSpan start = clock.Elapsed;
             if (session.Poll() is string message)
-                events.Add(message);
+                events.Add((message, start, clock.Elapsed));
         }
         return events;
     }

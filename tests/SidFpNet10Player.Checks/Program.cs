@@ -26,8 +26,6 @@ using SidFpNet10Player.Interop;
 // the override, so an inherited SIDFP_CONFIG_DIR resolves the same way.
 string realConfig = AppConfigStore.ConfigPath;
 DateTime? realConfigStamp = File.Exists(realConfig) ? File.GetLastWriteTimeUtc(realConfig) : null;
-string configSandbox = Directory.CreateTempSubdirectory("sidfp-checks-config-").FullName;
-Environment.SetEnvironmentVariable(AppConfigStore.ConfigDirectoryVariable, configSandbox);
 
 // Strict, because a mistake used to run the wrong thing quietly: "--only --no-roms"
 // took the option as the filter, and a second --only value became the tune path.
@@ -55,6 +53,12 @@ for (int i = 0; i < args.Length; i++)
         rest.Add(args[i]);
     }
 }
+
+// After the arguments, so a command-line error leaves no empty sandbox behind:
+// the cleanup below is only registered once the run goes ahead. Nothing above
+// touches the configuration.
+string configSandbox = Directory.CreateTempSubdirectory("sidfp-checks-config-").FullName;
+Environment.SetEnvironmentVariable(AppConfigStore.ConfigDirectoryVariable, configSandbox);
 
 TestEnv env = TestEnv.Discover(rest, configSandbox, realConfig, realConfigStamp);
 AppDomain.CurrentDomain.ProcessExit += (_, _) =>

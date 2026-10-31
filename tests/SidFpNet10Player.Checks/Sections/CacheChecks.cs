@@ -87,6 +87,30 @@ internal static class CacheChecks
             return info.Complete && info.RenderedSamples > 0 && string.IsNullOrEmpty(info.WavPath);
         }, "the cache fills, and no WAV path is reported");
 
+        r.Check("a WAV that cannot be written loses only the file: the rendered cache stays complete and is written from memory next time", () =>
+        {
+            // The render's samples went with a failed or cancelled write, so a WAV
+            // that could not be created, or X or K during the write, cost the whole
+            // cache: M and the seek keys stopped working and K rendered it again.
+            string blocker = Path.Combine(env.Scratch, "not-a-folder");
+            File.WriteAllText(blocker, "");
+            using var player = new SidPlayer(env.Roms);
+            player.LoadSidFile(env.TunePath);
+            player.StartCacheRender(TimeSpan.FromSeconds(2), Path.Combine(blocker, "x.wav"));
+            AudioCacheInfo failed = Fixtures.WaitWhileRendering(player, TimeSpan.FromSeconds(60));
+            Console.WriteLine($"          result {failed.LastResult}: {failed.LastError}");
+
+            // A complete cache is exported from memory, complete from the first look.
+            string wav = Path.Combine(env.Scratch, "retry.wav");
+            player.StartCacheRender(TimeSpan.FromSeconds(2), wav);
+            bool fromMemory = player.CacheInfo.Complete;
+            AudioCacheInfo written = Fixtures.WaitWhileRendering(player, TimeSpan.FromSeconds(60));
+
+            return failed.LastResult < 0 && failed.LastError.Length > 0
+                && failed.Complete && string.IsNullOrEmpty(failed.WavPath)
+                && fromMemory && written.LastResult == 0 && written.WavPath == wav && File.Exists(wav);
+        }, "the export fails with its reason and names no file; the cache stays complete, and the next K writes it from memory");
+
         r.Check("Space plays a PCM cache again once it has played to its end", () =>
         {
             // play() never rewound an exhausted cursor, so the first callback ended
@@ -145,6 +169,39 @@ internal static class CacheChecks
                 && done.Complete && done.LastResult == 0 && done.WavPath == wav && done.PlayingFromCache
                 && written && !other.Complete;
         }, "playing from the complete cache throughout, the WAV holds exactly its samples, and a new length re-renders");
+
+        r.Check("K while the prerender runs lets that render write the WAV, keeping its samples and cache playback", () =>
+        {
+            // The export used to cancel the identical render in progress and start it
+            // over, discarding what was rendered and, while it was playing, dropping
+            // playback back to wherever the live engine had stopped.
+            string tune = Path.Combine(env.Scratch, "attach.sid");
+            File.WriteAllBytes(tune, Fixtures.AudiblePsid());
+            using var player = new SidPlayer(env.Roms);
+            player.LoadSidFile(tune);
+            player.StartCacheRender(TimeSpan.FromSeconds(20), wavPath: null);
+
+            DateTime deadline = DateTime.UtcNow.AddSeconds(30);
+            while (player.CacheInfo.RenderedSamples < 96_000 && DateTime.UtcNow < deadline)
+                Thread.Sleep(10);
+            player.SeekCache(TimeSpan.FromMilliseconds(200));
+            player.SetCachePlayback(true);
+            player.Play();
+
+            AudioCacheInfo before = player.CacheInfo;
+            if (!before.Rendering)
+                CheckRunner.Skip("the prerender finished before an export could be attached to it");
+
+            string wav = Path.Combine(env.Scratch, "attached.wav");
+            player.StartCacheRender(TimeSpan.FromSeconds(20), wav);
+            AudioCacheInfo after = player.CacheInfo;
+            AudioCacheInfo done = Fixtures.WaitWhileRendering(player, TimeSpan.FromSeconds(120));
+            bool written = File.Exists(wav) && new FileInfo(wav).Length == 44 + (long)done.RenderedSamples * sizeof(short);
+
+            Console.WriteLine($"          {before.RenderedSamples} samples before, {after.RenderedSamples} after, {done.RenderedSamples} at the end");
+            return after.Rendering && after.PlayingFromCache && after.RenderedSamples >= before.RenderedSamples && after.WavPath == wav
+                && done.Complete && done.LastResult == 0 && done.WavPath == wav && written;
+        }, "still rendering, still playing from the cache with every sample kept, then complete with the whole cache in the WAV");
 
         r.Check("a cancelled WAV export leaves the file that was there before untouched", () =>
         {

@@ -80,9 +80,15 @@ Q/Esc      quit
 
 The Time row shows the song's HVSC length after the clock when the database has
 one. With auto-advance on, which is the default, a song that reaches that length
-moves on to the next subtune, then to the next file in its folder that loads, and
-playback stops after the last one. Songs without a known length play until they
-are stopped. `A` turns it off, and the choice is saved.
+moves on to the next subtune, round past the last one to those before the song
+the file started on (its default, or the one picked with N or P), then to the
+next file in its folder that loads, and playback stops after the last one.
+Songs without a known length play until they are stopped, and the State row
+says so. A WAV export still being written when its song ends is finished before
+moving on. `A` turns it off, and the choice is saved.
+
+Messages appear on the status line above the key hints. A window of 21 rows or
+more gives the status two lines, so a long message wraps instead of being cut off.
 
 `M` switches to the PCM cache at the position you are hearing. Going back to live
 emulation resumes where the live engine was when the cache took over, because the
@@ -113,6 +119,11 @@ chargen-901225-01.bin
 ```
 
 The code also accepts common `kernal`, `basic`, `chargen`, `.bin`, and `.rom` variants, but it does not probe VICE/MSYS2/system paths anymore.
+
+Without ROMs libsidplayfp plays PSID tunes on its built-in KERNAL replacement.
+Tunes that are C64 BASIC programs, about 400 in HVSC, need the real KERNAL and
+BASIC ROMs: without them the load is refused with a message naming the two
+files, and whatever was playing carries on.
 
 Do not redistribute Commodore ROMs unless you have the rights to do so.
 
@@ -309,7 +320,9 @@ of the app itself.
 package, and refuses to package if the native bridge is older than its sources.
 A GitHub Actions workflow runs the Linux build, with compiler warnings as errors
 and the export table checked against `sidfp_bridge.h`, and then the checks, on
-pushes to main or master, on pull requests, and when started by hand.
+pushes to main or master, on pull requests, and when started by hand. The job
+is limited to 30 minutes and the checks to 15, so a hang fails the run instead
+of holding a runner for GitHub's six-hour default.
 
 The screen itself is checked with `scripts/tui-drive.sh`, which runs the real app
 in a tmux pty at a chosen size, sends keys to it, and prints what it actually
@@ -329,12 +342,13 @@ only managed version to keep current is the .NET SDK itself.
 
 ## Notes
 
-- The realtime audio callback stays native. In live mode it does no locking, allocation or emulation: a render thread fills a lock-free ring buffer and the callback only copies out of it, so a UI frame can never stall the audio device. In PCM-cache mode it copies from the prerendered buffer under the cache's mutex, which the UI and the render worker only ever hold briefly. Underruns are counted in live mode and shown on the debug line.
+- The realtime audio callback stays native. In live mode it does no locking, allocation or emulation: a render thread fills a lock-free ring buffer and the callback only copies out of it, so a UI frame can never stall the audio device. In PCM-cache mode it copies from the prerendered buffer under the cache's mutex, which the UI and the render worker only ever hold briefly. Underruns are counted in live mode and shown on the debug line. Once the device has about half a second in hand, the render thread pauses between chunks, so the clock and the debug line, which share its lock, keep updating while it refills the buffer after a load.
+- If no audio device can be opened, miniaudio's null backend plays silently in real time. Every start of playback tries the real backends again, and a device that fails to start, for example after the Windows Audio service or the PulseAudio or PipeWire server restarted, is reopened and started once more.
 - When live emulation fails, for example on a tune that runs into an illegal opcode, the audio already rendered plays out first, and the status line then says what failed instead of showing a silent pause.
 - Loading a file libsidplayfp cannot read leaves the tune that is playing loaded and playing, with its PCM cache. Only a file that parses but then fails to start in the engine unloads it.
 - The main TUI uses fixed-position drawing to avoid scroll/flicker.
 - The configuration screen exposes the current runtime libsidplayfp/ReSIDfp options wired through the native bridge.
-- Loading a tune prerenders it into memory so `M` and `←/→` work immediately. `K` additionally writes a WAV and tells you where; nothing is written to disk otherwise. When the prerender is already complete, `K` writes it out as it is, without rendering again or interrupting cache playback. A WAV is written beside its final name and only replaces an existing file once it is complete.
+- Loading a tune prerenders it into memory so `M` and `←/→` work immediately. `K` additionally writes a WAV and tells you where; nothing is written to disk otherwise. WAVs go to `SidFpNet10Player/WAV` in the local application-data folder, named `<tune>_song<n>_<first 8 MD5 digits>.wav`. When the prerender is already complete, `K` writes it out as it is, without rendering again or interrupting cache playback; while it is still running, `K` has that render write the WAV when it finishes instead of starting over. A WAV is written beside its final name and only replaces an existing file once it is complete, and an export that is cancelled or cannot be written loses only the file: the rendered cache stays complete. Long file names are cut to 64 characters in the WAV name. Loading another tune, changing subtune or applying settings cancels an export in progress, and the status line says so.
 - The bridge and the managed app share a settings struct passed by raw pointer, so they must be rebuilt together. `sidfp_abi_version` plus a struct-size check make a mismatch fail at startup with a clear message instead of corrupting memory.
 - miniaudio is pinned to tag `0.11.25`. A branch ref made every CMake configure hit the network and fail when offline.
 - A `.sid` file is untrusted input. Its header strings reach the screen, so every control character is replaced before anything is drawn; otherwise a crafted tune could clear the terminal, recolour it or rewrite its title. Files larger than 1 MB are refused by length without being read, since libsidplayfp caps a tune at 65662 bytes.

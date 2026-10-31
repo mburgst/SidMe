@@ -28,9 +28,9 @@ internal static class Fixtures
     /// A valid, playable, silent PSID with two subtunes: init at $1000 and play at
     /// $1003 are both RTS. Stands in for a real tune where none is available.
     /// </summary>
-    public static byte[] SilentPsid(int songs = 2)
+    public static byte[] SilentPsid(int songs = 2, int startSong = 1)
     {
-        byte[] tune = Psid(songs: songs, startSong: 1, load: 0x1000, payload: 64);
+        byte[] tune = Psid(songs: songs, startSong: startSong, load: 0x1000, payload: 64);
         tune[0x7c] = 0x60;       // $1000 RTS (init)
         tune[0x7c + 3] = 0x60;   // $1003 RTS (play)
         return tune;
@@ -92,6 +92,23 @@ internal static class Fixtures
             0x60,               //             RTS
         ];
         code.CopyTo(tune, 0x7c);
+        return tune;
+    }
+
+    /// <summary>
+    /// An RSID with the C64 BASIC flag: load address $0801 in the data, init, play
+    /// and speed zero as the format requires, and the program 10 GOTO 10.
+    /// libsidplayfp runs it through the BASIC interpreter, which needs the real
+    /// KERNAL and BASIC ROMs.
+    /// </summary>
+    public static byte[] BasicRsid()
+    {
+        byte[] tune = Psid(songs: 1, startSong: 1, load: 0, payload: 12, magic: "RSID");
+        BinaryPrimitives.WriteUInt16BigEndian(tune.AsSpan(10), 0);        // init
+        BinaryPrimitives.WriteUInt16BigEndian(tune.AsSpan(12), 0);        // play
+        BinaryPrimitives.WriteUInt16BigEndian(tune.AsSpan(0x76), 0x0002); // flags: C64 BASIC
+        byte[] program = [0x01, 0x08, 0x09, 0x08, 0x0A, 0x00, 0x89, 0x31, 0x30, 0x00, 0x00, 0x00];
+        program.CopyTo(tune, 0x7c);
         return tune;
     }
 

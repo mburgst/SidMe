@@ -84,6 +84,41 @@ internal static class MalformedInputChecks
             }
         }, "each case throws InvalidOperationException or InvalidDataException promptly, and the player then plays a real tune");
 
+        r.Check("a BASIC tune is refused without the ROMs it needs, naming them, and the playing tune is kept", () =>
+        {
+            // libsidplayfp has no stand-in for the BASIC ROM: without the image the
+            // bank held uninitialised memory, and the tune played that as garbage or
+            // silence under a running clock. 402 HVSC tunes are BASIC programs.
+            string basic = Path.Combine(env.Scratch, "basic.sid");
+            File.WriteAllBytes(basic, Fixtures.BasicRsid());
+            string playing = Path.Combine(env.Scratch, "playing.sid");
+            File.WriteAllBytes(playing, Fixtures.AudiblePsid());
+
+            using var bare = new SidPlayer(new RomSet(null, null, null, "(none)"));
+            bare.LoadSidFile(playing);
+            bare.Play();
+            string? refusal = null;
+            try
+            {
+                bare.LoadSidFile(basic);
+            }
+            catch (InvalidOperationException ex)
+            {
+                refusal = ex.Message;
+            }
+            bool kept = bare.HasTune && bare.IsPlaying && bare.CurrentInfo.Format.Contains("PSID", StringComparison.Ordinal);
+            Console.WriteLine($"          without ROMs: {refusal}");
+
+            // With the ROMs it loads like any other tune.
+            if (!(env.Roms.HasKernal && env.Roms.HasBasic))
+                return refusal is not null && refusal.Contains("BASIC ROMs", StringComparison.Ordinal) && kept;
+
+            using var equipped = new SidPlayer(env.Roms);
+            equipped.LoadSidFile(basic);
+            return refusal is not null && refusal.Contains("BASIC ROMs", StringComparison.Ordinal) && kept
+                && equipped.CurrentInfo.Compatibility == "BASIC";
+        }, "refused with a message naming the BASIC ROMs while the PSID keeps playing; loaded normally where the ROMs exist");
+
         r.Check("tune metadata cannot drive the terminal with escape sequences", () =>
         {
             // PSID title/author/released are 32 raw bytes that libsidplayfp passes through

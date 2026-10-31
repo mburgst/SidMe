@@ -18,6 +18,10 @@ concurrency:
 jobs:
   linux:
     runs-on: ubuntu-latest
+    # A full run takes minutes, a cold library bootstrap a few more. Without a
+    # bound a hang in the bridge, a deadlock on teardown say, held the runner for
+    # GitHub's six-hour default with no failing line.
+    timeout-minutes: 30
 
     steps:
       - uses: actions/checkout@v7
@@ -66,4 +70,5 @@ jobs:
       # used to accept exit 2, and the runner exited 2 before its first check
       # whenever the ROMs were missing, so it never checked anything.)
       - name: Checks
+        timeout-minutes: 15
         run: dotnet run --project tests/SidFpNet10Player.Checks -c Debug --no-build

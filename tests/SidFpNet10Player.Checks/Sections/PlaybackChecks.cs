@@ -19,22 +19,73 @@ internal static class PlaybackChecks
         if (!r.Section("Live playback", Needs.Player))
             return;
 
-        r.Check("play starts, the device callback runs, and the clock advances", () =>
+        r.Check("play starts, the device callback runs, and the clock advances no faster than real time", () =>
         {
             using var player = new SidPlayer(env.Roms);
             player.LoadSidFile(env.TunePath);
+            var sincePlay = System.Diagnostics.Stopwatch.StartNew();
             player.Play();
 
             AudioDebugInfo first = player.AudioDebug;
             Thread.Sleep(600);
             AudioDebugInfo later = player.AudioDebug;
 
+            // The heard clock can lead wall time by a device period at most. Without
+            // the ring's lead subtracted it would run over a second ahead, and on CI,
+            // where the drift check is skipped, nothing else would notice.
+            TimeSpan heard = player.CurrentTime;
+            TimeSpan wall = sincePlay.Elapsed;
+            Console.WriteLine($"          heard {heard.TotalSeconds:0.00} s after {wall.TotalSeconds:0.00} s");
+
             if (!player.IsPlaying) return false;
             if (later.CallbackCount <= first.CallbackCount) return false;
             if (later.RenderChunkCount == 0) return false;
-            if (player.CurrentTime <= TimeSpan.Zero) return false;
+            if (heard <= TimeSpan.Zero || heard > wall + TimeSpan.FromMilliseconds(300)) return false;
             return string.IsNullOrEmpty(later.LastError);
-        }, "IsPlaying true, callback and chunk counters rising, CurrentTime above zero, no native error");
+        }, "IsPlaying true, counters rising, CurrentTime above zero and within 0.3 s of wall time, no native error");
+
+        r.Check("what reaches the device is audible, follows the volume, and comes from the cache in cache mode", () =>
+        {
+            // Every other playback check counts callbacks and chunks. The device path,
+            // ring, callback and volume scaling, could send silence and pass them all.
+            string tune = Path.Combine(env.Scratch, "peak.sid");
+            File.WriteAllBytes(tune, Fixtures.AudiblePsid());
+            using var player = new SidPlayer(env.Roms);
+            player.LoadSidFile(tune);
+            player.Play();
+            Thread.Sleep(400);
+            int live = player.AudioDebug.OutputPeak;
+
+            player.SetVolume(0f);
+            Thread.Sleep(150);
+            int muted = player.AudioDebug.OutputPeak;
+            player.SetVolume(1f);
+
+            player.StartCacheRender(TimeSpan.FromSeconds(2), wavPath: null);
+            if (!Fixtures.WaitForCache(player, TimeSpan.FromSeconds(60)).Complete)
+                return false;
+
+            // Stopped first, which empties the live ring: still holding a second of
+            // the same note, it let a device that ignored cache mode pass. And the
+            // cache's own position has to move while it is heard.
+            player.Stop();
+            player.SeekCache(TimeSpan.FromMilliseconds(500));
+            player.SetCachePlayback(true);
+            player.Play();
+            Thread.Sleep(150);
+            int cached = player.AudioDebug.OutputPeak;
+            AudioCacheInfo fromCache = player.CacheInfo;
+
+            // No callback runs after the device stops to clear it, so a paused
+            // player went on showing the level of its last block.
+            player.Pause();
+            int paused = player.AudioDebug.OutputPeak;
+
+            Console.WriteLine($"          peak live {live}, at volume 0 {muted}, from the cache {cached} at {fromCache.Position.TotalSeconds:0.00} s, paused {paused}");
+            return live > 1000 && muted == 0 && cached > 1000
+                && fromCache.PlayingFromCache && fromCache.Position > TimeSpan.FromMilliseconds(500)
+                && paused == 0;
+        }, "a peak above 1000 live and from the cache, whose position moves meanwhile, and exactly 0 at volume 0 and once paused");
 
         r.Check("polling the UI properties while playing does not stall or fault the audio thread", () =>
         {
