@@ -20,7 +20,16 @@ internal enum OptionScope
 
     /// <summary>A ReSIDfp tunable that only exists from libsidplayfp 3.1.</summary>
     ReSidFp31,
+
+    /// <summary>A ReSIDfp tunable that only exists from libsidplayfp 3.2.</summary>
+    ReSidFp32,
+
+    /// <summary>The 6581 caps: two of them work everywhere, 330pF only from libsidplayfp 3.2.</summary>
+    Caps6581,
 }
+
+/// <summary>Which ReSIDfp tunables the loaded bridge was built with.</summary>
+internal readonly record struct TunableSupport(bool ReSidFp31, bool ReSidFp32);
 
 /// <summary>One row of the configuration screen.</summary>
 /// <param name="Change">Returns a copy with the value stepped by delta (-1 or +1).</param>
@@ -31,7 +40,7 @@ internal sealed record ConfigOption(
     OptionScope Scope = OptionScope.Any)
 {
     /// <summary>The note after the value that says when the option does nothing.</summary>
-    public string Suffix(SidPlaybackSettings s, bool tunablesCompiledIn)
+    public string Suffix(SidPlaybackSettings s, TunableSupport support)
     {
         bool sidLite = s.EmulationEngine == 1;
         return Scope switch
@@ -39,7 +48,11 @@ internal sealed record ConfigOption(
             OptionScope.IgnoredBySidLite => sidLite ? "  (ignored by SIDLite)" : string.Empty,
             OptionScope.ReSidFp => sidLite ? "  (ignored by SIDLite)" : "  (ReSIDfp only)",
             OptionScope.ReSidFp31 => sidLite ? "  (ignored by SIDLite)"
-                : tunablesCompiledIn ? "  (ReSIDfp only)" : "  (needs libsidplayfp 3.1+)",
+                : support.ReSidFp31 ? "  (ReSIDfp only)" : "  (needs libsidplayfp 3.1+)",
+            OptionScope.ReSidFp32 => sidLite ? "  (ignored by SIDLite)"
+                : support.ReSidFp32 ? "  (ReSIDfp only)" : "  (needs libsidplayfp 3.2+)",
+            OptionScope.Caps6581 => sidLite ? "  (ignored by SIDLite)"
+                : s.Caps6581 == 2 && !support.ReSidFp32 ? "  (needs libsidplayfp 3.2+)" : "  (ReSIDfp only)",
             _ => string.Empty,
         };
     }
@@ -106,10 +119,10 @@ internal static class ConfigOptions
             s => FormatUnit(s.Filter8580Curve),
             (s, d) => s with { Filter8580Curve = StepUnit(s.Filter8580Curve, d) },
             OptionScope.ReSidFp),
-        new("Old 6581 2200pF caps",
-            s => OnOff(s.EnableOld6581Caps),
-            (s, _) => s with { EnableOld6581Caps = !s.EnableOld6581Caps },
-            OptionScope.ReSidFp),
+        new("6581 filter caps",
+            s => SettingsLabels.Pick(SettingsLabels.Caps6581, s.Caps6581),
+            (s, d) => s with { Caps6581 = Wrap(s.Caps6581 + d, SettingsLabels.Caps6581.Length) },
+            OptionScope.Caps6581),
         new("Combined waveforms",
             s => SettingsLabels.Pick(SettingsLabels.CombinedWaveforms, s.CombinedWaveformsStrength),
             (s, d) => s with { CombinedWaveformsStrength = Wrap(s.CombinedWaveformsStrength + d, SettingsLabels.CombinedWaveforms.Length) },
@@ -126,6 +139,10 @@ internal static class ConfigOptions
             s => FormatUnit(s.DcbRes),
             (s, d) => s with { DcbRes = StepUnit(s.DcbRes, d) },
             OptionScope.ReSidFp31),
+        new("Background noise",
+            s => $"{s.NoiseLevel} of {SidPlaybackSettings.MaxNoiseLevel}",
+            (s, d) => s with { NoiseLevel = Math.Clamp(s.NoiseLevel + d, SidPlaybackSettings.MinNoiseLevel, SidPlaybackSettings.MaxNoiseLevel) },
+            OptionScope.ReSidFp32),
     ];
 
     /// <summary>

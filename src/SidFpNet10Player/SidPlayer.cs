@@ -52,6 +52,13 @@ public sealed class SidPlayer : IDisposable
     public static bool HasReSidFp31Tunables { get; private set; }
 
     /// <summary>
+    /// True when the loaded bridge was built against libsidplayfp 3.2 or newer, so
+    /// the 330pF 6581 caps and the noise level reach ReSIDfp. Older bridges play
+    /// 330pF as 470pF and ignore the noise level.
+    /// </summary>
+    public static bool HasReSidFp32Tunables { get; private set; }
+
+    /// <summary>
     /// Catches a stale sidfpbridge next to the executable. The settings struct is
     /// passed by raw pointer with no length, so a mismatched build would read past
     /// the end of the managed struct and misbehave in ways nothing reports.
@@ -64,7 +71,6 @@ public sealed class SidPlayer : IDisposable
         {
             abi = SidFpNative.sidfp_abi_version();
             nativeSize = SidFpNative.sidfp_settings_size();
-            HasReSidFp31Tunables = SidFpNative.sidfp_has_residfp31_tunables() != 0;
         }
         catch (EntryPointNotFoundException ex)
         {
@@ -81,6 +87,12 @@ public sealed class SidPlayer : IDisposable
                 $"this build expects version {SidFpNative.ExpectedAbiVersion} with {managedSize} bytes. " +
                 "Rebuild the native bridge and the managed app together.");
         }
+
+        // Only once the version matches: a bridge of another version may lack these
+        // exports, and its mismatch was then reported as a library that predates the
+        // handshake instead of by its version and size.
+        HasReSidFp31Tunables = SidFpNative.sidfp_has_residfp31_tunables() != 0;
+        HasReSidFp32Tunables = SidFpNative.sidfp_has_residfp32_tunables() != 0;
 
         // Every struct the bridge fills through a raw pointer, not just the settings.
         // The bridge memsets each one to its own sizeof, so a layout disagreement

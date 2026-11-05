@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using SidFpNet10Player.Interop;
 
 namespace SidFpNet10Player.Model;
@@ -35,6 +36,12 @@ public sealed record SidPlaybackSettings
     /// <summary>libsidplayfp's SidConfig::MAX_POWER_ON_DELAY.</summary>
     public const int MaxPowerOnDelay = 0x1fff;
 
+    /// <summary>
+    /// The background noise range. libresidfp's own 0, no noise, is left out: its
+    /// Noise::setLevel shifts by level - 1, which is undefined for 0.
+    /// </summary>
+    public const int MinNoiseLevel = 1, MaxNoiseLevel = 8, DefaultNoiseLevel = 5;
+
     public int EmulationEngine { get; set; }
     public int DefaultC64Model { get; set; }
     public bool ForceC64Model { get; set; }
@@ -49,8 +56,20 @@ public sealed record SidPlaybackSettings
     public double Filter6581Curve { get; set; } = 0.5;
     public double Filter6581Range { get; set; } = 0.5;
     public double Filter8580Curve { get; set; } = 0.5;
-    public bool EnableOld6581Caps { get; set; }
+    /// <summary>The 6581's filter caps, an index into <see cref="SettingsLabels.Caps6581"/>.</summary>
+    public int Caps6581 { get; set; }
     public int CombinedWaveformsStrength { get; set; }
+
+    /// <summary>
+    /// The on/off switch for the old 2200pF caps that a settings.json written
+    /// before the 330pF ones existed holds instead of <see cref="Caps6581"/>. Read
+    /// so that choice survives, folded into Caps6581 by <see cref="Normalize"/>,
+    /// and never written back. Private, so it is no setting of its own.
+    /// </summary>
+    [JsonInclude]
+    [JsonPropertyName("EnableOld6581Caps")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    private bool? LegacyEnableOld6581Caps { get; set; }
 
     // ReSIDfp tunables from libsidplayfp 3.1. The initializers carry
     // ReSIDfpBuilder's own defaults, which is also what makes a settings.json
@@ -59,6 +78,10 @@ public sealed record SidPlaybackSettings
     public double DacLeakage { get; set; } = 1.0;
     public double Offset6581 { get; set; } = 1.0;
     public double DcbRes { get; set; }
+
+    // libsidplayfp 3.2 with libresidfp 1.3: the background noise that replaced
+    // libresidfp's dithering. The initializer is libresidfp's own default.
+    public int NoiseLevel { get; set; } = DefaultNoiseLevel;
 
     /// <summary>
     /// A clamped copy. The index bounds come from <see cref="SettingsLabels"/>, so the
@@ -84,6 +107,9 @@ public sealed record SidPlaybackSettings
             Filter6581Curve = Math.Clamp(s.Filter6581Curve, 0.0, 1.0),
             Filter6581Range = Math.Clamp(s.Filter6581Range, 0.0, 1.0),
             Filter8580Curve = Math.Clamp(s.Filter8580Curve, 0.0, 1.0),
+            // An explicit Caps6581 wins over the old switch when a file holds both.
+            Caps6581 = Math.Clamp(s.LegacyEnableOld6581Caps == true && s.Caps6581 == 0 ? 1 : s.Caps6581, 0, SettingsLabels.Caps6581.Length - 1),
+            LegacyEnableOld6581Caps = null,
             CombinedWaveformsStrength = Math.Clamp(s.CombinedWaveformsStrength, 0, SettingsLabels.CombinedWaveforms.Length - 1),
             // Clamp only. 0.0 is a legal value the user can dial in, so do not try to
             // rescue it back to the default here; that job belongs to the property
@@ -91,6 +117,7 @@ public sealed record SidPlaybackSettings
             DacLeakage = Math.Clamp(s.DacLeakage, 0.0, 1.0),
             Offset6581 = Math.Clamp(s.Offset6581, 0.0, 1.0),
             DcbRes = Math.Clamp(s.DcbRes, 0.0, 1.0),
+            NoiseLevel = Math.Clamp(s.NoiseLevel, MinNoiseLevel, MaxNoiseLevel),
         };
     }
 
@@ -122,11 +149,12 @@ public sealed record SidPlaybackSettings
         Filter6581Curve = native.Filter6581Curve,
         Filter6581Range = native.Filter6581Range,
         Filter8580Curve = native.Filter8580Curve,
-        EnableOld6581Caps = native.EnableOld6581Caps != 0,
+        Caps6581 = native.Caps6581,
         CombinedWaveformsStrength = native.CombinedWaveformsStrength,
         DacLeakage = native.DacLeakage,
         Offset6581 = native.Offset6581,
-        DcbRes = native.DcbRes
+        DcbRes = native.DcbRes,
+        NoiseLevel = native.NoiseLevel
     };
 
     internal NativeSidSettings ToNative()
@@ -148,11 +176,12 @@ public sealed record SidPlaybackSettings
             Filter6581Curve = s.Filter6581Curve,
             Filter6581Range = s.Filter6581Range,
             Filter8580Curve = s.Filter8580Curve,
-            EnableOld6581Caps = s.EnableOld6581Caps ? 1 : 0,
+            Caps6581 = s.Caps6581,
             CombinedWaveformsStrength = s.CombinedWaveformsStrength,
             DacLeakage = s.DacLeakage,
             Offset6581 = s.Offset6581,
-            DcbRes = s.DcbRes
+            DcbRes = s.DcbRes,
+            NoiseLevel = s.NoiseLevel
         };
     }
 
@@ -175,6 +204,7 @@ public static class SettingsLabels
     public static readonly string[] CiaModels = ["MOS 6526", "MOS 8521", "MOS 6526 4485"];
     public static readonly string[] SamplingMethods = ["Interpolate", "Resample interpolate"];
     public static readonly string[] CombinedWaveforms = ["Average", "Weak", "Strong"];
+    public static readonly string[] Caps6581 = ["470pF (standard)", "2200pF (old)", "330pF (Galway)"];
 
     /// <summary>The label for an index, clamped so an out-of-range saved value still shows something.</summary>
     public static string Pick(string[] labels, int index) => labels[Math.Clamp(index, 0, labels.Length - 1)];

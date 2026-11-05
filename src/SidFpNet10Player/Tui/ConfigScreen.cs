@@ -12,7 +12,7 @@ internal static class ConfigScreen
     // SIDLite one before it said what it ignores.
     internal const string HelpLine = "Use ↑/↓ to select, ←/→ or Space to change, A/F10 apply, D defaults, Esc cancel.";
     internal const string ReloadNote = "Applying a change rewinds the tune; it plays again only if it was playing.";
-    internal const string SidLiteNote = "SIDLite/cRSID ignores digiboost, sampling method and all filter/DAC options.";
+    internal const string SidLiteNote = "SIDLite/cRSID ignores digiboost, sampling method, noise and filter/DAC options.";
     internal const string ReSidFpNote = "ReSIDfp is the high quality backend. The filter and DAC options apply to it.";
     internal const string DefaultsNote = "Safe for most tunes: PAL, 6581, tune SID addresses, resample interpolate.";
 
@@ -98,7 +98,7 @@ internal static class ConfigScreen
         {
             ConfigOption option = options[index];
             bool isSelected = index == selected;
-            string value = option.Value(s) + option.Suffix(s, SidPlayer.HasReSidFp31Tunables);
+            string value = option.Value(s) + option.Suffix(s, new TunableSupport(SidPlayer.HasReSidFp31Tunables, SidPlayer.HasReSidFp32Tunables));
             Screen.WriteAt(row++, $"{(isSelected ? "▶ " : "  ")}{option.Label,-28} {value}", isSelected ? ConsoleColor.White : ConsoleColor.Gray);
         }
 

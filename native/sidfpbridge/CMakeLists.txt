@@ -16,7 +16,7 @@ include(FetchContent)
 FetchContent_Declare(
     miniaudio
     GIT_REPOSITORY https://github.com/mackron/miniaudio.git
-    GIT_TAG 0.11.25
+    GIT_TAG 0.11.26
     GIT_SHALLOW TRUE
     # Fetch the sources without configuring miniaudio's own CMake project. The
     # bridge uses miniaudio header-only (MINIAUDIO_IMPLEMENTATION), so all that is
@@ -35,12 +35,19 @@ pkg_check_modules(LIBRESIDFP REQUIRED IMPORTED_TARGET libresidfp)
 # libsidplayfp must itself have been built against libresidfp >= 1.2 or the
 # three setters link fine and do nothing. Say so at configure time rather than
 # leaving it to be discovered by ear.
+# libsidplayfp 3.2 adds the 330pF 6581 caps and the noise level, and the same
+# trap applies one step up: built against libresidfp < 1.3 it accepts both and
+# ignores them.
 if (SIDPLAYFP_VERSION VERSION_LESS 3.1)
     message(WARNING "libsidplayfp ${SIDPLAYFP_VERSION} < 3.1: the ReSIDfp DAC leakage / 6581 offset / DC-blocker tunables will be compiled out.")
 elseif (LIBRESIDFP_VERSION VERSION_LESS 1.2)
     message(WARNING "libresidfp ${LIBRESIDFP_VERSION} < 1.2: libsidplayfp accepts the new ReSIDfp tunables but silently ignores them. Rebuild libsidplayfp against libresidfp >= 1.2.")
+elseif (SIDPLAYFP_VERSION VERSION_LESS 3.2)
+    message(WARNING "libsidplayfp ${SIDPLAYFP_VERSION} < 3.2: the 330pF 6581 caps and the noise level will be compiled out.")
+elseif (LIBRESIDFP_VERSION VERSION_LESS 1.3)
+    message(WARNING "libresidfp ${LIBRESIDFP_VERSION} < 1.3: libsidplayfp accepts the 330pF 6581 caps and the noise level but silently ignores them. Rebuild libsidplayfp against libresidfp >= 1.3.")
 else()
-    message(STATUS "libsidplayfp ${SIDPLAYFP_VERSION} + libresidfp ${LIBRESIDFP_VERSION}: ReSIDfp 3.1 tunables enabled.")
+    message(STATUS "libsidplayfp ${SIDPLAYFP_VERSION} + libresidfp ${LIBRESIDFP_VERSION}: ReSIDfp 3.1 and 3.2 tunables enabled.")
 endif()
 
 add_library(sidfpbridge SHARED

@@ -50,6 +50,25 @@ internal static class ConfigChecks
                 && p.DigiBoost && p.DefaultSidModel == 1;
         }, "DacLeakage 1.0, Offset6581 1.0, DcbRes 0.0, and the existing values preserved");
 
+        r.Check("a settings.json from before the three-way 6581 caps keeps the old 2200pF choice", () =>
+        {
+            // EnableOld6581Caps was an on/off switch until libsidplayfp 3.2 added the
+            // 330pF caps. Dropped unread, a saved "on" would have come back as the
+            // standard 470pF and changed the sound without a word.
+            const string legacy = """{ "Playback": { "EnableOld6581Caps": true, "CombinedWaveformsStrength": 0 } }""";
+            string path = Path.Combine(env.Scratch, "caps-settings.json");
+            File.WriteAllText(path, legacy);
+            (AppConfiguration loaded, AppConfigStore.ConfigLoadResult result) = AppConfigStore.LoadFrom(path);
+            string written = JsonSerializer.Serialize(loaded.Playback);
+
+            // An explicit Caps6581 wins when a file has both.
+            var both = SidPlaybackSettings.Normalize(JsonSerializer.Deserialize<SidPlaybackSettings>("""{"EnableOld6581Caps":true,"Caps6581":2}""")!);
+            return result == AppConfigStore.ConfigLoadResult.Loaded
+                && loaded.Playback.Caps6581 == 1 && loaded.Playback.NoiseLevel == SidPlaybackSettings.DefaultNoiseLevel
+                && !written.Contains("EnableOld6581Caps", StringComparison.Ordinal)
+                && both.Caps6581 == 2;
+        }, "Caps6581 1 (2200pF) and the default noise level, the old key not written back, an explicit Caps6581 winning");
+
         r.Check("an explicit zero is honoured rather than rescued to the default", () =>
         {
             var s = JsonSerializer.Deserialize<SidPlaybackSettings>("""{"DacLeakage":0.0}""")!;

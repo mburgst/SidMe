@@ -89,6 +89,19 @@ namespace sidfp::detail
             }
         }
 
+#if SIDFP_HAVE_RESIDFP32_TUNABLES
+        SidConfig::sid_caps_t toCaps6581(int value)
+        {
+            switch (value)
+            {
+                case 1: return SidConfig::C2200PF;
+                case 2: return SidConfig::C330PF;
+                case 0:
+                default: return SidConfig::C470PF;
+            }
+        }
+#endif
+
         std::vector<uint8_t> romOrEmpty(const uint8_t* data, int32_t length, size_t expected)
         {
             if (data == nullptr || length < 0 || static_cast<size_t>(length) != expected)
@@ -120,7 +133,7 @@ namespace sidfp::detail
         settings.filter6581Curve = 0.5;
         settings.filter6581Range = 0.5;
         settings.filter8580Curve = 0.5;
-        settings.enableOld6581Caps = 0;
+        settings.caps6581 = 0;
         settings.combinedWaveformsStrength = 0;
         // These must match ReSIDfpBuilder's own defaults. Leaving them at the
         // zero-initialised 0.0 would mean "no DAC leakage" and "average digis",
@@ -128,6 +141,8 @@ namespace sidfp::detail
         settings.dacLeakage = 1.0;
         settings.offset6581 = 1.0;
         settings.dcbRes = 0.0;
+        // libresidfp's own default, Noise::defLevel.
+        settings.noiseLevel = 5;
         return settings;
     }
 
@@ -153,11 +168,14 @@ namespace sidfp::detail
         settings.filter6581Curve = clampUnit(settings.filter6581Curve);
         settings.filter6581Range = clampUnit(settings.filter6581Range);
         settings.filter8580Curve = clampUnit(settings.filter8580Curve);
-        settings.enableOld6581Caps = settings.enableOld6581Caps != 0 ? 1 : 0;
+        settings.caps6581 = std::clamp(settings.caps6581, 0, 2);
         settings.combinedWaveformsStrength = std::clamp(settings.combinedWaveformsStrength, 0, 2);
         settings.dacLeakage = clampUnit(settings.dacLeakage);
         settings.offset6581 = clampUnit(settings.offset6581);
         settings.dcbRes = clampUnit(settings.dcbRes);
+        // Never 0: libresidfp's Noise::setLevel computes 1 << (level - 1), a
+        // negative shift for 0, and its own clamp lets 0 through.
+        settings.noiseLevel = std::clamp(settings.noiseLevel, 1, 8);
         return settings;
     }
 
@@ -182,7 +200,13 @@ namespace sidfp::detail
         resid->filter6581Curve(settings.filter6581Curve);
         resid->filter6581Range(settings.filter6581Range);
         resid->filter8580Curve(settings.filter8580Curve);
-        resid->enableOld6581caps(settings.enableOld6581Caps != 0);
+#if SIDFP_HAVE_RESIDFP32_TUNABLES
+        resid->set6581caps(toCaps6581(settings.caps6581));
+        resid->setNoiseLevel(settings.noiseLevel);
+#else
+        // Two caps before 3.2: the 330pF ones play as the standard 470pF.
+        resid->enableOld6581caps(settings.caps6581 == 1);
+#endif
         resid->combinedWaveformsStrength(toCombinedWaveformStrength(settings.combinedWaveformsStrength));
 #if SIDFP_HAVE_RESIDFP31_TUNABLES
         resid->dacLeakage(settings.dacLeakage);

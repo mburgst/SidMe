@@ -59,15 +59,16 @@ namespace sidfp::detail
                 && a.filter6581Curve == b.filter6581Curve
                 && a.filter6581Range == b.filter6581Range
                 && a.filter8580Curve == b.filter8580Curve
-                && a.enableOld6581Caps == b.enableOld6581Caps
+                && a.caps6581 == b.caps6581
                 && a.combinedWaveformsStrength == b.combinedWaveformsStrength
                 && a.dacLeakage == b.dacLeakage
                 && a.offset6581 == b.offset6581
-                && a.dcbRes == b.dcbRes;
+                && a.dcbRes == b.dcbRes
+                && a.noiseLevel == b.noiseLevel;
         }
 
         // Every field is listed above. A new one has to be added there as well.
-        static_assert(sizeof(SidFpSettings) == 96, "SidFpSettings changed - update sameSettings");
+        static_assert(sizeof(SidFpSettings) == 104, "SidFpSettings changed - update sameSettings");
     }
 
     bool PcmCache::sameSource(const CacheRenderJob& job) const

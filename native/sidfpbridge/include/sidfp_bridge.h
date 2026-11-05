@@ -106,15 +106,23 @@ typedef struct SidFpSettings
     double filter6581Curve;              // 0.0 dark .. 1.0 bright
     double filter6581Range;              // 0.0 dark .. 1.0 bright
     double filter8580Curve;              // 0.0 dark .. 1.0 bright
-    int32_t enableOld6581Caps;
+    // 6581 filter caps: 0 the standard 470pF, 1 the old 2200pF of ASSY 326298,
+    // 2 the 330pF "Galway" ones. 0 and 1 mean what enableOld6581Caps, its name
+    // before ABI 7, meant. 2 needs libsidplayfp 3.2 with libresidfp 1.3; older
+    // libraries play it as 470pF.
+    int32_t caps6581;
     int32_t combinedWaveformsStrength;   // 0 average, 1 weak, 2 strong
     // ReSIDfp tunables added in libsidplayfp 3.1 (needs libresidfp >= 1.2).
     // Appended at the end on purpose: every field above keeps its old offset,
     // so a half-rebuilt tree misreads only this tail instead of corrupting
-    // enableOld6581Caps/combinedWaveformsStrength.
+    // caps6581/combinedWaveformsStrength.
     double dacLeakage;                   // 0.0 none .. 1.0 standard leakage (default 1.0)
     double offset6581;                   // 0.0 average digis .. 1.0 loud digis (default 1.0)
     double dcbRes;                       // 0.0 ~1.6Hz .. 1.0 ~16Hz DC blocker (default 0.0)
+    // Appended in ABI 7, libsidplayfp 3.2 with libresidfp 1.3: the background
+    // noise that replaced libresidfp's dithering, 1 .. 8 (default 5). libresidfp's
+    // 0, no noise, is not accepted: Noise::setLevel shifts by level - 1.
+    int32_t noiseLevel;
 } SidFpSettings;
 
 // Result codes. Every int32_t-returning entry point returns 0 on success and a
@@ -143,7 +151,7 @@ typedef struct SidFpSettings
 // ABI handshake. Bumped whenever a struct passed across this boundary changes
 // shape. The managed side checks it once at startup so a stale bridge DLL next
 // to the executable fails loudly instead of reading past the end of a struct.
-#define SIDFP_ABI_VERSION 6
+#define SIDFP_ABI_VERSION 7
 
 SIDFP_API int32_t sidfp_abi_version(void);
 
@@ -165,6 +173,11 @@ SIDFP_API const char* sidfp_last_create_error(void);
 // has the 3.1 ReSIDfp tunables (dacLeakage/offset6581/dcbRes). When zero, those
 // three settings still round-trip but have no effect on the sound.
 SIDFP_API int32_t sidfp_has_residfp31_tunables(void);
+
+// Non-zero when the bridge was compiled against libsidplayfp 3.2 or newer, which
+// has the 330pF 6581 caps and the noise level. When zero, caps6581 2 plays as
+// 470pF and noiseLevel round-trips but has no effect on the sound.
+SIDFP_API int32_t sidfp_has_residfp32_tunables(void);
 
 SIDFP_API SidFpHandle sidfp_create(
     int32_t sampleRate,

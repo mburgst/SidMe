@@ -19,3 +19,11 @@
 #else
 #  define SIDFP_HAVE_RESIDFP31_TUNABLES 0
 #endif
+
+// libsidplayfp 3.2: set6581caps with the 330pF caps, which replaced the
+// deprecated enableOld6581caps, and the background noise level.
+#if (LIBSIDPLAYFP_VERSION_MAJ > 3) || (LIBSIDPLAYFP_VERSION_MAJ == 3 && LIBSIDPLAYFP_VERSION_MIN >= 2)
+#  define SIDFP_HAVE_RESIDFP32_TUNABLES 1
+#else
+#  define SIDFP_HAVE_RESIDFP32_TUNABLES 0
+#endif

@@ -59,6 +59,31 @@ internal static class Fixtures
         return tune;
     }
 
+    /// <summary>
+    /// A held sawtooth of about 480 Hz through the low-pass filter at full
+    /// resonance, the cutoff in the lower middle of its range: on a 6581 the filter
+    /// caps decide where that cutoff lands. play is an RTS.
+    /// </summary>
+    public static byte[] FilteredPsid()
+    {
+        byte[] tune = Psid(songs: 1, startSong: 1, load: 0x1000, payload: 64);
+        byte[] code =
+        [
+            0x4C, 0x06, 0x10,               // $1000 init: JMP $1006
+            0x60, 0x00, 0x00,               // $1003 play: RTS
+            0xA9, 0x00, 0x8D, 0x15, 0xD4,   // $1006 LDA #$00  STA $D415   cutoff, low bits
+            0xA9, 0x30, 0x8D, 0x16, 0xD4,   //       LDA #$30  STA $D416   cutoff, high byte
+            0xA9, 0xF1, 0x8D, 0x17, 0xD4,   //       LDA #$F1  STA $D417   resonance 15, voice 1 filtered
+            0xA9, 0x1F, 0x8D, 0x18, 0xD4,   //       LDA #$1F  STA $D418   low-pass, volume 15
+            0xA9, 0x20, 0x8D, 0x01, 0xD4,   //       LDA #$20  STA $D401   frequency high byte
+            0xA9, 0xF0, 0x8D, 0x06, 0xD4,   //       LDA #$F0  STA $D406   sustain 15, release 0
+            0xA9, 0x21, 0x8D, 0x04, 0xD4,   //       LDA #$21  STA $D404   sawtooth, gate on
+            0x60,                           //       RTS
+        ];
+        code.CopyTo(tune, 0x7c);
+        return tune;
+    }
+
     /// <summary>The 16-bit samples of a canonical 44-byte-header PCM WAV, as the bridge writes it.</summary>
     public static short[] WavSamples(string path)
     {

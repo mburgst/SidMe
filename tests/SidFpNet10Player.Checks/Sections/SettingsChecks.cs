@@ -26,8 +26,9 @@ internal static class SettingsChecks
             r.Check("a fresh bridge reports ReSIDfpBuilder's own defaults", () =>
             {
                 SidPlaybackSettings s = player.Settings;
-                return s.DacLeakage == 1.0 && s.Offset6581 == 1.0 && s.DcbRes == 0.0;
-            }, "DacLeakage 1.0, Offset6581 1.0, DcbRes 0.0, matching libsidplayfp");
+                return s.DacLeakage == 1.0 && s.Offset6581 == 1.0 && s.DcbRes == 0.0
+                    && s.Caps6581 == 0 && s.NoiseLevel == 5;
+            }, "DacLeakage 1.0, Offset6581 1.0, DcbRes 0.0, 470pF caps and noise level 5, matching libsidplayfp and libresidfp");
 
             r.Check("settings round-trip through the native bridge unchanged", () =>
             {
@@ -36,11 +37,14 @@ internal static class SettingsChecks
                 s.Offset6581 = 0.70;
                 s.DcbRes = 0.90;
                 s.Filter6581Curve = 0.25;
+                s.Caps6581 = 2;
+                s.NoiseLevel = 7;
                 player.ApplySettings(s);
 
                 SidPlaybackSettings back = player.Settings;
                 return back.DacLeakage == 0.35 && back.Offset6581 == 0.70
-                    && back.DcbRes == 0.90 && back.Filter6581Curve == 0.25;
+                    && back.DcbRes == 0.90 && back.Filter6581Curve == 0.25
+                    && back.Caps6581 == 2 && back.NoiseLevel == 7;
             }, "every value read back exactly as written");
 
             r.Check("out-of-range values are clamped, not passed through", () =>
@@ -49,11 +53,42 @@ internal static class SettingsChecks
                 s.DacLeakage = 5.0;
                 s.Offset6581 = -2.0;
                 s.DcbRes = 42.0;
+                s.Caps6581 = 9;
+                s.NoiseLevel = 42;
                 player.ApplySettings(s);
-
                 SidPlaybackSettings back = player.Settings;
-                return back.DacLeakage == 1.0 && back.Offset6581 == 0.0 && back.DcbRes == 1.0;
-            }, "clamped into 0.0..1.0");
+
+                // 0 is libresidfp's "no noise", which it shifts by -1: never passed on.
+                var native = (s with { NoiseLevel = 0 }).ToNative();
+                return back.DacLeakage == 1.0 && back.Offset6581 == 0.0 && back.DcbRes == 1.0
+                    && back.Caps6581 == 2 && back.NoiseLevel == 8 && native.NoiseLevel == 1;
+            }, "clamped into 0.0..1.0, caps to 0..2, the noise level to 1..8 with 0 never sent");
+
+            r.Check("the background noise level reaches ReSIDfp", () =>
+            {
+                // libresidfp 1.3 replaced the dithering with a high-passed noise floor.
+                // A silent tune leaves the noise as the whole output, so the top level
+                // has to be far louder than the bottom one.
+                if (!SidPlayer.HasReSidFp32Tunables)
+                    CheckRunner.Skip("the bridge was built without the libsidplayfp 3.2 tunables");
+                (double quiet, double quietMean) = RenderSpread(env, Fixtures.SilentPsid(), s => s with { NoiseLevel = 1 }, "noise-1");
+                (double loud, double loudMean) = RenderSpread(env, Fixtures.SilentPsid(), s => s with { NoiseLevel = 8 }, "noise-8");
+                Console.WriteLine($"          spread of a silent tune at noise level 1: {quiet:0.00} (mean {quietMean:0.00}), at 8: {loud:0.00} (mean {loudMean:0.00})");
+                return loud > 1.0 && loud > quiet * 8;
+            }, "a silent tune's spread at level 8 is above 1 and more than eight times that at level 1");
+
+            r.Check("the 6581 filter caps reach ReSIDfp", () =>
+            {
+                // A filtered note on a forced 6581: the caps set where the filter cuts
+                // off, so each of the three has to come out at a different level.
+                if (!SidPlayer.HasReSidFp32Tunables)
+                    CheckRunner.Skip("the bridge was built without the libsidplayfp 3.2 tunables");
+                double[] level = [.. new[] { 0, 1, 2 }.Select(caps => RenderSpread(env, Fixtures.FilteredPsid(),
+                    s => s with { DefaultSidModel = 0, ForceSidModel = true, Caps6581 = caps }, $"caps-{caps}").Spread)];
+                Console.WriteLine($"          spread of a filtered 6581 note with 470pF: {level[0]:0}, 2200pF: {level[1]:0}, 330pF: {level[2]:0}");
+                static bool Apart(double a, double b) => Math.Abs(a - b) > 0.02 * Math.Max(a, b);
+                return level.All(v => v > 100) && Apart(level[0], level[1]) && Apart(level[0], level[2]) && Apart(level[1], level[2]);
+            }, "the spread differs by more than 2% between each pair of 470pF, 2200pF and 330pF");
 
             r.Check("an unsupported extra-SID address is rejected", () =>
                 SidPlaybackSettings.NormalizeExtraSidAddress(0xd410) == 0
@@ -148,8 +183,9 @@ internal static class SettingsChecks
                 d with { CiaModel = 1 }, d with { SamplingMethod = 0 }, d with { PowerOnDelay = 0 },
                 d with { SecondSidAddress = 0xd420 }, d with { ThirdSidAddress = 0xd420 },
                 d with { Filter6581Curve = 0.55 }, d with { Filter6581Range = 0.55 }, d with { Filter8580Curve = 0.55 },
-                d with { EnableOld6581Caps = true }, d with { CombinedWaveformsStrength = 1 },
+                d with { Caps6581 = 1 }, d with { CombinedWaveformsStrength = 1 },
                 d with { DacLeakage = 1.0 }, d with { Offset6581 = 1.0 }, d with { DcbRes = 0.05 },
+                d with { NoiseLevel = 6 },
             ];
             SidPlaybackSettings[] left =
             [
@@ -158,8 +194,9 @@ internal static class SettingsChecks
                 d with { CiaModel = 2 }, d with { SamplingMethod = 0 }, d with { PowerOnDelay = -1 },
                 d with { SecondSidAddress = 0xdfe0 }, d with { ThirdSidAddress = 0xdfe0 },
                 d with { Filter6581Curve = 0.45 }, d with { Filter6581Range = 0.45 }, d with { Filter8580Curve = 0.45 },
-                d with { EnableOld6581Caps = true }, d with { CombinedWaveformsStrength = 2 },
+                d with { Caps6581 = 2 }, d with { CombinedWaveformsStrength = 2 },
                 d with { DacLeakage = 0.95 }, d with { Offset6581 = 0.95 }, d with { DcbRes = 0.0 },
+                d with { NoiseLevel = 4 },
             ];
 
             var options = SidFpNet10Player.Tui.ConfigOptions.All;
@@ -173,7 +210,7 @@ internal static class SettingsChecks
                 }
             }
             return true;
-        }, "the same result as the replaced switch for +1 and -1 on all 19 rows");
+        }, "the same result as the replaced switch for +1 and -1 on all 20 rows, the caps cycling 470/2200/330pF and the noise level stepping by one");
 
         r.Check("the 0.0 to 1.0 tunables stay exactly on the 0.05 grid", () =>
         {
@@ -193,5 +230,35 @@ internal static class SettingsChecks
                 && Step(-1, -1) == -1 && Step(0x1f00, +1) == 0x1fff && Step(0x1fff, +1) == 0x1fff
                 && Step(0x1fff, -1) == 0x1f00;
         }, "-1 <-> 0 <-> 256 ... 0x1f00 <-> 0x1fff, with no jump from 256 straight to -1");
+    }
+
+    /// <summary>
+    /// The spread about the mean (the RMS of the signal less its DC) of a 1.5 s
+    /// render of <paramref name="tune"/> on a fresh player with
+    /// <paramref name="configure"/> applied, from 0.6 s on, and that mean. Before
+    /// 0.6 s the power-on DC settles through the DC blocker, by an amount that was
+    /// measured to differ with the build and with what the process had rendered
+    /// before: from 0.1 s, a silent tune came to RMS 2.8 at noise level 1 on
+    /// Windows and 20 on Linux. The mean is taken out because the DC blocker works
+    /// in fixed point and never removes a positive offset below 64 input units,
+    /// which would otherwise sit under the noise. The power-on delay is fixed so two
+    /// renders differ only in what was configured.
+    /// </summary>
+    private static (double Spread, double Mean) RenderSpread(TestEnv env, byte[] tune, Func<SidPlaybackSettings, SidPlaybackSettings> configure, string name)
+    {
+        string sid = Path.Combine(env.Scratch, $"{name}.sid");
+        string wav = Path.Combine(env.Scratch, $"{name}.wav");
+        File.WriteAllBytes(sid, tune);
+        using var player = new SidPlayer(env.Roms);
+        player.ApplySettings(configure(player.Settings with { PowerOnDelay = 0 }));
+        player.LoadSidFile(sid);
+        player.StartCacheRender(TimeSpan.FromSeconds(1.5), wav);
+        if (!Fixtures.WaitWhileRendering(player, TimeSpan.FromSeconds(60)).Complete)
+            throw new InvalidOperationException($"the {name} render did not complete");
+
+        double[] settled = [.. Fixtures.WavSamples(wav).Select(v => (double)v)];
+        settled = settled[(settled.Length * 2 / 5)..];
+        double mean = settled.Average();
+        return (Math.Sqrt(settled.Average(v => (v - mean) * (v - mean))), mean);
     }
 }

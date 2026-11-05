@@ -19,8 +19,9 @@
 
 // The managed mirrors in src/SidFpNet10Player/Interop must change together with
 // these, and so must SIDFP_ABI_VERSION.
-static_assert(sizeof(SidFpSettings) == 96, "SidFpSettings ABI changed - update NativeSidSettings.cs and SIDFP_ABI_VERSION");
+static_assert(sizeof(SidFpSettings) == 104, "SidFpSettings ABI changed - update NativeSidSettings.cs and SIDFP_ABI_VERSION");
 static_assert(offsetof(SidFpSettings, dacLeakage) == 72, "SidFpSettings tail moved - update NativeSidSettings.cs");
+static_assert(offsetof(SidFpSettings, noiseLevel) == 96, "SidFpSettings tail moved - update NativeSidSettings.cs");
 static_assert(sizeof(SidFpTuneInfo) == 1684, "SidFpTuneInfo ABI changed - update NativeTuneInfo.cs and SIDFP_ABI_VERSION");
 static_assert(sizeof(SidFpDebugInfo) == 312, "SidFpDebugInfo ABI changed - update NativeDebugInfo.cs and SIDFP_ABI_VERSION");
 static_assert(offsetof(SidFpDebugInfo, outputPeak) == 304, "SidFpDebugInfo tail moved - update NativeDebugInfo.cs");
@@ -104,6 +105,11 @@ SIDFP_API int32_t sidfp_cache_info_size(void)
 SIDFP_API int32_t sidfp_has_residfp31_tunables(void)
 {
     return SIDFP_HAVE_RESIDFP31_TUNABLES;
+}
+
+SIDFP_API int32_t sidfp_has_residfp32_tunables(void)
+{
+    return SIDFP_HAVE_RESIDFP32_TUNABLES;
 }
 
 SIDFP_API SidFpHandle sidfp_create(

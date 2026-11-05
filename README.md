@@ -35,27 +35,42 @@ scripts/                       Windows/MSYS2 + Unix helper scripts
 The two native libraries are pinned, and they have to move together:
 
 ```text
-libresidfp    v1.2.3
-libsidplayfp  v3.1.1
+libresidfp    main    c179138  "Lower the default noise level"     (2026-10-13), 1.3.0a
+libsidplayfp  master  6d1da4d  "Run workflows on stable branches"  (2026-10-21), 3.2.0a
+miniaudio     0.11.26
 ```
 
-Both are the newest releases. Do not build against libresidfp `main`: after the
-1.2 line it replaced `enableOld6581caps(bool)` with `set6581caps(CapsType)`.
-libsidplayfp `master` has since adopted `set6581caps` and deprecated the old
-call, but no libsidplayfp release carries that yet, so libresidfp `main` still
-does not compile against v3.1.1.
+Both libraries are pinned to commits because the newest reSIDfp has no release
+yet. libresidfp `main`, the 1.3 line, has the adjusted 6581 combined waveforms,
+330pF "Galway" caps for the 6581 and a background noise level in place of the
+dithering, and VICE has bundled it since 2026-09. It replaced
+`enableOld6581caps(bool)` with `set6581caps(CapsType)`, which no libsidplayfp
+release calls yet, so libsidplayfp comes from `master`, the 3.2 line, too. Its
+tip is not used: "Prepare for release" (6236cd9f) committed `configure.ac` with
+merge-conflict markers, so it calls itself 3.1.2 despite the 3.2 API, and the
+bridge would compile the new settings out. The two commits after it touch only
+the authors file and the USBSID-Pico driver. Move both pins to tags once
+libresidfp 1.3 and libsidplayfp 3.2 are released; the newest releases today are
+libresidfp v1.2.3 and libsidplayfp v3.1.2.
 
-That pin lifts when libsidplayfp 3.2 ships. Its `master` already adds the 330pF
-caps and noise-level tunables, SID version 5 support with up to fifteen panned
-chips, and linear mixer gains above three chips. Worth revisiting then; all of it
-would need new settings wired through the bridge.
+The noise replaces dithering that was shared by every engine in the process.
+With 1.2 that shifted two renders of a tune, the PCM cache against live playback
+say, by up to a frame even with the same power-on delay; with 1.3 such renders
+came out identical sample for sample in testing.
 
-libsidplayfp 3.1 added three ReSIDfp tunables (DAC leakage, 6581 wave offset,
-DC-blocker resistance). It only forwards them when it was itself built against
-libresidfp 1.2 or newer; against an older one they link fine and silently do
-nothing. That is why libresidfp is always built and installed first, and why
-`bootstrap-libsidplayfp-msys2.sh` refuses to continue if the installed
-libresidfp is older than 1.2.
+libsidplayfp only forwards the ReSIDfp tunables a libresidfp actually has, and
+that is decided when libsidplayfp itself is built. 3.1 added DAC leakage, 6581
+wave offset and DC-blocker resistance, which need libresidfp 1.2; 3.2 added the
+330pF caps and the noise level, which need libresidfp 1.3. Against an older
+libresidfp they link fine and silently do nothing. That is why libresidfp is
+always built and installed first, why the bootstrap scripts refuse to continue
+when it is too old for the libsidplayfp being built, and why CMake warns.
+
+The bridge also builds against the releases. Against libsidplayfp 3.1 the
+330pF caps play as the standard 470pF and the noise level has no effect, and
+the configuration screen marks both as needing libsidplayfp 3.2. The noise
+level runs from 1 to 8 (5 by default): libresidfp's 0, no noise, shifts by
+`level - 1` in `Noise::setLevel`, which is undefined for 0, so it is not offered.
 
 ## Runtime controls
 
@@ -152,16 +167,16 @@ From an MSYS2 UCRT64 shell:
 ./scripts/bootstrap-libsidplayfp-msys2.sh
 ```
 
-This checks out the pinned tags and installs `libresidfp` and `libsidplayfp`
+This checks out the pinned commits and installs `libresidfp` and `libsidplayfp`
 into `/ucrt64`. It reuses existing checkouts under your MSYS2 home if they are
 there, and clones them if they are not. `make distclean` runs before switching
 refs, because `autoreconf` on a tree still carrying generated files from a
 previous ref fails in confusing ways.
 
-To try different versions:
+To try different versions, the newest releases for example:
 
 ```bash
-LIBRESIDFP_REF=v1.2.3 LIBSIDPLAYFP_REF=v3.1.1 ./scripts/bootstrap-libsidplayfp-msys2.sh
+LIBRESIDFP_REF=v1.2.3 LIBSIDPLAYFP_REF=v3.1.2 ./scripts/bootstrap-libsidplayfp-msys2.sh
 ```
 
 ## Windows: build native bridge
@@ -221,7 +236,7 @@ dotnet build src/SidFpNet10Player/SidFpNet10Player.csproj
 dotnet run --project src/SidFpNet10Player/SidFpNet10Player.csproj
 ```
 
-The Unix bootstrap pins the same two tags and takes the same
+The Unix bootstrap pins the same two commits and takes the same
 `LIBRESIDFP_REF` / `LIBSIDPLAYFP_REF` overrides as the MSYS2 one.
 
 Default Unix prefix:
@@ -350,7 +365,7 @@ only managed version to keep current is the .NET SDK itself.
 - The configuration screen exposes the current runtime libsidplayfp/ReSIDfp options wired through the native bridge.
 - Loading a tune prerenders it into memory so `M` and `←/→` work immediately. `K` additionally writes a WAV and tells you where; nothing is written to disk otherwise. WAVs go to `SidFpNet10Player/WAV` in the local application-data folder, named `<tune>_song<n>_<first 8 MD5 digits>.wav`. When the prerender is already complete, `K` writes it out as it is, without rendering again or interrupting cache playback; while it is still running, `K` has that render write the WAV when it finishes instead of starting over. A WAV is written beside its final name and only replaces an existing file once it is complete, and an export that is cancelled or cannot be written loses only the file: the rendered cache stays complete. Long file names are cut to 64 characters in the WAV name. Loading another tune, changing subtune or applying settings cancels an export in progress, and the status line says so.
 - The bridge and the managed app share a settings struct passed by raw pointer, so they must be rebuilt together. `sidfp_abi_version` plus a struct-size check make a mismatch fail at startup with a clear message instead of corrupting memory.
-- miniaudio is pinned to tag `0.11.25`. A branch ref made every CMake configure hit the network and fail when offline.
+- miniaudio is pinned to tag `0.11.26`. A branch ref made every CMake configure hit the network and fail when offline.
 - A `.sid` file is untrusted input. Its header strings reach the screen, so every control character is replaced before anything is drawn; otherwise a crafted tune could clear the terminal, recolour it or rewrite its title. Files larger than 1 MB are refused by length without being read, since libsidplayfp caps a tune at 65662 bytes.
 - ROM buffers are only handed to libsidplayfp at exactly the size it copies, 8192/8192/4096. It takes no length, so a shorter buffer would be a heap over-read.
 - HVSC text and PSID header strings are ISO-8859-1, not UTF-8. Decoding them as UTF-8 turns every accented character into a replacement character, so the encoding is stated explicitly wherever they are read.

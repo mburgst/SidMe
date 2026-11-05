@@ -32,9 +32,14 @@ internal static class AbiChecks
             () => SidFpNative.sidfp_has_residfp31_tunables() != 0,
             "the bridge was built against libsidplayfp 3.1 or newer");
 
+        r.Check("the ReSIDfp 3.2 tunables are compiled in",
+            () => SidFpNative.sidfp_has_residfp32_tunables() != 0,
+            "the bridge was built against libsidplayfp 3.2 or newer, as the bootstrap scripts pin");
+
         r.Check("the new tunables sit at the end of the struct",
-            () => (int)Marshal.OffsetOf<NativeSidSettings>(nameof(NativeSidSettings.DacLeakage)) == 72,
-            "DacLeakage at offset 72, so every pre-existing field keeps its offset");
+            () => (int)Marshal.OffsetOf<NativeSidSettings>(nameof(NativeSidSettings.DacLeakage)) == 72
+                && (int)Marshal.OffsetOf<NativeSidSettings>(nameof(NativeSidSettings.NoiseLevel)) == 96,
+            "DacLeakage at offset 72 and NoiseLevel at 96, so every pre-existing field keeps its offset");
 
         r.Check("every managed import binds to an export of the loaded bridge", () =>
         {
@@ -52,8 +57,8 @@ internal static class AbiChecks
                 Marshal.Prelink(import);
 
             Console.WriteLine($"          {imports.Length} imports bound");
-            return imports.Length == 27;
-        }, "all 27 imports, one per SIDFP_API export in sidfp_bridge.h, resolve without being called");
+            return imports.Length == 28;
+        }, "all 28 imports, one per SIDFP_API export in sidfp_bridge.h, resolve without being called");
 
         r.Check("the tune-info struct still agrees field for field", () =>
         {
