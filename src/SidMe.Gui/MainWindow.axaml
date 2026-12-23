@@ -1,0 +1,291 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:gui="using:SidMe.Gui"
+        x:Class="SidMe.Gui.MainWindow"
+        x:DataType="gui:PlayerViewModel"
+        Title="SidMe" Icon="/Assets/sidme.png"
+        Width="1060" Height="720" MinWidth="820" MinHeight="560"
+        DragDrop.AllowDrop="True">
+
+  <Window.Resources>
+    <SolidColorBrush x:Key="Panel" Color="#1F1C3A" />
+    <SolidColorBrush x:Key="PanelLine" Color="#332E5C" />
+    <SolidColorBrush x:Key="Soft" Color="#A9A3CF" />
+    <SolidColorBrush x:Key="AccentText" Color="#B3A9FF" />
+
+    <StreamGeometry x:Key="PlayIcon">M6,4 L20,12 L6,20 Z</StreamGeometry>
+    <StreamGeometry x:Key="PauseIcon">M6,4 H10 V20 H6 Z M14,4 H18 V20 H14 Z</StreamGeometry>
+    <StreamGeometry x:Key="StopIcon">M5,5 H19 V19 H5 Z</StreamGeometry>
+    <StreamGeometry x:Key="NextIcon">M5,4 L15,12 L5,20 Z M16,4 H19 V20 H16 Z</StreamGeometry>
+    <StreamGeometry x:Key="PreviousIcon">M19,4 L9,12 L19,20 Z M5,4 H8 V20 H5 Z</StreamGeometry>
+    <StreamGeometry x:Key="LeftIcon">M16,4 L6,12 L16,20 Z</StreamGeometry>
+    <StreamGeometry x:Key="RightIcon">M8,4 L18,12 L8,20 Z</StreamGeometry>
+    <StreamGeometry x:Key="FolderIcon">M2,5 H9 L11,8 H22 V20 H2 Z</StreamGeometry>
+    <StreamGeometry x:Key="NoteIcon">M9,4 L20,2 V16 A3.5,3 0 1 1 18,13.3 V6.5 L11,7.8 V18 A3.5,3 0 1 1 9,15.3 Z</StreamGeometry>
+    <StreamGeometry x:Key="VolumeIcon">M3,9 H7 L13,4 V20 L7,15 H3 Z M16,8 A6,6 0 0 1 16,16 L15,15 A4,4 0 0 0 15,9 Z</StreamGeometry>
+  </Window.Resources>
+
+  <Window.Styles>
+    <Style Selector="Border.panel">
+      <Setter Property="Background" Value="{StaticResource Panel}" />
+      <Setter Property="BorderBrush" Value="{StaticResource PanelLine}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="8" />
+    </Style>
+    <Style Selector="TextBlock.soft">
+      <Setter Property="Foreground" Value="{StaticResource Soft}" />
+      <Setter Property="FontSize" Value="12" />
+    </Style>
+    <Style Selector="TabItem">
+      <Setter Property="FontSize" Value="14" />
+      <Setter Property="MinHeight" Value="36" />
+      <Setter Property="Padding" Value="10,0" />
+    </Style>
+    <!-- Not focusable: Space plays and the arrows seek wherever the last click was.
+         Every one of these has its own key. -->
+    <Style Selector="Button.transport, RepeatButton.transport">
+      <Setter Property="Focusable" Value="False" />
+      <Setter Property="Width" Value="40" />
+      <Setter Property="Height" Value="40" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="CornerRadius" Value="20" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+    <Style Selector="PathIcon">
+      <Setter Property="Width" Value="16" />
+      <Setter Property="Height" Value="16" />
+    </Style>
+    <Style Selector="ListBoxItem">
+      <Setter Property="Padding" Value="8,5" />
+    </Style>
+    <Style Selector="TextBlock.current">
+      <Setter Property="Foreground" Value="{StaticResource AccentText}" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+    <Style Selector="SelectableTextBlock.error">
+      <Setter Property="Foreground" Value="#FF8A80" />
+    </Style>
+  </Window.Styles>
+
+  <Window.DataTemplates>
+    <DataTemplate DataType="gui:LibraryEntry">
+      <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
+        <PathIcon Data="{StaticResource FolderIcon}" IsVisible="{Binding IsFolder}" Foreground="{StaticResource Soft}" Width="14" Height="14" />
+        <PathIcon Data="{StaticResource NoteIcon}" IsVisible="{Binding !IsFolder}" Foreground="{StaticResource AccentText}" Width="14" Height="14" />
+        <StackPanel Grid.Column="1">
+          <TextBlock Text="{Binding Name}" Classes.current="{Binding IsCurrent}" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Path}" />
+          <TextBlock Text="{Binding Detail}" IsVisible="{Binding HasDetail}" Classes="soft" TextTrimming="CharacterEllipsis" />
+        </StackPanel>
+      </Grid>
+    </DataTemplate>
+  </Window.DataTemplates>
+
+  <Panel>
+    <Grid RowDefinitions="*,Auto" Margin="12" RowSpacing="10">
+      <Grid ColumnDefinitions="320,8,*">
+        <Grid.Styles>
+          <Style Selector="GridSplitter">
+            <Setter Property="Background" Value="Transparent" />
+          </Style>
+        </Grid.Styles>
+
+        <!-- Library -->
+        <Border Classes="panel" Padding="8,4,8,8">
+          <TabControl x:Name="LibraryTabs" Padding="0">
+            <TabItem Header="Folder">
+              <Grid RowDefinitions="Auto,Auto,*" RowSpacing="8" Margin="0,8,0,0">
+                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="6">
+                  <Button Content="Up" Click="OnUp" ToolTip.Tip="The folder above" />
+                  <TextBlock Grid.Column="1" Text="{Binding Library.Folder}" Classes="soft" VerticalAlignment="Center"
+                             TextTrimming="PrefixCharacterEllipsis" ToolTip.Tip="{Binding Library.Folder}" />
+                  <Button Grid.Column="2" Content="Open…" Click="OnOpenFolder" ToolTip.Tip="Choose a folder (B)" />
+                </Grid>
+                <TextBox x:Name="FilterBox" Grid.Row="1" Text="{Binding Library.Filter}" PlaceholderText="Filter this folder" />
+                <ListBox x:Name="FolderList" Grid.Row="2" ItemsSource="{Binding Library.Entries}" Background="Transparent"
+                         DoubleTapped="OnEntryActivated" />
+              </Grid>
+            </TabItem>
+            <TabItem Header="HVSC search">
+              <Grid RowDefinitions="Auto,Auto,*" RowSpacing="8" Margin="0,8,0,0">
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+                  <TextBox x:Name="SearchBox" Text="{Binding Library.Query}" PlaceholderText="Tune, composer, any words" />
+                  <Button Grid.Column="1" Content="HVSC…" Click="OnHvscRoot" ToolTip.Tip="Choose the folder of the High Voltage SID Collection (H)" />
+                </Grid>
+                <TextBlock Grid.Row="1" Text="{Binding Library.Hits}" Classes="soft" TextWrapping="Wrap" />
+                <ListBox x:Name="SearchList" Grid.Row="2" ItemsSource="{Binding Library.Found}" Background="Transparent"
+                         DoubleTapped="OnEntryActivated" />
+              </Grid>
+            </TabItem>
+          </TabControl>
+        </Border>
+
+        <GridSplitter Grid.Column="1" ResizeDirection="Columns" />
+
+        <Grid Grid.Column="2" RowDefinitions="Auto,*" RowSpacing="10">
+          <!-- Now playing -->
+          <Border Classes="panel" Padding="18,14">
+            <StackPanel Spacing="10">
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                <StackPanel Spacing="2">
+                  <TextBlock Text="{Binding Title}" FontSize="24" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                  <TextBlock Text="{Binding Subtitle}" Foreground="{StaticResource Soft}" TextTrimming="CharacterEllipsis" />
+                  <TextBlock Text="{Binding FileName}" Classes="soft" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding FileName}" />
+                </StackPanel>
+                <TextBlock Grid.Column="1" Text="{Binding Time}" FontSize="20" FontFeatures="tnum" VerticalAlignment="Top" />
+              </Grid>
+
+              <Panel>
+                <ProgressBar Maximum="{Binding Length}" Value="{Binding Rendered}" Height="3" MinHeight="3" MinWidth="0"
+                             Foreground="#6C60B8" Background="#2A264C" VerticalAlignment="Bottom"
+                             IsVisible="{Binding HasTune}" ToolTip.Tip="How far the PCM cache is rendered" />
+                <Slider x:Name="PositionSlider" Maximum="{Binding Length}" Value="{Binding Position}" Focusable="False"
+                        IsEnabled="{Binding HasTune}" ToolTip.Tip="Seek (arrow keys: 5 and 30 seconds)" />
+              </Panel>
+
+              <Grid ColumnDefinitions="Auto,*,Auto">
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                  <Button Classes="transport" Click="OnPreviousFile" ToolTip.Tip="Previous file (Page Up)"><PathIcon Data="{StaticResource PreviousIcon}" /></Button>
+                  <Button Classes="transport accent" Click="OnTogglePlay" Width="52" ToolTip.Tip="Play or pause (Space)">
+                    <Panel>
+                      <PathIcon Data="{StaticResource PlayIcon}" IsVisible="{Binding !IsPlaying}" />
+                      <PathIcon Data="{StaticResource PauseIcon}" IsVisible="{Binding IsPlaying}" />
+                    </Panel>
+                  </Button>
+                  <Button Classes="transport" Click="OnStop" ToolTip.Tip="Stop and rewind (S)"><PathIcon Data="{StaticResource StopIcon}" /></Button>
+                  <Button Classes="transport" Click="OnNextFile" ToolTip.Tip="Next file (Page Down)"><PathIcon Data="{StaticResource NextIcon}" /></Button>
+
+                  <Border Width="1" Background="{StaticResource PanelLine}" Margin="8,6" />
+
+                  <Button Classes="transport" Click="OnPreviousSubtune" ToolTip.Tip="Previous subtune (P)"><PathIcon Data="{StaticResource LeftIcon}" /></Button>
+                  <StackPanel VerticalAlignment="Center" MinWidth="52">
+                    <TextBlock Text="Song" Classes="soft" HorizontalAlignment="Center" />
+                    <TextBlock Text="{Binding Song}" HorizontalAlignment="Center" FontFeatures="tnum" />
+                  </StackPanel>
+                  <Button Classes="transport" Click="OnNextSubtune" ToolTip.Tip="Next subtune (N)"><PathIcon Data="{StaticResource RightIcon}" /></Button>
+                </StackPanel>
+
+                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8">
+                  <PathIcon Data="{StaticResource VolumeIcon}" Foreground="{StaticResource Soft}" />
+                  <Slider Width="120" Maximum="{x:Static gui:PlayerViewModel.MaxVolume}" Value="{Binding Volume}" Focusable="False"
+                          VerticalAlignment="Center" ToolTip.Tip="Volume (+ and −)" />
+                  <TextBlock Text="{Binding Volume, StringFormat={}{0:0} %}" Width="46" VerticalAlignment="Center" FontFeatures="tnum" />
+                </StackPanel>
+              </Grid>
+
+              <WrapPanel ItemSpacing="10" LineSpacing="8">
+                <CheckBox Content="Auto-advance" IsChecked="{Binding AutoAdvance}" Focusable="False"
+                          ToolTip.Tip="Move on when a song reaches its length (A)" />
+                <ComboBox ItemsSource="{x:Static gui:PlayerViewModel.PlayOrderChoices}" SelectedItem="{Binding PlayOrder}" Focusable="False"
+                          ToolTip.Tip="What comes after a file's last song (Z)" />
+                <Button Content="{Binding Source}" Click="OnToggleSource" Focusable="False"
+                        ToolTip.Tip="Play from the live emulation or from the PCM cache (M)" />
+                <Button Content="Save as WAV" Click="OnExportWav" Focusable="False" ToolTip.Tip="Write this song to a WAV file (K)" />
+                <Button Content="Cancel rendering" Click="OnCancelRender" IsVisible="{Binding IsRendering}" Focusable="False" ToolTip.Tip="X" />
+              </WrapPanel>
+            </StackPanel>
+          </Border>
+
+          <!-- Details -->
+          <Border Grid.Row="1" Classes="panel" Padding="8,4,8,8">
+            <TabControl x:Name="DetailTabs" Padding="0">
+              <TabItem Header="Tune">
+                <ScrollViewer Margin="8,10,0,0">
+                  <ItemsControl ItemsSource="{Binding Info}">
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate DataType="gui:InfoRow">
+                        <Grid ColumnDefinitions="130,*" Margin="0,0,12,6">
+                          <TextBlock Text="{Binding Key}" Foreground="{StaticResource Soft}" />
+                          <SelectableTextBlock Grid.Column="1" Text="{Binding Value}" TextWrapping="Wrap" />
+                        </Grid>
+                      </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                  </ItemsControl>
+                </ScrollViewer>
+              </TabItem>
+              <TabItem Header="HVSC / STIL">
+                <ScrollViewer Margin="8,10,0,0">
+                  <SelectableTextBlock Text="{Binding HvscText}" TextWrapping="Wrap" Margin="0,0,12,0" />
+                </ScrollViewer>
+              </TabItem>
+              <TabItem Header="Emulation">
+                <Grid RowDefinitions="*,Auto" RowSpacing="8" Margin="8,10,0,0">
+                  <ScrollViewer>
+                    <ItemsControl ItemsSource="{Binding Settings.Rows}">
+                      <ItemsControl.ItemTemplate>
+                        <DataTemplate DataType="gui:SettingRow">
+                          <Grid ColumnDefinitions="210,Auto,190,Auto,*" Margin="0,0,12,4" ColumnSpacing="6">
+                            <TextBlock Text="{Binding Label}" VerticalAlignment="Center" />
+                            <RepeatButton Grid.Column="1" Click="OnSettingPrevious" Padding="8,5" AutomationProperties.Name="{Binding Label, StringFormat='Previous: {0}'}">
+                              <PathIcon Data="{StaticResource LeftIcon}" Width="10" Height="10" />
+                            </RepeatButton>
+                            <TextBlock Grid.Column="2" Text="{Binding Value}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            <RepeatButton Grid.Column="3" Click="OnSettingNext" Padding="8,5" AutomationProperties.Name="{Binding Label, StringFormat='Next: {0}'}">
+                              <PathIcon Data="{StaticResource RightIcon}" Width="10" Height="10" />
+                            </RepeatButton>
+                            <TextBlock Grid.Column="4" Text="{Binding Note}" Classes="soft" VerticalAlignment="Center" />
+                          </Grid>
+                        </DataTemplate>
+                      </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                  </ScrollViewer>
+                  <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="8">
+                    <Button Content="Apply" Classes="accent" Click="OnSettingsApply" IsEnabled="{Binding Settings.IsChanged}" />
+                    <Button Content="Revert" Click="OnSettingsRevert" IsEnabled="{Binding Settings.IsChanged}" />
+                    <Button Content="Defaults" Click="OnSettingsDefaults" />
+                    <TextBlock Text="Applying restarts the tune." Classes="soft" VerticalAlignment="Center" />
+                  </StackPanel>
+                </Grid>
+              </TabItem>
+              <TabItem Header="Messages">
+                <ScrollViewer Margin="8,10,0,0">
+                  <SelectableTextBlock Text="{Binding Messages}" TextWrapping="Wrap" Margin="0,0,12,0" />
+                </ScrollViewer>
+              </TabItem>
+              <TabItem Header="Keys">
+                <ScrollViewer Margin="8,10,0,0">
+                  <ItemsControl x:Name="KeyList" x:DataType="gui:Shortcut">
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate DataType="gui:Shortcut">
+                        <Grid ColumnDefinitions="130,*" Margin="0,0,12,6">
+                          <TextBlock Text="{Binding Label}" Foreground="{StaticResource AccentText}" />
+                          <TextBlock Grid.Column="1" Text="{Binding Help}" TextWrapping="Wrap" />
+                        </Grid>
+                      </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                  </ItemsControl>
+                </ScrollViewer>
+              </TabItem>
+            </TabControl>
+          </Border>
+        </Grid>
+      </Grid>
+
+      <!-- Status -->
+      <Border Grid.Row="1" Classes="panel" Padding="12,8">
+        <StackPanel Spacing="4">
+          <SelectableTextBlock Text="{Binding Status}" Classes.error="{Binding IsError}" TextWrapping="Wrap" MaxLines="3" />
+          <TextBlock Text="{Binding State}" Classes="soft" TextTrimming="CharacterEllipsis" />
+          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
+            <TextBlock Text="{Binding Cache}" Classes="soft" TextTrimming="CharacterEllipsis" />
+            <TextBlock Grid.Column="1" Text="{Binding Audio}" Classes="soft" />
+          </Grid>
+        </StackPanel>
+      </Border>
+    </Grid>
+
+    <!-- Asked when the window closes during a WAV export -->
+    <Border x:Name="QuitQuestion" IsVisible="False" Background="#B0000000">
+      <Border Classes="panel" Padding="24" MaxWidth="440" HorizontalAlignment="Center" VerticalAlignment="Center">
+        <StackPanel Spacing="14">
+          <TextBlock Text="A WAV file is still being written" FontSize="18" FontWeight="SemiBold" />
+          <TextBlock x:Name="QuitFile" TextWrapping="Wrap" />
+          <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+            <Button Content="Discard it and quit" Click="OnQuitAnyway" />
+            <Button x:Name="KeepRunning" Content="Keep running" Classes="accent" Click="OnKeepRunning" />
+          </StackPanel>
+        </StackPanel>
+      </Border>
+    </Border>
+  </Panel>
+</Window>

@@ -56,7 +56,4 @@ public static class ConsoleTheme
         Console.WriteLine(text);
         Console.ResetColor();
     }
-
-    public static string Hex16(ushort value) => "$" + value.ToString("X4");
-    public static string HexSidBase(ushort value) => value == 0 ? "-" : Hex16(value);
 }

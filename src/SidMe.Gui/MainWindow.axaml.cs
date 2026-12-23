@@ -1,0 +1,264 @@
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Interactivity;
+using Avalonia.LogicalTree;
+using Avalonia.Platform.Storage;
+using Avalonia.Threading;
+using SidMe.App;
+
+namespace SidMe.Gui;
+
+/// <summary>A key of the main window, as it runs and as the Keys tab lists it.</summary>
+internal sealed record Shortcut(string Label, string Help, Key[] Keys, Action<Key> Run);
+
+internal sealed partial class MainWindow : Window
+{
+    private readonly PlayerViewModel _player = null!;
+    private readonly StartRequest _start = new StartRequest.Nothing();
+    private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(100) };
+    private readonly Shortcut[] _shortcuts = [];
+    private bool _quitConfirmed;
+
+    /// <summary>For the XAML previewer only.</summary>
+    public MainWindow() => InitializeComponent();
+
+    public MainWindow(PlayerViewModel player, StartRequest start) : this()
+    {
+        _player = player;
+        _start = start;
+        DataContext = player;
+
+        // The terminal UI's keys, so the messages that name one hold here too.
+        _shortcuts =
+        [
+            new("Space", "play / pause", [Key.Space], _ => player.TogglePlay()),
+            new("S", "stop and rewind to the start of the song", [Key.S], _ => player.Stop()),
+            new("N / P", "next / previous subtune", [Key.N, Key.P], key => { if (key == Key.N) player.NextSubtune(); else player.PreviousSubtune(); }),
+            new("PgDn / PgUp", "next / previous file", [Key.PageDown, Key.PageUp], key => { if (key == Key.PageDown) player.NextFile(); else player.PreviousFile(); }),
+            new("← / →", "seek 5 seconds in the PCM cache", [Key.Left, Key.Right], key => player.SeekBy(key == Key.Right ? 5 : -5)),
+            new("↑ / ↓", "seek 30 seconds in the PCM cache", [Key.Up, Key.Down], key => player.SeekBy(key == Key.Up ? 30 : -30)),
+            new("+ / −", "volume", [Key.Add, Key.OemPlus, Key.Subtract, Key.OemMinus], key => { if (key is Key.Add or Key.OemPlus) player.VolumeUp(); else player.VolumeDown(); }),
+            new("A", "auto-advance on / off", [Key.A], _ => player.ToggleAutoAdvance()),
+            new("Z", "next play order", [Key.Z], _ => player.CyclePlayOrder()),
+            new("M", "play from the live emulation or the PCM cache", [Key.M], _ => player.ToggleSource()),
+            new("K", "write the song to a WAV file", [Key.K], _ => player.ExportWav()),
+            new("X", "cancel a running cache render or WAV export", [Key.X], _ => player.CancelRender()),
+            new("B / O", "choose a folder of tunes", [Key.B, Key.O], _ => OnOpenFolder(null, new RoutedEventArgs())),
+            new("F or /", "find a tune in HVSC", [Key.F, Key.Divide, Key.OemQuestion], _ => FocusSearch()),
+            new("H", "choose the HVSC folder", [Key.H], _ => OnHvscRoot(null, new RoutedEventArgs())),
+            new("I", "the tune's HVSC song lengths and STIL text", [Key.I], _ => DetailTabs.SelectedIndex = 1),
+            new("C", "emulation settings", [Key.C], _ => DetailTabs.SelectedIndex = 2),
+            new("L", "messages", [Key.L], _ => DetailTabs.SelectedIndex = 3),
+            new("F1", "these keys", [Key.F1], _ => DetailTabs.SelectedIndex = 4),
+            new("Enter", "in a list: play the tune or open the folder", [], _ => { }),
+            new("Backspace", "in the folder list: the folder above", [], _ => { }),
+        ];
+        KeyList.ItemsSource = _shortcuts;
+
+        // Before the focused control: a list would take the arrows' and letters'
+        // keys. Text boxes and the lists keep what they need, see OnShortcut.
+        AddHandler(KeyDownEvent, OnShortcut, RoutingStrategies.Tunnel);
+        PositionSlider.AddHandler(PointerPressedEvent, OnScrubStart, RoutingStrategies.Tunnel);
+        PositionSlider.AddHandler(PointerReleasedEvent, OnScrubEnd, RoutingStrategies.Tunnel, handledEventsToo: true);
+        PositionSlider.AddHandler(PointerCaptureLostEvent, (_, _) => player.IsScrubbing = false, RoutingStrategies.Direct | RoutingStrategies.Bubble, handledEventsToo: true);
+        AddHandler(DragDrop.DragOverEvent, (_, e) => e.DragEffects = e.DataTransfer.Contains(DataFormat.File) ? DragDropEffects.Copy : DragDropEffects.None);
+        AddHandler(DragDrop.DropEvent, OnDrop);
+
+        _timer.Tick += (_, _) => player.Tick();
+        Opened += (_, _) =>
+        {
+            player.RunStart(_start);
+            _timer.Start();
+        };
+    }
+
+    // ---- keys --------------------------------------------------------------
+
+    private void OnShortcut(object? sender, KeyEventArgs e)
+    {
+        if (QuitQuestion.IsVisible)
+        {
+            if (e.Key == Key.Escape)
+            {
+                QuitQuestion.IsVisible = false;
+                e.Handled = true;
+            }
+            return;
+        }
+
+        var source = e.Source as Control;
+        bool inText = source is TextBox;
+        ListBox? list = (source as ListBox) ?? source?.FindLogicalAncestorOfType<ListBox>();
+
+        if (e.Key == Key.Enter && list?.SelectedItem is LibraryEntry chosen)
+        {
+            _player.Library.Activate(chosen);
+            e.Handled = true;
+            return;
+        }
+
+        if (inText)
+        {
+            // Down goes from a filter to its results.
+            ListBox results = ReferenceEquals(source, SearchBox) ? SearchList : FolderList;
+            if (e.Key is Key.Down or Key.Enter && results.ItemCount > 0)
+            {
+                if (results.SelectedIndex < 0)
+                    results.SelectedIndex = 0;
+                results.ContainerFromIndex(results.SelectedIndex)?.Focus();
+                e.Handled = true;
+            }
+            return;
+        }
+
+        if (list is not null)
+        {
+            if (e.Key == Key.Back && ReferenceEquals(list, FolderList))
+            {
+                _player.Library.Up();
+                e.Handled = true;
+                return;
+            }
+
+            // A list moves its own selection.
+            if (e.Key is Key.Up or Key.Down)
+                return;
+        }
+
+        // Shift is how some layouts type + and /; Ctrl, Alt and Cmd are not ours.
+        // Tabbed-to buttons and tabs keep Space and the arrows.
+        bool ownKeys = (source is Button or TabItem) && (e.Key is Key.Space or Key.Left or Key.Right);
+        if (ownKeys || (e.KeyModifiers & ~KeyModifiers.Shift) != 0)
+            return;
+
+        if (_shortcuts.FirstOrDefault(shortcut => shortcut.Keys.Contains(e.Key)) is Shortcut found)
+        {
+            found.Run(e.Key);
+            e.Handled = true;
+        }
+    }
+
+    private void FocusSearch()
+    {
+        LibraryTabs.SelectedIndex = 1;
+        Dispatcher.UIThread.Post(() => SearchBox.Focus(), DispatcherPriority.Loaded);
+    }
+
+    // ---- the position slider -----------------------------------------------
+
+    private void OnScrubStart(object? sender, PointerPressedEventArgs e) => _player.IsScrubbing = true;
+
+    private void OnScrubEnd(object? sender, PointerReleasedEventArgs e)
+    {
+        if (!_player.IsScrubbing)
+            return;
+        _player.IsScrubbing = false;
+        _player.SeekTo(PositionSlider.Value);
+    }
+
+    // ---- files -------------------------------------------------------------
+
+    private void OnEntryActivated(object? sender, TappedEventArgs e)
+    {
+        if ((sender as ListBox)?.SelectedItem is LibraryEntry entry)
+            _player.Library.Activate(entry);
+    }
+
+    private void OnUp(object? sender, RoutedEventArgs e) => _player.Library.Up();
+
+    private async void OnOpenFolder(object? sender, RoutedEventArgs e)
+    {
+        if (await PickFolder("Choose a folder of .sid files", _player.Library.Folder) is not string folder)
+            return;
+        LibraryTabs.SelectedIndex = 0;
+        _player.Library.Open(folder);
+    }
+
+    private async void OnHvscRoot(object? sender, RoutedEventArgs e)
+    {
+        if (await PickFolder("Choose the HVSC folder, usually C64Music", _player.Session.HvscBrowserStart) is string folder)
+            _player.SetHvscRoot(folder);
+    }
+
+    private async Task<string?> PickFolder(string title, string start)
+    {
+        try
+        {
+            IReadOnlyList<IStorageFolder> picked = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
+            {
+                Title = title,
+                SuggestedStartLocation = await StorageProvider.TryGetFolderFromPathAsync(start),
+            });
+            return picked.Count > 0 ? picked[0].TryGetLocalPath() : null;
+        }
+        catch (Exception ex)
+        {
+            // An async void handler's exception would end the program.
+            _player.Run(() => throw new InvalidOperationException($"The folder dialog failed: {ex.Message}", ex));
+            return null;
+        }
+    }
+
+    private void OnDrop(object? sender, DragEventArgs e)
+    {
+        string? path = e.DataTransfer.TryGetFiles()?.Select(item => item.TryGetLocalPath()).FirstOrDefault(p => p is not null);
+        if (path is null)
+            return;
+
+        if (Directory.Exists(path))
+        {
+            _player.Library.Open(path);
+            return;
+        }
+
+        _player.Play(path);
+        _player.Library.Open(_player.Session.SidBrowserStart);
+    }
+
+    // ---- buttons -----------------------------------------------------------
+
+    private void OnTogglePlay(object? sender, RoutedEventArgs e) => _player.TogglePlay();
+    private void OnStop(object? sender, RoutedEventArgs e) => _player.Stop();
+    private void OnNextFile(object? sender, RoutedEventArgs e) => _player.NextFile();
+    private void OnPreviousFile(object? sender, RoutedEventArgs e) => _player.PreviousFile();
+    private void OnNextSubtune(object? sender, RoutedEventArgs e) => _player.NextSubtune();
+    private void OnPreviousSubtune(object? sender, RoutedEventArgs e) => _player.PreviousSubtune();
+    private void OnToggleSource(object? sender, RoutedEventArgs e) => _player.ToggleSource();
+    private void OnExportWav(object? sender, RoutedEventArgs e) => _player.ExportWav();
+    private void OnCancelRender(object? sender, RoutedEventArgs e) => _player.CancelRender();
+    private void OnSettingsApply(object? sender, RoutedEventArgs e) => _player.Settings.Apply();
+    private void OnSettingsRevert(object? sender, RoutedEventArgs e) => _player.Settings.Revert();
+    private void OnSettingsDefaults(object? sender, RoutedEventArgs e) => _player.Settings.Defaults();
+    private void OnSettingNext(object? sender, RoutedEventArgs e) => ((sender as Control)?.DataContext as SettingRow)?.Next();
+    private void OnSettingPrevious(object? sender, RoutedEventArgs e) => ((sender as Control)?.DataContext as SettingRow)?.Previous();
+
+    // ---- closing -----------------------------------------------------------
+
+    protected override void OnClosing(WindowClosingEventArgs e)
+    {
+        base.OnClosing(e);
+        if (_player is null)
+            return;
+
+        // A shutdown of the system does not wait for an answer.
+        if (!_quitConfirmed && e.CloseReason != WindowCloseReason.OSShutdown && _player.Session.ExportInProgress is string wav)
+        {
+            e.Cancel = true;
+            QuitFile.Text = $"Closing SidMe now discards {wav}.";
+            QuitQuestion.IsVisible = true;
+            KeepRunning.Focus();
+            return;
+        }
+
+        _timer.Stop();
+        _player.Session.SaveVolume();
+    }
+
+    private void OnKeepRunning(object? sender, RoutedEventArgs e) => QuitQuestion.IsVisible = false;
+
+    private void OnQuitAnyway(object? sender, RoutedEventArgs e)
+    {
+        _quitConfirmed = true;
+        Close();
+    }
+}

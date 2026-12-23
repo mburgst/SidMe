@@ -1,0 +1,133 @@
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Headless;
+using Avalonia.Input;
+using SidMe.App;
+using SidMe.Checks.Harness;
+using SidMe.Config;
+using SidMe.Gui;
+
+namespace SidMe.Checks.Sections;
+
+/// <summary>
+/// The graphical player's window, driven by its keys and its view model on Avalonia's
+/// headless platform, so it runs without a display. The session behind it is real.
+/// </summary>
+internal static class GuiChecks
+{
+    /// <summary>What <see cref="HeadlessUnitTestSession"/> starts: the real application, without a screen.</summary>
+    private sealed class HeadlessApp
+    {
+        public static AppBuilder BuildAvaloniaApp() => AppBuilder.Configure<GuiApp>()
+            .WithInterFont().UseHeadless(new AvaloniaHeadlessPlatformOptions());
+    }
+
+    public static void Run(CheckRunner r, TestEnv env)
+    {
+        if (!r.Section("Graphical player", Needs.Player))
+            return;
+
+        using HeadlessUnitTestSession headless = HeadlessUnitTestSession.StartNew(typeof(HeadlessApp));
+
+        void Check(string title, Func<bool> body, string expected) =>
+            r.Check(title, () => headless.Dispatch(body, CancellationToken.None).GetAwaiter().GetResult(), expected);
+
+        (string root, string[] tunes) = Fixtures.ShortTuneCollection(env.Scratch, "gui", ["A.sid", "B.sid"], songs: 2, length: "0:30");
+
+        (PlayerViewModel Player, MainWindow Window) Open(StartRequest start)
+        {
+            var session = new PlayerSession(new SidPlayer(env.Roms), new AppConfiguration { HvscRootFolder = root }, env.Roms);
+            var player = new PlayerViewModel(session, "Hello.", null);
+            var window = new MainWindow(player, start);
+            window.Show();
+            return (player, window);
+        }
+
+        void Press(MainWindow window, PhysicalKey key) => window.KeyPressQwerty(key, RawInputModifiers.None);
+
+        Check("the window opens on the tune it is given, and its keys run the same commands as the terminal's", () =>
+        {
+            (PlayerViewModel player, MainWindow window) = Open(new StartRequest.PlayFile(tunes[0], 0));
+            using PlayerSession session = player.Session;
+            bool opened = player.IsPlaying && player.Song == "1 / 2" && Path.GetFileName(session.CurrentFile) == "A.sid"
+                && player.Library.Entries.Count(entry => !entry.IsFolder) == 2
+                && player.Library.Entries.Single(entry => entry.IsCurrent).Name == "A.sid";
+            Press(window, PhysicalKey.N);
+            bool subtune = player.Song == "2 / 2";
+            Press(window, PhysicalKey.Space);
+            bool paused = !player.IsPlaying && !session.Player.IsPlaying;
+            Press(window, PhysicalKey.PageDown);
+            bool next = Path.GetFileName(session.CurrentFile) == "B.sid" && player.IsPlaying
+                && player.Library.Entries.Single(entry => entry.IsCurrent).Name == "B.sid";
+            Press(window, PhysicalKey.A);
+            bool advance = !player.AutoAdvance && !session.AutoAdvance;
+            Console.WriteLine($"          {player.Status}");
+            window.Close();
+            return opened && subtune && paused && next && advance;
+        }, "A.sid playing and marked in its folder; N, Space, PgDn and A each did their part");
+
+        Check("letters typed in the filter stay text, and the filter narrows the folder", () =>
+        {
+            (PlayerViewModel player, MainWindow window) = Open(new StartRequest.BrowseFolder(Path.GetDirectoryName(tunes[0])!));
+            using PlayerSession session = player.Session;
+            window.FindControl<TextBox>("FilterBox")!.Focus();
+            window.KeyTextInput("b.");
+            Press(window, PhysicalKey.A);
+            bool filtered = player.Library.Entries.Count == 1 && player.Library.Entries[0].Name == "B.sid" && session.AutoAdvance;
+            Press(window, PhysicalKey.Enter);
+            Press(window, PhysicalKey.Enter);
+            bool played = session.CurrentFile is string file && Path.GetFileName(file) == "B.sid";
+            window.Close();
+            return filtered && played;
+        }, "only B.sid left, auto-advance untouched, Enter goes to the list and plays it");
+
+        Check("the volume, play order and position controls reach the session, and its changes reach them", () =>
+        {
+            (PlayerViewModel player, MainWindow window) = Open(new StartRequest.PlayFile(tunes[0], 0));
+            using PlayerSession session = player.Session;
+            player.Volume = 60;
+            bool down = Math.Abs(session.Volume - 0.6f) < 0.001 && player.Volume == 60;
+            session.AdjustVolume(+2);
+            player.PlayOrder = PlayerViewModel.PlayOrderChoices[2];
+            bool order = session.Config.PlayOrder == PlayOrders.ShuffleFolder && player.Volume == 70;
+            Fixtures.WaitWhileRendering(session.Player, TimeSpan.FromSeconds(60));
+            player.SeekTo(20);
+            double at = session.Player.CurrentTime.TotalSeconds;
+            Console.WriteLine($"          volume {player.Volume} %, {session.Config.PlayOrder}, sought to {at:0.0} s, length {player.Length:0} s");
+            window.Close();
+            return down && order && player.PlaysFromCache && at is >= 19.5 and < 22 && player.Length == 30;
+        }, "60 % and then 70 %, shuffled folder, about 20 s into the 30 s song, from the cache");
+
+        Check("emulation settings change nothing before Apply, and Revert takes them back", () =>
+        {
+            (PlayerViewModel player, MainWindow window) = Open(new StartRequest.Nothing());
+            using PlayerSession session = player.Session;
+            SettingsViewModel settings = player.Settings;
+            settings.Rows[0].Next();
+            bool pending = settings.IsChanged && session.Player.Settings.EmulationEngine == 0;
+            settings.Revert();
+            bool reverted = !settings.IsChanged;
+            settings.Rows[0].Next();
+            settings.Apply();
+            window.Close();
+            return settings.Rows.Count == ConfigOptions.All.Count && pending && reverted
+                && !settings.IsChanged && session.Player.Settings.EmulationEngine == 1;
+        }, "one row per option; pending, reverted, then applied");
+
+        r.Check("the HVSC search finds a tune by its words and plays it", () =>
+            headless.Dispatch(async () =>
+            {
+                (PlayerViewModel player, MainWindow window) = Open(new StartRequest.Nothing());
+                using PlayerSession session = player.Session;
+                player.Library.Query = "b";
+                for (int i = 0; i < 100 && player.Library.Found.Count == 0; i++)
+                    await Task.Delay(50);
+                Console.WriteLine($"          {player.Library.Hits}: {string.Join(", ", player.Library.Found.Select(entry => entry.Name))}");
+                LibraryEntry? hit = player.Library.Found.FirstOrDefault(entry => entry.Name == "B.sid");
+                if (hit is not null)
+                    player.Library.Activate(hit);
+                window.Close();
+                return hit is not null && Path.GetFileName(session.CurrentFile) == "B.sid";
+            }, CancellationToken.None).GetAwaiter().GetResult(), "B.sid found through Songlengths.md5 and loaded");
+    }
+}

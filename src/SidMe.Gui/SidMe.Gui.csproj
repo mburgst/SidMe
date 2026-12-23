@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <!-- No console window on Windows. -->
+    <OutputType>WinExe</OutputType>
+    <AssemblyName>SidMe.Gui</AssemblyName>
+    <RootNamespace>SidMe.Gui</RootNamespace>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\sidme.ico</ApplicationIcon>
+    <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
+    <!-- Framework and warning settings: Directory.Build.props.
+         The native bridge is copied beside the executable by Directory.Build.targets. -->
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="SidMe.Checks" />
+    <AvaloniaResource Include="Assets\**" />
+    <ProjectReference Include="..\SidMe.Core\SidMe.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="12.2.2" />
+    <PackageReference Include="Avalonia.Desktop" Version="12.2.2" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="12.2.2" />
+    <!-- The same font everywhere: a bare Linux system may have none Avalonia finds. -->
+    <PackageReference Include="Avalonia.Fonts.Inter" Version="12.2.2" />
+  </ItemGroup>
+</Project>

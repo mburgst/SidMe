@@ -20,7 +20,7 @@ for tool in git autoreconf automake libtoolize make pkg-config; do
 done
 
 if ! command -v xa >/dev/null 2>&1 && ! command -v xa65 >/dev/null 2>&1; then
-  echo "Missing xa/xa65 6502 assembler. Install with: pacman -S mingw-w64-ucrt-x86_64-xa" >&2
+  echo "Missing xa/xa65 6502 assembler. Install with: pacman -S mingw-w64-ucrt-x86_64-xa65" >&2
   exit 1
 fi
 

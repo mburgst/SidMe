@@ -1,0 +1,158 @@
+using SidMe.Model;
+
+namespace SidMe.App;
+
+/// <summary>
+/// Runs a session's commands and watches its playback, turning both into the one
+/// status line: what a user interface needs between its keys or buttons and the
+/// <see cref="PlayerSession"/>. It draws nothing and has no thread of its own.
+/// </summary>
+internal sealed class SessionDriver(PlayerSession session, StatusLine status)
+{
+    private readonly CacheRenderWatcher _renders = new();
+
+    /// <summary>
+    /// A command has just set the status and no watch has run since. The very next
+    /// watch can bring an advance, and it used to replace the command's error
+    /// before anyone could read it.
+    /// </summary>
+    private bool _commandResultFresh;
+
+    public PlayerSession Session => session;
+    public StatusLine Status => status;
+
+    /// <summary>
+    /// Takes the state of the cache as the baseline, and builds the HVSC indexes in
+    /// the background: the first load from a collection otherwise does it itself,
+    /// before its song length and STIL text show.
+    /// </summary>
+    public void Start()
+    {
+        _renders.Reset(session.Player.CacheInfo);
+        Hvsc.HvscDatabaseIndex.PrewarmInBackground(session.Config.HvscRootFolder);
+    }
+
+    /// <summary>Runs one command and shows its result, or its failure, as the status.</summary>
+    public void Run(Func<string?> command, bool needsTune = false)
+    {
+        long renderGeneration = session.RenderGeneration;
+        try
+        {
+            status.Set(needsTune && !session.HasTune ? "Load a SID first." : command());
+        }
+        catch (Exception ex)
+        {
+            status.Fail(ex);
+        }
+        CommandDone(renderGeneration);
+    }
+
+    /// <summary>
+    /// After a command has set the status. Whatever it did to playback was asked
+    /// for, so <paramref name="syncPlayback"/> keeps it from being reported as a
+    /// stop that happened by itself.
+    /// </summary>
+    public void CommandDone(long renderGeneration, bool syncPlayback = true)
+    {
+        _commandResultFresh = true;
+        Rebaseline(renderGeneration);
+        if (!syncPlayback)
+            return;
+
+        try
+        {
+            session.SyncPlaybackState();
+        }
+        catch (Exception)
+        {
+            // Read again on the next poll.
+        }
+    }
+
+    /// <summary>
+    /// Lets the session act on what playback did by itself: a song that reached its
+    /// length, a cache that ran out, an engine that failed. True when the status changed.
+    /// </summary>
+    public bool WatchPlayback()
+    {
+        long renderGeneration = session.RenderGeneration;
+        Exception? commandError = _commandResultFresh ? status.Error : null;
+        _commandResultFresh = false;
+        try
+        {
+            string? message = session.Poll();
+            Rebaseline(renderGeneration);
+            if (message is null)
+                return false;
+
+            if (commandError is null)
+                status.Set(message);
+            else
+                status.Fail(new InvalidOperationException($"{commandError.Message} Meanwhile: {message}", commandError));
+        }
+        catch (Exception ex)
+        {
+            status.Fail(commandError is null ? ex : new InvalidOperationException($"{commandError.Message} Meanwhile: {ex.Message}", ex));
+            Rebaseline(renderGeneration);
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Writes a volume or subtune change once the controls have rested: one write
+    /// per burst, and a change outlives a crash. True when it failed and says so.
+    /// </summary>
+    public bool SaveSettledSettings()
+    {
+        try
+        {
+            if (session.SaveSettledSettings() is not string warning)
+                return false;
+            status.Set($"Settings not saved: {warning}");
+        }
+        catch (Exception ex)
+        {
+            status.Fail(ex);
+        }
+        return true;
+    }
+
+    /// <summary>Reports a cache render or WAV export that has ended by itself. True when the status changed.</summary>
+    public bool ReportFinishedRender(AudioCacheInfo cache)
+    {
+        string? message = ObserveRender(cache, out Exception? failure);
+        if (failure is not null)
+            status.Fail(failure);
+        else if (message is not null)
+            status.Set(message);
+        else
+            return false;
+        return true;
+    }
+
+    /// <summary>As <see cref="ReportFinishedRender"/>, for a caller that keeps the message for later.</summary>
+    public string? ObserveRender(AudioCacheInfo cache, out Exception? failure) => _renders.Observe(cache, out failure);
+
+    /// <summary>
+    /// A render that a command or an advance started, replaced or cancelled is not
+    /// news, so take the state it left as the new baseline. Only then:
+    /// re-baselining after every command swallowed a render that finished on its
+    /// own while the info screen or a browser was open, failures and K's "WAV
+    /// written" included.
+    /// </summary>
+    public void Rebaseline(long renderGeneration)
+    {
+        if (session.RenderGeneration == renderGeneration)
+            return;
+
+        try
+        {
+            _renders.Reset(session.RenderBaseline ?? session.Player.CacheInfo);
+        }
+        catch (Exception)
+        {
+            // The next poll reads it again; a failed read here must not replace
+            // the result of a command that worked.
+        }
+    }
+}

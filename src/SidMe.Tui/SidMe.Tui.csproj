@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>SidMe.Tui</AssemblyName>
+    <RootNamespace>SidMe.Tui</RootNamespace>
+
+    <!-- Framework and warning settings: Directory.Build.props.
+         The native bridge is copied beside the executable by Directory.Build.targets.
+
+         Deliberately NOT set:
+         InvariantGlobalization - the TUI formats times and numbers for a human and
+           the HVSC text is ISO-8859-1, so the real culture is wanted.
+         PublishTrimmed / PublishAot - Config/AppConfigStore.cs uses reflection-based
+           System.Text.Json, which would need a JsonSerializerContext first, and the
+           app is dominated by a native bridge that neither would shrink. -->
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="SidMe.Checks" />
+    <ProjectReference Include="..\SidMe.Core\SidMe.Core.csproj" />
+  </ItemGroup>
+</Project>

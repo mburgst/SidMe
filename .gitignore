@@ -4,14 +4,15 @@ obj/
 .idea/
 *.user
 native/build*/
+native/out/
 artifacts/
 runtimes/
 *.zip
 
 # Commodore ROMs are copyrighted and must not be redistributed. Keep your local
-# copies here; the app loads them from the build output and build-release.ps1
-# leaves them out of the package.
-src/SidMe/roms/
+# copies here; the app loads them from the build output and the release scripts
+# leave them out of the package.
+/roms/
 
 # Local HVSC database copies.
-src/SidMe/databases/
+/databases/

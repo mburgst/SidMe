@@ -2,7 +2,6 @@ using SidMe.Config;
 using SidMe.Hvsc;
 using SidMe.Model;
 using SidMe.Text;
-using SidMe.Tui;
 
 namespace SidMe.App;
 
@@ -497,7 +496,7 @@ internal sealed class PlayerSession : IDisposable
             if (folder is null || !Directory.Exists(folder))
                 return [];
 
-            return Directory.EnumerateFiles(folder, "*.sid", FileBrowser.SidFiles)
+            return Directory.EnumerateFiles(folder, "*.sid", Paths.SidFiles)
                 .OrderBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase)
                 .ToList();
         }
@@ -981,7 +980,6 @@ internal sealed class PlayerSession : IDisposable
         return "PCM cache render cancelled. ←/→ or M render it again.";
     }
 
-    /// <summary>Seeks the PCM cache by delta steps of five seconds from what is being heard.</summary>
     /// <summary>Seeks <paramref name="steps"/> times 5 s, ←/→.</summary>
     public string Seek(int steps) => Seek(steps * SeekStep);
 

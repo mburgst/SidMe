@@ -7,7 +7,8 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUILD_DIR="$ROOT_DIR/native/build-ucrt64"
-PUBLISH_NATIVE_DIR="$ROOT_DIR/src/SidMe/bin/Debug/net10.0/native"
+# Where Directory.Build.targets takes them from, for every executable.
+OUT_DIR="$ROOT_DIR/native/out/windows"
 PREFIX="${SIDFP_PREFIX:-/ucrt64}"
 
 export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
@@ -38,7 +39,8 @@ fi
 cmake -S "$ROOT_DIR/native/sidfpbridge" -B "$BUILD_DIR" -G Ninja -DCMAKE_BUILD_TYPE=Release -DSIDFP_WERROR="${SIDFP_WERROR:-OFF}"
 cmake --build "$BUILD_DIR" --config Release
 
-mkdir -p "$PUBLISH_NATIVE_DIR"
+rm -rf "$OUT_DIR"
+mkdir -p "$OUT_DIR"
 
 # CMake emits libsidfpbridge.dll on MinGW; the managed resolver looks for sidfpbridge.dll.
 if [ -f "$BUILD_DIR/libsidfpbridge.dll" ]; then
@@ -50,22 +52,22 @@ else
   exit 1
 fi
 "$ROOT_DIR/scripts/check-bridge-exports.sh" "$built"
-cp "$built" "$PUBLISH_NATIVE_DIR/sidfpbridge.dll"
+cp "$built" "$OUT_DIR/sidfpbridge.dll"
 
-# Copy common runtime dependencies when they are installed dynamically.
-for dll in \
-  "$PREFIX"/bin/libsidplayfp*.dll \
-  "$PREFIX"/bin/libresidfp*.dll \
-  "$PREFIX"/bin/libgcc_s_seh-1.dll \
-  "$PREFIX"/bin/libstdc++-6.dll \
-  "$PREFIX"/bin/libwinpthread-1.dll; do
-  if [ -e "$dll" ]; then
-    cp "$dll" "$PUBLISH_NATIVE_DIR/"
+# The libraries it needs. The first two are required: without them the app only
+# runs where the MSYS2 bin folder is on the PATH.
+for stem in libsidplayfp libresidfp; do
+  cp "$PREFIX"/bin/$stem*.dll "$OUT_DIR/" || { echo "$stem DLL not found in $PREFIX/bin. Run ./scripts/bootstrap-libsidplayfp-msys2.sh first." >&2; exit 1; }
+done
+for dll in libgcc_s_seh-1.dll libstdc++-6.dll libwinpthread-1.dll; do
+  if [ -e "$PREFIX/bin/$dll" ]; then
+    cp "$PREFIX/bin/$dll" "$OUT_DIR/"
+  elif [ -e "/ucrt64/bin/$dll" ]; then
+    cp "/ucrt64/bin/$dll" "$OUT_DIR/"
   fi
 done
 
-echo "Native bridge copied to: $PUBLISH_NATIVE_DIR"
-ls -1 "$PUBLISH_NATIVE_DIR"
+echo "Native bridge and libraries collected in: $OUT_DIR"
+ls -1 "$OUT_DIR"
 echo
-echo "Next, from PowerShell: ./scripts/build-dotnet.ps1"
-echo "(it re-copies these DLLs itself, so the order is safe)"
+echo "Next: dotnet build SidMe.slnx"

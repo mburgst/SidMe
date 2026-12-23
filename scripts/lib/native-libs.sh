@@ -1,4 +1,4 @@
-# Shared by build-native-unix.sh and build-release-unix.sh. Source it; do not run it.
+# Used by build-native-unix.sh. Source it; do not run it.
 
 # Follows a symlink chain to the real file. Portable on purpose: macOS only has
 # realpath from version 13.
@@ -14,41 +14,25 @@ sidfp_resolve() {
   printf '%s\n' "$path"
 }
 
-# sidfp_copy_library LIBDIR STEM EXT DEST MODE
+# sidfp_copy_library LIBDIR STEM EXT DEST
 #
-# Copies the real file that LIBDIR/STEM.EXT resolves to, plus every STEM.* link
-# in LIBDIR that resolves to the same file, into DEST. MODE "links" keeps those as
-# symlinks (the development payload); "files" copies each one as a real file under
-# its own name (release archives, which must not contain links).
+# Copies the library LIBDIR/STEM.EXT resolves to into DEST, as one real file under
+# the name the loader asks for: its soname on Linux, the file name of its install
+# name on macOS. No symlinks, which neither a release archive nor a Windows copy
+# of the folder can hold, and no second copy under another version's name.
 #
-# A plain STEM*.EXT* glob also picked up every older version still lying in the
-# prefix, because make install never removes them, and the managed preloader then
-# loaded whichever spelling it met first: libresidfp 1.2.2 instead of 1.2.3. Stale
-# STEM.* files already in DEST are removed for the same reason.
-#
-# A missing library is fatal in "files" mode: a release without it cannot run
-# anywhere but the machine that built it. In "links" mode it is not, because the
-# development payload also works against distribution packages in system paths.
+# A missing library is not fatal here: a build against distribution packages finds
+# them in the system paths. The release script requires them.
 sidfp_copy_library() {
-  local libdir="$1" stem="$2" ext="$3" dest="$4" mode="$5" target candidate
-  rm -f "$dest/$stem".*
-  if [ ! -e "$libdir/$stem.$ext" ]; then
-    if [ "$mode" = files ]; then
-      echo "$libdir/$stem.$ext not found. Set SIDFP_PREFIX to where bootstrap-libsidplayfp-unix.sh installed the libraries." >&2
-      return 1
-    fi
-    return 0
-  fi
+  local libdir="$1" stem="$2" ext="$3" dest="$4" real name=""
+  [ -e "$libdir/$stem.$ext" ] || { echo "$libdir/$stem.$ext not found; relying on the system's $stem." >&2; return 0; }
 
-  target="$(sidfp_resolve "$libdir/$stem.$ext")"
-  cp "$target" "$dest/"
-  for candidate in "$libdir/$stem".*; do
-    [ -L "$candidate" ] || continue
-    [ "$(sidfp_resolve "$candidate")" = "$target" ] || continue
-    if [ "$mode" = links ]; then
-      cp -P "$candidate" "$dest/"
-    else
-      cp -L "$candidate" "$dest/$(basename "$candidate")"
-    fi
-  done
+  real="$(sidfp_resolve "$libdir/$stem.$ext")"
+  if [ "$ext" = dylib ]; then
+    name="$(otool -D "$real" | tail -n 1)"
+    name="$(basename "$name")"
+  else
+    name="$(readelf -d "$real" | sed -n 's/.*(SONAME).*\[\(.*\)\]/\1/p')"
+  fi
+  cp "$real" "$dest/${name:-$(basename "$real")}"
 }

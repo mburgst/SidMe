@@ -114,9 +114,9 @@ internal sealed class MainScreen
         // that something else printed there.
         Screen.WriteAt(FileRow - 1, string.Empty, ConsoleColor.Gray);
 
-        Screen.WritePairAt(FileRow, "File", FileText(session.CurrentFile));
-        Screen.WritePairAt(StateRow, "State", StateText(snapshot.HasTune, snapshot.Playing, session.Player.CurrentInfo, session.AutoAdvance, session.CurrentSongLength is not null, session.Config.PlayOrder));
-        Screen.WritePairAt(TimeRow, "Time", TimeText(snapshot.Time, session.CurrentSongLength));
+        Screen.WritePairAt(FileRow, "File", PlayerText.File(session.CurrentFile));
+        Screen.WritePairAt(StateRow, "State", PlayerText.State(snapshot.HasTune, snapshot.Playing, session.Player.CurrentInfo, session.AutoAdvance, session.CurrentSongLength is not null, session.Config.PlayOrder));
+        Screen.WritePairAt(TimeRow, "Time", PlayerText.Time(snapshot.Time, session.CurrentSongLength));
         Screen.WritePairAt(AudioRow, "Audio", AudioText(session));
         Screen.WritePairAt(NativeRow, "Native", snapshot.Debug.ToShortString());
         Screen.WritePairAt(RomsRow, "ROMs", $"{session.Roms.Summary} [{session.Roms.SourceDirectory}]");
@@ -165,13 +165,13 @@ internal sealed class MainScreen
 
         if (playing != _playingDrawn)
         {
-            Screen.WritePairAt(StateRow, "State", StateText(hasTune: true, playing, player.CurrentInfo, session.AutoAdvance, session.CurrentSongLength is not null, session.Config.PlayOrder));
+            Screen.WritePairAt(StateRow, "State", PlayerText.State(hasTune: true, playing, player.CurrentInfo, session.AutoAdvance, session.CurrentSongLength is not null, session.Config.PlayOrder));
             _playingDrawn = playing;
         }
 
         if (_timeDrawn is not TimeSpan drawn || (currentTime - drawn).Duration() >= TimeRefresh)
         {
-            Screen.WritePairAt(TimeRow, "Time", TimeText(currentTime, session.CurrentSongLength));
+            Screen.WritePairAt(TimeRow, "Time", PlayerText.Time(currentTime, session.CurrentSongLength));
             _timeDrawn = currentTime;
         }
 
@@ -258,71 +258,17 @@ internal sealed class MainScreen
         int row = FirstInfoRow;
         int lastInfoRow = LastInfoRowFor(Console.WindowHeight);
 
-        void Info(string key, string value)
+        foreach ((string key, string value) in PlayerText.TuneRows(info, hvsc))
         {
             if (row > lastInfoRow)
-                return;
-
+                break;
             Screen.WritePairAt(row++, key, value);
         }
-
-        // What a tune is first: an 80x25 window has room for the first five.
-        Info("Title", info.Title);
-        Info("Author", info.Author);
-        Info("Released", info.Released);
-        Info("Songs", info.Songs == 0 ? "-" : $"{info.CurrentSong}/{info.Songs} (default {info.StartSong})");
-        Info("Song length", info.Songs == 0 ? "-" : hvsc.GetLengthSummary(info.CurrentSong));
-        Info("Format", info.Format);
-        Info("Clock", info.Clock);
-        Info("Speed", info.Speed);
-        Info("Compatibility", info.Compatibility);
-        Info("SID chips", info.SidChips == 0 ? "-" : $"{info.SidChips} declared, {info.InstalledSids} installed");
-        Info("SID model(s)", info.DescribeSidModels());
-        Info("SID base(s)", $"{ConsoleTheme.HexSidBase(info.SidBase1)}, {ConsoleTheme.HexSidBase(info.SidBase2)}, {ConsoleTheme.HexSidBase(info.SidBase3)}");
-        Info("Load/Init/Play", $"{ConsoleTheme.Hex16(info.LoadAddress)} / {ConsoleTheme.Hex16(info.InitAddress)} / {ConsoleTheme.Hex16(info.PlayAddress)}");
-        Info("Data length", info.DataFileLength == 0 ? "-" : $"file {info.DataFileLength:N0} bytes, C64 payload {info.C64DataLength:N0} bytes");
-        Info("MD5", info.Md5);
 
         // A tall window has room left over below the list.
         while (row <= lastInfoRow)
             Screen.WriteAt(row++, string.Empty, ConsoleColor.Gray);
     }
-
-    /// <summary>
-    /// The playback state and what auto-advance will do. "auto-advance on" alone
-    /// promised a move that never came for a song without an HVSC length, which
-    /// is every song on a first run without HVSC.
-    /// </summary>
-    internal static string StateText(bool hasTune, bool playing, SidTuneInfo info, bool autoAdvance, bool hasLength, string playOrder = PlayOrders.Folder) =>
-        (hasTune ? (playing ? "Playing" : "Stopped/Paused") : "No tune")
-        // The subtune was shown nowhere an 80x24 window reaches, while N, P and
-        // auto-advance kept changing it.
-        + (hasTune && info.Songs > 1 ? $" song {info.CurrentSong}/{info.Songs}" : string.Empty)
-        + (!autoAdvance ? ", auto-advance off"
-            : hasTune && !hasLength ? ", auto-advance on (no song length, plays on)"
-            : ", auto-advance on")
-        + PlayOrders.StateSuffix(playOrder);
-
-    /// <summary>
-    /// The file name, then its folder. The full path came first and was clipped at
-    /// the window edge, which on a deep HVSC path cut off exactly the part that
-    /// PgDn and auto-advance change.
-    /// </summary>
-    internal static string FileText(string? path)
-    {
-        if (string.IsNullOrEmpty(path))
-            return "<none loaded>";
-
-        string? folder = Path.GetDirectoryName(path);
-        return string.IsNullOrEmpty(folder) ? Path.GetFileName(path) : $"{Path.GetFileName(path)}  in {folder}";
-    }
-
-    /// <summary>
-    /// The clock, followed by the song's HVSC length when there is one. The length
-    /// was only on the Song length info row, which an 80x25 terminal does not show.
-    /// </summary>
-    internal static string TimeText(TimeSpan time, TimeSpan? length) =>
-        length is TimeSpan l ? $"{TimeFormat.ClockTenths(time)} / {TimeFormat.ClockTenths(l)}" : TimeFormat.ClockTenths(time);
 
     /// <summary>
     /// What the Audio row says on miniaudio's null backend, widest first; the first

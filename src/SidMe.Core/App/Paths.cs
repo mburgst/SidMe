@@ -2,6 +2,19 @@ namespace SidMe.App;
 
 internal static class Paths
 {
+    // One enumeration that matches .sid in any case. The old pair of "*.sid" and
+    // "*.SID" calls missed "Tune.Sid" on case-sensitive file systems, and on Windows
+    // simply listed every file twice. The other options keep what the plain
+    // overload does: hidden files listed, unreadable folders reported.
+    internal static readonly EnumerationOptions SidFiles = new()
+    {
+        MatchCasing = MatchCasing.CaseInsensitive,
+        MatchType = MatchType.Win32,
+        AttributesToSkip = 0,
+        IgnoreInaccessible = false,
+        RecurseSubdirectories = false,
+    };
+
     /// <summary>
     /// The first candidate that names an existing directory, as given, or the
     /// current directory when none does. Blank candidates are skipped.

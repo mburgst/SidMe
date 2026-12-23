@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <!-- The LibraryImport source generator emits unsafe code. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <AssemblyName>SidMe.Core</AssemblyName>
+    <RootNamespace>SidMe</RootNamespace>
+    <!-- Framework and warning settings: Directory.Build.props. -->
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- The two user interfaces, and the check runner, which drives the interop
+         layer directly to prove the managed and native structs still agree. -->
+    <InternalsVisibleTo Include="SidMe.Tui" />
+    <InternalsVisibleTo Include="SidMe.Gui" />
+    <InternalsVisibleTo Include="SidMe.Checks" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Content of a referenced project reaches the output and the publish folder
+         of every executable, so both user interfaces and the checks get these. -->
+    <Content Include="..\..\roms\**\*.*" Link="roms\%(RecursiveDir)%(Filename)%(Extension)"
+             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+
+    <!-- Optional local HVSC databases. Put Songlengths.md5 and STIL.txt here. -->
+    <Content Include="..\..\databases\**\*.*" Link="databases\%(RecursiveDir)%(Filename)%(Extension)"
+             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

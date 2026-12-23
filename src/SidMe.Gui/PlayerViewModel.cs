@@ -1,0 +1,293 @@
+using SidMe.App;
+using SidMe.Config;
+using SidMe.Model;
+using SidMe.Text;
+
+namespace SidMe.Gui;
+
+/// <summary>One line of the tune's details.</summary>
+internal sealed record InfoRow(string Key, string Value);
+
+/// <summary>One entry of the play order list.</summary>
+internal sealed record PlayOrderChoice(string Order, string Text)
+{
+    public override string ToString() => Text;
+}
+
+/// <summary>
+/// What the window shows of a <see cref="PlayerSession"/>. Every command goes to the
+/// session through the same <see cref="SessionDriver"/> the terminal UI uses; this
+/// only copies the state out, on the UI thread, whenever the window's timer ticks.
+/// </summary>
+internal sealed class PlayerViewModel : ViewModel
+{
+    private static readonly TimeSpan SlowRefresh = TimeSpan.FromMilliseconds(500);
+
+    private readonly SessionDriver _driver;
+    private DateTime _slowRefreshedUtc;
+    private bool _refreshing;
+
+    public PlayerViewModel(PlayerSession session, string? status, Exception? error)
+    {
+        Session = session;
+        _driver = new SessionDriver(session, new StatusLine());
+        if (error is not null)
+            _driver.Status.Fail(error);
+        else
+            _driver.Status.Set(status);
+
+        Settings = new SettingsViewModel(this);
+        Library = new LibraryViewModel(this);
+        _driver.Start();
+        Refresh(all: true);
+    }
+
+    public PlayerSession Session { get; }
+    public SettingsViewModel Settings { get; }
+    public LibraryViewModel Library { get; }
+
+    // ---- commands ----------------------------------------------------------
+
+    /// <summary>Runs a session command, shows what it says and refreshes everything.</summary>
+    public void Run(Func<string?> command, bool needsTune = false)
+    {
+        _driver.Run(command, needsTune);
+        Refresh(all: true);
+    }
+
+    public void Play(string file, int subtune = 0) => Run(() => Session.LoadTune(file, subtune));
+    public void TogglePlay() => Run(Session.TogglePlay, needsTune: true);
+    public void Stop() => Run(Session.Stop, needsTune: true);
+    public void NextSubtune() => Run(() => Session.StepSubtune(+1), needsTune: true);
+    public void PreviousSubtune() => Run(() => Session.StepSubtune(-1), needsTune: true);
+    public void NextFile() => Run(() => Session.StepFile(+1));
+    public void PreviousFile() => Run(() => Session.StepFile(-1));
+    public void ToggleSource() => Run(Session.ToggleCacheSource, needsTune: true);
+    public void ExportWav() => Run(Session.ExportWav, needsTune: true);
+    public void CancelRender() => Run(Session.CancelRender);
+    public void ToggleAutoAdvance() => Run(Session.ToggleAutoAdvance);
+    public void CyclePlayOrder() => Run(Session.CyclePlayOrder);
+    public void VolumeUp() => Run(() => Session.AdjustVolume(+1));
+    public void VolumeDown() => Run(() => Session.AdjustVolume(-1));
+    public void SeekBy(double seconds) => Run(() => Session.Seek(TimeSpan.FromSeconds(seconds)), needsTune: true);
+    public void SeekTo(double seconds) => Run(() => Session.Seek(TimeSpan.FromSeconds(seconds) - Session.Player.CurrentTime), needsTune: true);
+    public void SetHvscRoot(string? folder)
+    {
+        Run(() => Session.SetHvscRoot(folder));
+        Library.HvscRootChanged();
+    }
+
+    /// <summary>The command line's tune, or the last one, paused. The status stays when there is neither.</summary>
+    public void RunStart(StartRequest start)
+    {
+        switch (start)
+        {
+            case StartRequest.PlayFile file:
+                Play(file.Path, file.Subtune);
+                break;
+            case StartRequest.BrowseFolder folder:
+                Library.Open(folder.Path);
+                return;
+            case StartRequest.Resume when Session.Config.ResumeLastTune && Session.Config.LastSidFile is string last && File.Exists(last):
+                Run(() => Session.Reopen(last, Session.Config.LastSubtune));
+                break;
+        }
+
+        Library.Open(Session.SidBrowserStart);
+    }
+
+    // ---- the timer ---------------------------------------------------------
+
+    public void Tick()
+    {
+        try
+        {
+            bool changed = _driver.WatchPlayback() | _driver.SaveSettledSettings();
+            bool slow = DateTime.UtcNow - _slowRefreshedUtc >= SlowRefresh;
+            if (slow)
+                changed |= _driver.ReportFinishedRender(Session.Player.CacheInfo);
+            Refresh(all: slow || changed);
+        }
+        catch (Exception ex)
+        {
+            _driver.Status.Fail(ex);
+            ShowStatus();
+        }
+    }
+
+    // ---- state -------------------------------------------------------------
+
+    private bool _hasTune, _isPlaying, _autoAdvance, _fromCache, _rendering, _isError;
+    private string _title = "", _subtitle = "", _file = "", _time = "", _song = "", _source = "", _audio = "", _status = "", _cache = "", _state = "";
+    private double _position, _length = 1, _rendered, _volume;
+    private PlayOrderChoice _playOrder = PlayOrderChoices[0];
+    private IReadOnlyList<InfoRow> _info = [];
+    private string _hvscText = "", _messages = "";
+
+    public bool HasTune { get => _hasTune; private set => Set(ref _hasTune, value); }
+    public bool IsPlaying { get => _isPlaying; private set => Set(ref _isPlaying, value); }
+    public bool PlaysFromCache { get => _fromCache; private set => Set(ref _fromCache, value); }
+    public bool IsRendering { get => _rendering; private set => Set(ref _rendering, value); }
+    public bool IsError { get => _isError; private set => Set(ref _isError, value); }
+    public string Title { get => _title; private set => Set(ref _title, value); }
+    public string Subtitle { get => _subtitle; private set => Set(ref _subtitle, value); }
+    public string FileName { get => _file; private set => Set(ref _file, value); }
+    public string Time { get => _time; private set => Set(ref _time, value); }
+    public string Song { get => _song; private set => Set(ref _song, value); }
+    public string Source { get => _source; private set => Set(ref _source, value); }
+    public string Audio { get => _audio; private set => Set(ref _audio, value); }
+    public string Status { get => _status; private set => Set(ref _status, value); }
+    public string Cache { get => _cache; private set => Set(ref _cache, value); }
+    public string State { get => _state; private set => Set(ref _state, value); }
+    public string HvscText { get => _hvscText; private set => Set(ref _hvscText, value); }
+    public string Messages { get => _messages; private set => Set(ref _messages, value); }
+    public IReadOnlyList<InfoRow> Info { get => _info; private set => Set(ref _info, value); }
+
+    /// <summary>The end of the position slider: the song's length, or what the cache will hold.</summary>
+    public double Length { get => _length; private set => Set(ref _length, value); }
+    public double Rendered { get => _rendered; private set => Set(ref _rendered, value); }
+
+    /// <summary>Seconds. The timer sets it; while <see cref="IsScrubbing"/>, only the slider does.</summary>
+    public double Position { get => _position; set => Set(ref _position, value); }
+    public bool IsScrubbing { get; set; }
+
+    /// <summary>Per cent, two-way: a move of the slider goes to the session in its own steps.</summary>
+    public double Volume
+    {
+        get => _volume;
+        set
+        {
+            if (_refreshing)
+            {
+                Set(ref _volume, value);
+                return;
+            }
+
+            int steps = (int)Math.Round((value / 100 - Session.Volume) / PlayerSession.VolumeStep);
+            if (steps != 0)
+                Run(() => Session.AdjustVolume(steps));
+        }
+    }
+
+    public static double MaxVolume => PlayerSession.MaxVolume * 100;
+
+    public bool AutoAdvance
+    {
+        get => _autoAdvance;
+        set
+        {
+            if (_refreshing)
+                Set(ref _autoAdvance, value);
+            else if (value != Session.AutoAdvance)
+                ToggleAutoAdvance();
+        }
+    }
+
+    public static IReadOnlyList<PlayOrderChoice> PlayOrderChoices { get; } =
+    [
+        new(PlayOrders.Folder, "Folder, then stop"),
+        new(PlayOrders.FolderLoop, "Loop the folder"),
+        new(PlayOrders.ShuffleFolder, "Shuffle the folder"),
+        new(PlayOrders.ShuffleHvsc, "Shuffle all of HVSC"),
+    ];
+
+    public PlayOrderChoice PlayOrder
+    {
+        get => _playOrder;
+        set
+        {
+            if (_refreshing)
+            {
+                Set(ref _playOrder, value);
+                return;
+            }
+
+            // The session steps through the orders, as Z does; the list picks one.
+            if (value is null || value.Order == Session.Config.PlayOrder)
+                return;
+            Run(() =>
+            {
+                string? said = null;
+                for (int i = 0; i < PlayOrderChoices.Count && Session.Config.PlayOrder != value.Order; i++)
+                    said = Session.CyclePlayOrder();
+                return said;
+            });
+        }
+    }
+
+    private void Refresh(bool all)
+    {
+        _refreshing = true;
+        try
+        {
+            SidPlayer player = Session.Player;
+            HasTune = player.HasTune;
+            IsPlaying = HasTune && player.IsPlaying;
+            TimeSpan time = HasTune ? player.CurrentTime : TimeSpan.Zero;
+            Time = PlayerText.Time(time, Session.CurrentSongLength);
+            if (!IsScrubbing)
+                Position = Math.Min(time.TotalSeconds, Length);
+
+            if (all)
+                RefreshSlow(player, time);
+        }
+        catch (Exception ex)
+        {
+            _driver.Status.Fail(ex);
+        }
+        finally
+        {
+            _refreshing = false;
+        }
+
+        ShowStatus();
+    }
+
+    private void RefreshSlow(SidPlayer player, TimeSpan time)
+    {
+        _slowRefreshedUtc = DateTime.UtcNow;
+        SidTuneInfo info = player.CurrentInfo;
+        AudioCacheInfo cache = player.CacheInfo;
+
+        Title = HasTune ? info.Title : "No tune loaded";
+        Subtitle = HasTune ? $"{info.Author}  ·  {info.Released}" : "Pick one on the left, or drop a .sid file here";
+        FileName = HasTune ? PlayerText.File(Session.CurrentFile) : string.Empty;
+        Song = HasTune ? $"{info.CurrentSong} / {info.Songs}" : "–";
+        State = PlayerText.State(HasTune, IsPlaying, info, Session.AutoAdvance, Session.CurrentSongLength is not null, Session.Config.PlayOrder);
+
+        // The length first: a slider clamps its value to its maximum.
+        double length = (Session.CurrentSongLength ?? (cache.Total > TimeSpan.Zero ? cache.Total : TimeSpan.FromMinutes(3))).TotalSeconds;
+        Length = Math.Max(1, length);
+        if (!IsScrubbing)
+            Position = Math.Min(time.TotalSeconds, Length);
+        Rendered = Math.Min(cache.Rendered.TotalSeconds, Length);
+
+        IsRendering = cache.Rendering;
+        PlaysFromCache = cache.PlayingFromCache;
+        Source = cache.PlayingFromCache ? "PCM cache" : "Live emulation";
+        Cache = "PCM cache: " + cache.ToShortString();
+        Volume = Math.Round(Session.Volume * 100);
+        AutoAdvance = Session.AutoAdvance;
+        PlayOrder = PlayOrderChoices.FirstOrDefault(choice => choice.Order == Session.Config.PlayOrder) ?? PlayOrderChoices[0];
+
+        string backend = player.AudioBackend == "Null" ? "no audio device, playing silently" : player.AudioBackend;
+        Audio = $"{player.SampleRate / 1000} kHz {(player.Stereo ? "stereo" : "mono")}, {backend}  ·  ROMs {Session.Roms.Summary}";
+
+        InfoRow[] rows = [.. PlayerText.TuneRows(info, Session.Hvsc).Select(row => new InfoRow(row.Key, row.Value))];
+        if (!rows.SequenceEqual(Info))
+            Info = rows;
+        HvscText = HasTune ? string.Join('\n', Session.Hvsc.DescribeFor(info)) : "Load a tune to see its HVSC song lengths and STIL text.";
+
+        Library.MarkPlaying(HasTune ? Session.CurrentFile : null);
+        Settings.SessionChanged();
+    }
+
+    private void ShowStatus()
+    {
+        StatusLine status = _driver.Status;
+        IsError = status.Error is not null;
+        Status = status.Error?.Message ?? (string.IsNullOrWhiteSpace(status.Message) ? "Ready." : status.Message);
+        Messages = string.Join('\n', status.History.Reverse()
+            .Select(entry => $"{entry.Time:HH:mm:ss}  {(entry.IsError ? "Error: " : string.Empty)}{entry.Text}"));
+    }
+}

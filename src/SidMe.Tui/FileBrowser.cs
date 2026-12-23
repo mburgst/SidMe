@@ -66,19 +66,6 @@ public static class FileBrowser
 
     internal const int FirstEntryRow = 4;
 
-    // One enumeration that matches .sid in any case. The old pair of "*.sid" and
-    // "*.SID" calls missed "Tune.Sid" on case-sensitive file systems, and on Windows
-    // simply listed every file twice. The other options keep what the plain
-    // overload does: hidden files listed, unreadable folders reported.
-    internal static readonly EnumerationOptions SidFiles = new()
-    {
-        MatchCasing = MatchCasing.CaseInsensitive,
-        MatchType = MatchType.Win32,
-        AttributesToSkip = 0,
-        IgnoreInaccessible = false,
-        RecurseSubdirectories = false,
-    };
-
     /// <param name="highlight">The entry to start on, typically the tune playing; the top when it is not listed.</param>
     /// <param name="host">Keeps playback watched while the browser is open.</param>
     internal static string? BrowseForSid(string startDirectory, string? highlight = null, IDialogHost? host = null) =>
@@ -395,7 +382,7 @@ public static class FileBrowser
             // it did from EnumerateDirectories.
             var folders = new List<Entry>();
             var tunes = new List<Entry>();
-            foreach (FileSystemInfo item in new DirectoryInfo(current).EnumerateFileSystemInfos("*", SidFiles))
+            foreach (FileSystemInfo item in new DirectoryInfo(current).EnumerateFileSystemInfos("*", Paths.SidFiles))
             {
                 if (item is DirectoryInfo)
                     folders.Add(new Entry(EntryKind.Directory, item.Name, item.FullName));

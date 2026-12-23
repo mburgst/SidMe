@@ -1,6 +1,6 @@
 using SidMe.Model;
 
-namespace SidMe.Tui;
+namespace SidMe.Config;
 
 /// <summary>Which emulation backend an option means anything to.</summary>
 internal enum OptionScope

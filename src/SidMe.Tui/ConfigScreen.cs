@@ -1,3 +1,4 @@
+using SidMe.Config;
 using SidMe.Model;
 
 namespace SidMe.Tui;

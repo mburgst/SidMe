@@ -29,7 +29,12 @@ function Invoke-Checked([string]$what) {
 }
 
 $root = Split-Path -Parent $PSScriptRoot
-$project = Join-Path $root "src/SidMe/SidMe.csproj"
+# Both user interfaces, published into one folder: they share the core, the native
+# libraries, the ROM folder and, self-contained, the runtime.
+$projects = @(
+    (Join-Path $root "src/SidMe.Tui/SidMe.Tui.csproj"),
+    (Join-Path $root "src/SidMe.Gui/SidMe.Gui.csproj")
+)
 $configuration = "Release"
 
 $publishRoot = Join-Path $root "artifacts/publish"
@@ -54,12 +59,6 @@ function Ensure-CleanDirectory([string]$path) {
     New-Item -ItemType Directory -Force $path | Out-Null
 }
 
-function Copy-IfExists([string]$path, [string]$destination) {
-    if (Test-Path $path) {
-        Copy-Item $path $destination -Force
-    }
-}
-
 function Get-7ZipPath {
     $cmd = Get-Command "7z" -ErrorAction SilentlyContinue
     if ($cmd) {
@@ -80,47 +79,15 @@ function Get-7ZipPath {
     return $null
 }
 
-function Copy-WindowsNativeDependencies([string]$nativeOut) {
-    $nativeBuild = Join-Path $root "native/build-ucrt64"
+# The publish copies native/out/windows, so this looks at what it copied.
+function Assert-NativePayload([string]$nativeOut) {
+    Assert-FileExists (Join-Path $nativeOut "sidfpbridge.dll") "sidfpbridge.dll was not copied. Build it first from MSYS2 UCRT64: ./scripts/build-native-msys2.sh"
 
-    $bridgeA = Join-Path $nativeBuild "libsidfpbridge.dll"
-    $bridgeB = Join-Path $nativeBuild "sidfpbridge.dll"
-
-    if (Test-Path $bridgeA -PathType Leaf) {
-        Copy-Item $bridgeA (Join-Path $nativeOut "sidfpbridge.dll") -Force
-    } elseif (Test-Path $bridgeB -PathType Leaf) {
-        Copy-Item $bridgeB (Join-Path $nativeOut "sidfpbridge.dll") -Force
-    } else {
-        throw "Native bridge DLL was not found in $nativeBuild. Build it first from MSYS2 UCRT64: ./scripts/build-native-msys2.sh"
-    }
-
-    # The same override build-dotnet.ps1 honours, so both copy the libraries the
-    # bridge was actually built against.
-    $ucrtBin = if ($env:SIDFP_UCRT64_BIN) { $env:SIDFP_UCRT64_BIN } else { 'C:\msys64\ucrt64\bin' }
-    if (-not (Test-Path $ucrtBin -PathType Container)) {
-        throw "MSYS2 UCRT64 bin folder was not found: $ucrtBin`nSet `$env:SIDFP_UCRT64_BIN to your MSYS2 ucrt64\bin folder."
-    }
-
-    foreach ($pattern in @(
-        "libsidplayfp*.dll",
-        "libresidfp*.dll",
-        "libstdc++-6.dll",
-        "libgcc_s_seh-1.dll",
-        "libwinpthread-1.dll"
-    )) {
-        Get-ChildItem -Path $ucrtBin -Filter $pattern -ErrorAction SilentlyContinue | ForEach-Object {
-            Copy-Item $_.FullName $nativeOut -Force
-        }
-    }
-
-    Assert-FileExists (Join-Path $nativeOut "sidfpbridge.dll") "sidfpbridge.dll was not copied."
-
-    # The same requirement build-dotnet.ps1 enforces. The checks below can pass
-    # without these on a machine whose PATH reaches the MSYS2 bin folder, and the
-    # package would then fail everywhere else.
-    foreach ($required in @('libsidplayfp', 'libresidfp')) {
+    # The checks below can pass without these on a machine whose PATH reaches the
+    # MSYS2 bin folder, and the package would then fail everywhere else.
+    foreach ($required in @('libsidplayfp', 'libresidfp', 'libstdc++-6', 'libgcc_s_seh-1', 'libwinpthread-1')) {
         if (-not (Get-ChildItem -Path $nativeOut -Filter "$required*.dll" -ErrorAction SilentlyContinue)) {
-            throw "$required DLL was not found in $ucrtBin. Run ./scripts/bootstrap-libsidplayfp-msys2.sh from MSYS2 UCRT64 first."
+            throw "$required DLL is missing from the package. Run ./scripts/build-native-msys2.sh from MSYS2 UCRT64."
         }
     }
 
@@ -142,10 +109,6 @@ function Copy-WindowsNativeDependencies([string]$nativeOut) {
     }
 }
 
-if (-not (Test-Path $project -PathType Leaf)) {
-    throw "Project file not found: $project"
-}
-
 # Packaging for Linux or macOS has to happen on those platforms: the shared
 # libraries are a mix of real files and version symlinks that Windows cannot copy
 # faithfully, the executable bit has to survive, and the bridge links against the
@@ -159,14 +122,14 @@ New-Item -ItemType Directory -Force $releaseRoot | Out-Null
 Ensure-CleanDirectory $stageRoot
 
 $publishArgs = @(
-    "publish",
-    $project,
     "-c", $configuration,
     "-r", $Runtime,
     $(if ($SelfContained) { "--self-contained" } else { "--no-self-contained" }),
     "-o", $publishDir,
     "/p:DebugType=None",
-    "/p:DebugSymbols=false"
+    "/p:DebugSymbols=false",
+    # Compiled ahead of time as well: both programs start noticeably faster.
+    "/p:PublishReadyToRun=true"
 )
 
 if ($SingleFile) {
@@ -182,16 +145,19 @@ if ($SingleFile) {
     }
 }
 
-Write-Host "Publishing managed app..."
-Write-Host "dotnet $($publishArgs -join ' ')"
-& dotnet @publishArgs
-Invoke-Checked 'dotnet publish'
+foreach ($project in $projects) {
+    Write-Host "dotnet publish $project $($publishArgs -join ' ')"
+    & dotnet publish $project @publishArgs
+    Invoke-Checked 'dotnet publish'
+}
 
-Assert-FileExists (Join-Path $publishDir "SidMe.exe") "The publish produced no application host."
+foreach ($exe in @("SidMe.Tui.exe", "SidMe.Gui.exe")) {
+    Assert-FileExists (Join-Path $publishDir $exe) "The publish produced no application host."
+}
 
 $nativeOut = Join-Path $publishDir "native"
-New-Item -ItemType Directory -Force $nativeOut | Out-Null
-Copy-WindowsNativeDependencies $nativeOut
+Assert-NativePayload $nativeOut
+Copy-Item (Join-Path $root "LICENSE") $publishDir -Force
 
 $romsOut = Join-Path $publishDir "roms"
 if (-not $IncludeRoms) {
@@ -209,7 +175,8 @@ SidMe $Runtime Release
 =================================
 
 Run:
-  SidMe.exe
+  SidMe.Gui.exe   the graphical player
+  SidMe.Tui.exe   the player for the terminal
 
 Requirements:
   $(if ($SelfContained) { "None. This package carries its own .NET runtime." } else { "The .NET 10 runtime must be installed: https://dotnet.microsoft.com/download/dotnet/10.0`n  Rebuild with -SelfContained for a package that needs no installed runtime." })
@@ -222,12 +189,15 @@ ROMs:
   They are not included here. Do not redistribute ROMs unless you have the rights.
 
 HVSC:
-  Configure the HVSC root in the app with H.
+  Choose the HVSC folder in the app with H.
   Your local default can be C:\C64\C64Music on Windows.
 
 Native libraries:
   The native/ folder contains sidfpbridge plus libsidplayfp/libresidfp runtime libraries.
-  Keep it beside the executable.
+  Keep it beside the executables.
+
+License:
+  GPL-2.0-or-later, see LICENSE. Source: https://github.com/mburgst/SidMe
 "@
 
 Set-Content -Path (Join-Path $publishDir "README_RELEASE.txt") -Value $releaseNotes -Encoding UTF8
@@ -254,7 +224,7 @@ if (Test-Path $checks -PathType Leaf) {
     Copy-Item $nativeOut $checksNative -Recurse -Force
     $checksRoms = Join-Path $checksOut "roms"
     if (-not (Test-Path $checksRoms)) {
-        $sourceRoms = Join-Path $root "src/SidMe/roms"
+        $sourceRoms = Join-Path $root "roms"
         if (Test-Path $sourceRoms) {
             Copy-Item $sourceRoms $checksRoms -Recurse -Force
         }

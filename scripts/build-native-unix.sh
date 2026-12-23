@@ -7,7 +7,6 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUILD_DIR="$ROOT_DIR/native/build-unix"
-PUBLISH_NATIVE_DIR="$ROOT_DIR/src/SidMe/bin/Debug/net10.0/native"
 SIDFP_PREFIX="${SIDFP_PREFIX:-$HOME/.local/sidfp}"
 
 if [ -d "$SIDFP_PREFIX/lib/pkgconfig" ]; then
@@ -35,22 +34,23 @@ cmake -S "$ROOT_DIR/native/sidfpbridge" -B "$BUILD_DIR" -G Ninja -DCMAKE_BUILD_T
 cmake --build "$BUILD_DIR" --config Release
 
 case "$(uname -s)" in
-  Darwin) LIB_EXT=dylib ;;
-  *)      LIB_EXT=so ;;
+  Darwin) LIB_EXT=dylib; OUT_DIR="$ROOT_DIR/native/out/macos" ;;
+  *)      LIB_EXT=so;    OUT_DIR="$ROOT_DIR/native/out/linux" ;;
 esac
 
 "$ROOT_DIR/scripts/check-bridge-exports.sh" "$BUILD_DIR/libsidfpbridge.$LIB_EXT"
 
-mkdir -p "$PUBLISH_NATIVE_DIR"
-cp "$BUILD_DIR/libsidfpbridge.$LIB_EXT" "$PUBLISH_NATIVE_DIR/"
+# Collected where Directory.Build.targets takes them from, for every executable.
+rm -rf "$OUT_DIR"
+mkdir -p "$OUT_DIR"
+cp "$BUILD_DIR/libsidfpbridge.$LIB_EXT" "$OUT_DIR/"
 
-# Only the library version the development symlinks point at, links kept.
 # shellcheck source=lib/native-libs.sh
 . "$ROOT_DIR/scripts/lib/native-libs.sh"
-sidfp_copy_library "$SIDFP_PREFIX/lib" libresidfp "$LIB_EXT" "$PUBLISH_NATIVE_DIR" links
-sidfp_copy_library "$SIDFP_PREFIX/lib" libsidplayfp "$LIB_EXT" "$PUBLISH_NATIVE_DIR" links
+sidfp_copy_library "$SIDFP_PREFIX/lib" libresidfp "$LIB_EXT" "$OUT_DIR"
+sidfp_copy_library "$SIDFP_PREFIX/lib" libsidplayfp "$LIB_EXT" "$OUT_DIR"
 
-echo "Native bridge copied to: $PUBLISH_NATIVE_DIR"
-echo "If the app cannot load libsidplayfp/libresidfp, run it with:"
-echo "  LD_LIBRARY_PATH=\"$PUBLISH_NATIVE_DIR:\${LD_LIBRARY_PATH:-}\" dotnet run --project src/SidMe/SidMe.csproj"
-echo "On macOS, use DYLD_LIBRARY_PATH similarly for local development if needed."
+echo "Native bridge and libraries collected in: $OUT_DIR"
+ls -1 "$OUT_DIR"
+echo
+echo "Next: dotnet build SidMe.slnx"

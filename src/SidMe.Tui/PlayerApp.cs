@@ -1,9 +1,9 @@
 using System.Globalization;
+using SidMe.App;
 using SidMe.Config;
 using SidMe.Model;
-using SidMe.Tui;
 
-namespace SidMe.App;
+namespace SidMe.Tui;
 
 /// <summary>The main loop: paint, poll, read a key, run its command.</summary>
 internal sealed class PlayerApp : IDialogHost
@@ -37,7 +37,7 @@ internal sealed class PlayerApp : IDialogHost
     private readonly PlayerSession _session;
     private readonly StatusLine _status = new();
     private readonly MainScreen _screen = new();
-    private readonly CacheRenderWatcher _renders = new();
+    private readonly SessionDriver _driver;
     private readonly List<Command> _commandList = new();
     private readonly Dictionary<ConsoleKey, Command> _commands = new();
     private readonly Dictionary<char, Command> _charCommands = new();
@@ -49,14 +49,6 @@ internal sealed class PlayerApp : IDialogHost
     /// </summary>
     private string? _quitQuestion;
     private bool _quit;
-
-    /// <summary>
-    /// A command has just set the status and no playback watch has run since. An
-    /// advance that a dialog deferred comes in the very next pass, about 40 ms
-    /// later, and it used to replace the command's error before anyone could read
-    /// it: a file from B that would not load, say.
-    /// </summary>
-    private bool _commandResultFresh;
 
     // What happened while a dialog was open, for the status once it closes: the
     // dialog's command sets the status from its result afterwards, so writing it
@@ -77,6 +69,7 @@ internal sealed class PlayerApp : IDialogHost
     public PlayerApp(PlayerSession session, string? firstStatus, Exception? firstError, StartRequest? start = null)
     {
         _session = session;
+        _driver = new SessionDriver(session, _status);
         _start = start;
         if (firstError is not null)
             _status.Fail(firstError);
@@ -165,11 +158,7 @@ internal sealed class PlayerApp : IDialogHost
     public void Run()
     {
         ResizeTracker resize = ResizeTracker.Start();
-        _renders.Reset(_session.Player.CacheInfo);
-
-        // The first load from a collection otherwise builds both database indexes
-        // itself, before its song length and STIL text show.
-        Hvsc.HvscDatabaseIndex.PrewarmInBackground(_session.Config.HvscRootFolder);
+        _driver.Start();
 
         while (!_quit)
         {
@@ -202,8 +191,8 @@ internal sealed class PlayerApp : IDialogHost
                 continue;
             }
 
-            WatchPlayback();
-            SaveSettledSettings();
+            if (_driver.WatchPlayback() | _driver.SaveSettledSettings())
+                _screen.Invalidate(clear: false);
             ApplyTypedSubtune();
 
             if (!Console.KeyAvailable)
@@ -226,28 +215,6 @@ internal sealed class PlayerApp : IDialogHost
     {
         _session.SaveVolume();
         _quit = true;
-    }
-
-    /// <summary>
-    /// Writes a +/- volume change once the keys have rested, on this thread: one
-    /// write per burst of presses, and a change outlives Ctrl+C, a closed window or
-    /// a crash, none of which reach <see cref="Quit"/>. A save that fails says so.
-    /// </summary>
-    private void SaveSettledSettings()
-    {
-        try
-        {
-            if (_session.SaveSettledSettings() is string warning)
-            {
-                _status.Set($"Settings not saved: {warning}");
-                _screen.Invalidate(clear: false);
-            }
-        }
-        catch (Exception ex)
-        {
-            _status.Fail(ex);
-            _screen.Invalidate(clear: false);
-        }
     }
 
     /// <summary>
@@ -292,16 +259,7 @@ internal sealed class PlayerApp : IDialogHost
             _status.Fail(new InvalidOperationException(Join(earlierError?.Message, ex.Message, earlier), ex));
         }
 
-        _commandResultFresh = true;
-        Rebaseline(renderGeneration);
-        try
-        {
-            _session.SyncPlaybackState();
-        }
-        catch (Exception)
-        {
-            // Read again on the next poll.
-        }
+        _driver.CommandDone(renderGeneration);
         _screen.Invalidate(clear: false);
     }
 
@@ -360,24 +318,11 @@ internal sealed class PlayerApp : IDialogHost
             _status.Fail(WithMeanwhile(ex));
         }
 
-        _commandResultFresh = true;
-        Rebaseline(renderGeneration);
-
-        // Whatever the command did to playback was asked for, so it must not be
-        // reported as a stop that happened by itself. A dialog that changed
-        // nothing (I, H, a cancelled browser or config screen) is skipped: what
-        // happened while it was open was watched from its wait, and resyncing
-        // after it could swallow a stop that came in the last moment.
-        try
-        {
-            if (!command.Modal || _session.RenderGeneration != renderGeneration)
-                _session.SyncPlaybackState();
-        }
-        catch (Exception)
-        {
-            // Read again on the next poll.
-        }
-
+        // A dialog that changed nothing (I, H, a cancelled browser or config screen)
+        // is not synced: what happened while it was open was watched from its wait,
+        // and resyncing after it could swallow a stop that came in the last moment.
+        _driver.CommandDone(renderGeneration,
+            syncPlayback: !command.Modal || _session.RenderGeneration != renderGeneration);
         _screen.Invalidate(clear: false);
     }
 
@@ -445,16 +390,7 @@ internal sealed class PlayerApp : IDialogHost
             _status.Fail(ex);
         }
 
-        _commandResultFresh = true;
-        Rebaseline(renderGeneration);
-        try
-        {
-            _session.SyncPlaybackState();
-        }
-        catch (Exception)
-        {
-            // Read again on the next poll.
-        }
+        _driver.CommandDone(renderGeneration);
         _screen.Invalidate(clear: false);
     }
 
@@ -565,39 +501,6 @@ internal sealed class PlayerApp : IDialogHost
     }
 
     /// <summary>
-    /// Lets the session act on what playback did by itself: a song that reached
-    /// its length, a cache that ran out, an engine that failed.
-    /// </summary>
-    private void WatchPlayback()
-    {
-        long renderGeneration = _session.RenderGeneration;
-        string? message;
-        Exception? commandError = _commandResultFresh ? _status.Error : null;
-        _commandResultFresh = false;
-        try
-        {
-            message = _session.Poll();
-        }
-        catch (Exception ex)
-        {
-            _status.Fail(commandError is null ? ex : new InvalidOperationException($"{commandError.Message} Meanwhile: {ex.Message}", ex));
-            _screen.Invalidate(clear: false);
-            Rebaseline(renderGeneration);
-            return;
-        }
-
-        Rebaseline(renderGeneration);
-        if (message is null)
-            return;
-
-        if (commandError is not null)
-            _status.Fail(new InvalidOperationException($"{commandError.Message} Meanwhile: {message}", commandError));
-        else
-            _status.Set(message);
-        _screen.Invalidate(clear: false);
-    }
-
-    /// <summary>
     /// The main loop's watch, run from a dialog's wait: an advance at the song's
     /// length, an engine failure, a finished render, a settled volume. Kept for the
     /// status when the dialog closes; it never opens a dialog or runs a command.
@@ -614,7 +517,7 @@ internal sealed class PlayerApp : IDialogHost
         {
             _meanwhileError ??= ex;
         }
-        Rebaseline(renderGeneration);
+        _driver.Rebaseline(renderGeneration);
 
         DateTime now = DateTime.UtcNow;
         if (now - _rendersObservedUtc >= RenderObserveInterval)
@@ -622,7 +525,7 @@ internal sealed class PlayerApp : IDialogHost
             _rendersObservedUtc = now;
             try
             {
-                string? ended = _renders.Observe(_session.Player.CacheInfo, out Exception? failure);
+                string? ended = _driver.ObserveRender(_session.Player.CacheInfo, out Exception? failure);
                 if (failure is not null)
                     _meanwhileError ??= failure;
                 else if (ended is not null)
@@ -657,7 +560,7 @@ internal sealed class PlayerApp : IDialogHost
             SidTuneInfo info = player.CurrentInfo;
             string song = info.Songs > 1 ? $"  song {info.CurrentSong}/{info.Songs}" : string.Empty;
             return $"{(player.IsPlaying ? "Playing" : "Stopped/Paused")}  {Path.GetFileName(file)}{song}  "
-                + MainScreen.TimeText(player.CurrentTime, _session.CurrentSongLength);
+                + PlayerText.Time(player.CurrentTime, _session.CurrentSongLength);
         }
     }
 
@@ -725,39 +628,9 @@ internal sealed class PlayerApp : IDialogHost
             .ToList();
     }
 
-    /// <summary>
-    /// A render that a command or an advance started, replaced or cancelled is not
-    /// news, so take the state it left as the new baseline. Only then:
-    /// re-baselining after every command swallowed a render that finished on its
-    /// own while the info screen or a browser was open, failures and K's "WAV
-    /// written" included.
-    /// </summary>
-    private void Rebaseline(long renderGeneration)
-    {
-        if (_session.RenderGeneration == renderGeneration)
-            return;
-
-        try
-        {
-            _renders.Reset(_session.RenderBaseline ?? _session.Player.CacheInfo);
-        }
-        catch (Exception)
-        {
-            // The next poll reads it again; a failed read here must not replace
-            // the result of a command that worked.
-        }
-    }
-
     private void ReportFinishedRender(AudioCacheInfo cache)
     {
-        string? message = _renders.Observe(cache, out Exception? failure);
-        if (failure is not null)
-            _status.Fail(failure);
-        else if (message is not null)
-            _status.Set(message);
-        else
-            return;
-
-        _screen.Invalidate(clear: false);
+        if (_driver.ReportFinishedRender(cache))
+            _screen.Invalidate(clear: false);
     }
 }

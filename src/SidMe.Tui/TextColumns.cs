@@ -1,7 +1,7 @@
 using System.Globalization;
 using System.Text;
 
-namespace SidMe.Text;
+namespace SidMe.Tui;
 
 /// <summary>
 /// How many terminal columns text takes, which is not its length in chars. East

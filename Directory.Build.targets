@@ -1,0 +1,39 @@
+<Project>
+  <!-- The native bridge and its libraries are built by scripts/build-native-*.sh,
+       not by MSBuild. The scripts collect them in native/out/<os>, and every
+       executable gets them in its own native folder, on build and on publish. -->
+  <PropertyGroup>
+    <NativeBridgeOs Condition="$([MSBuild]::IsOSPlatform('Windows'))">windows</NativeBridgeOs>
+    <NativeBridgeOs Condition="$([MSBuild]::IsOSPlatform('Linux'))">linux</NativeBridgeOs>
+    <NativeBridgeOs Condition="$([MSBuild]::IsOSPlatform('OSX'))">macos</NativeBridgeOs>
+    <NativeBridgeDir>$(MSBuildThisFileDirectory)native/out/$(NativeBridgeOs)/</NativeBridgeDir>
+  </PropertyGroup>
+
+  <Target Name="CopyNativeBridge" AfterTargets="Build" Condition="'$(OutputType)' != 'Library'">
+    <CallTarget Targets="CopyNativeBridgeToOutput" />
+  </Target>
+
+  <Target Name="CopyNativeBridgeToOutput">
+    <ItemGroup>
+      <NativeBridgeFile Include="$(NativeBridgeDir)*" />
+      <!-- What an earlier bridge left: a stale libresidfp beside the new one could
+           be the one that is loaded. -->
+      <NativeBridgeStale Include="$(OutDir)native/*"
+                         Exclude="@(NativeBridgeFile->'$(OutDir)native/%(Filename)%(Extension)')"
+                         Condition="'@(NativeBridgeFile)' != ''" />
+    </ItemGroup>
+    <Delete Files="@(NativeBridgeStale)" />
+    <Copy SourceFiles="@(NativeBridgeFile)" DestinationFolder="$(OutDir)native" SkipUnchangedFiles="true" />
+    <Message Importance="high" Condition="'@(NativeBridgeFile)' == ''"
+             Text="No native bridge in $(NativeBridgeDir). Run scripts/build-native-msys2.sh or build-native-unix.sh, then build again." />
+  </Target>
+
+  <Target Name="PublishNativeBridge" AfterTargets="Publish" Condition="'$(OutputType)' != 'Library'">
+    <ItemGroup>
+      <NativeBridgePublishFile Include="$(NativeBridgeDir)*" />
+    </ItemGroup>
+    <Error Condition="'@(NativeBridgePublishFile)' == ''"
+           Text="No native bridge in $(NativeBridgeDir). Run scripts/build-native-msys2.sh or build-native-unix.sh first." />
+    <Copy SourceFiles="@(NativeBridgePublishFile)" DestinationFolder="$(PublishDir)native" SkipUnchangedFiles="true" />
+  </Target>
+</Project>

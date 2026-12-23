@@ -1,4 +1,6 @@
 <Solution>
-  <Project Path="src/SidMe/SidMe.csproj" />
+  <Project Path="src/SidMe.Core/SidMe.Core.csproj" />
+  <Project Path="src/SidMe.Tui/SidMe.Tui.csproj" />
+  <Project Path="src/SidMe.Gui/SidMe.Gui.csproj" />
   <Project Path="tests/SidMe.Checks/SidMe.Checks.csproj" />
 </Solution>

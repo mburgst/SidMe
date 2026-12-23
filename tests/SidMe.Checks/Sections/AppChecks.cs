@@ -281,11 +281,11 @@ internal static class AppChecks
             // N, P and auto-advance changed it, and no row an 80x24 window reaches said so.
             SidTuneInfo multi = SidTuneInfo.Empty with { Songs = 5, CurrentSong = 2 };
             SidTuneInfo single = SidTuneInfo.Empty with { Songs = 1, CurrentSong = 1 };
-            return MainScreen.StateText(hasTune: true, playing: true, single, autoAdvance: true, hasLength: true, PlayOrders.ShuffleHvsc) == "Playing, auto-advance on, shuffle HVSC"
-                && MainScreen.StateText(hasTune: true, playing: true, multi, autoAdvance: true, hasLength: true) == "Playing song 2/5, auto-advance on"
-                && MainScreen.StateText(hasTune: true, playing: false, multi, autoAdvance: false, hasLength: false) == "Stopped/Paused song 2/5, auto-advance off"
-                && MainScreen.StateText(hasTune: true, playing: true, single, autoAdvance: true, hasLength: true) == "Playing, auto-advance on"
-                && MainScreen.StateText(hasTune: false, playing: false, SidTuneInfo.Empty, autoAdvance: true, hasLength: false) == "No tune, auto-advance on";
+            return PlayerText.State(hasTune: true, playing: true, single, autoAdvance: true, hasLength: true, PlayOrders.ShuffleHvsc) == "Playing, auto-advance on, shuffle HVSC"
+                && PlayerText.State(hasTune: true, playing: true, multi, autoAdvance: true, hasLength: true) == "Playing song 2/5, auto-advance on"
+                && PlayerText.State(hasTune: true, playing: false, multi, autoAdvance: false, hasLength: false) == "Stopped/Paused song 2/5, auto-advance off"
+                && PlayerText.State(hasTune: true, playing: true, single, autoAdvance: true, hasLength: true) == "Playing, auto-advance on"
+                && PlayerText.State(hasTune: false, playing: false, SidTuneInfo.Empty, autoAdvance: true, hasLength: false) == "No tune, auto-advance on";
         }, "\"Playing song 2/5\" with five subtunes, nothing extra with one or none");
 
         r.Check("a path is found in a listing exactly before it is found in another letter case", () =>
@@ -380,7 +380,7 @@ internal static class AppChecks
             // A path longer than a row, as most WAV paths are, used to start the
             // second row on its own: the first held "WAV written:" and the end of
             // the path was cut, in a message that fitted the two rows easily.
-            string written = @"WAV written: C:\Users\someone\AppData\Local\SidMe\WAV\Commando_song1_0123abcd.wav (03:00.0).";
+            string written = @"WAV written: C:\Users\someone.with.names\AppData\Local\SidMe\WAV\Commando_song1_0123abcd.wav (03:00.0).";
             var path = MainScreen.StatusLines(written, width: 79, upperRow: 21, lowerRow: 22);
             return two.Count == 2 && two[0].Row == 21 && two[1].Row == 22
                 && two[0].Line.StartsWith("Status  word", StringComparison.Ordinal) && two[1].Line.StartsWith("        word", StringComparison.Ordinal)
@@ -399,8 +399,8 @@ internal static class AppChecks
             {
                 Enabled = true, Complete = true, Rendered = TimeSpan.FromSeconds(120), Total = TimeSpan.FromSeconds(120), Position = TimeSpan.FromSeconds(70),
             };
-            return MainScreen.FileText(Path.Combine("music", "deep", "Tune.sid")) == $"Tune.sid  in {Path.Combine("music", "deep")}"
-                && MainScreen.FileText(null) == "<none loaded>"
+            return PlayerText.File(Path.Combine("music", "deep", "Tune.sid")) == $"Tune.sid  in {Path.Combine("music", "deep")}"
+                && PlayerText.File(null) == "<none loaded>"
                 && cache.ToShortString() == "complete, live, rendered 02:00/02:00"
                 && (cache with { PlayingFromCache = true }).ToShortString() == "complete, cache-play at 01:10, rendered 02:00/02:00";
         }, "\"Tune.sid  in music/deep\", and \"cache-play at 01:10\" only while the cache plays");
@@ -477,8 +477,8 @@ internal static class AppChecks
             "single quotes (with '\\'' inside), double quotes and backslash escapes, but no unescaping of Windows paths");
 
         r.Check("the Time row shows the HVSC length after the clock when there is one", () =>
-            MainScreen.TimeText(TimeSpan.FromSeconds(83.45), TimeSpan.FromSeconds(225.594)) == "01:23.4 / 03:45.5"
-            && MainScreen.TimeText(TimeSpan.FromSeconds(5), null) == "00:05.0",
+            PlayerText.Time(TimeSpan.FromSeconds(83.45), TimeSpan.FromSeconds(225.594)) == "01:23.4 / 03:45.5"
+            && PlayerText.Time(TimeSpan.FromSeconds(5), null) == "00:05.0",
             "\"01:23.4 / 03:45.5\" with a length, \"00:05.0\" without");
 
         r.Check("a typed path opens a folder in the SID picker, and one that is not accepted is named", () =>

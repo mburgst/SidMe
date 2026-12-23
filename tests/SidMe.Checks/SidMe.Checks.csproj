@@ -4,30 +4,16 @@
     <!-- Framework and warning settings: Directory.Build.props. -->
     <AssemblyName>SidMe.Checks</AssemblyName>
     <RootNamespace>SidMe.Checks</RootNamespace>
-    <!-- No test framework on purpose: the app itself has no NuGet dependencies and
-         these checks need a real native bridge, real ROMs and a real .sid file, so
-         they are a console runner that skips cleanly when those are absent. -->
+    <!-- No test framework on purpose: these checks need a real native bridge, real
+         ROMs and a real .sid file, so they are a console runner that skips cleanly
+         when those are absent. -->
   </PropertyGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\..\src\SidMe\SidMe.csproj" />
+    <ProjectReference Include="..\..\src\SidMe.Core\SidMe.Core.csproj" />
+    <ProjectReference Include="..\..\src\SidMe.Tui\SidMe.Tui.csproj" />
+    <ProjectReference Include="..\..\src\SidMe.Gui\SidMe.Gui.csproj" />
+    <!-- Runs the graphical player's window without a display. -->
+    <PackageReference Include="Avalonia.Headless" Version="12.2.2" />
   </ItemGroup>
-
-  <!-- The native bridge is produced by scripts/build-native-*.sh and copied next to
-       the app, not by MSBuild, so pull it in after the reference has been resolved.
-       The old copy is removed first: copying over it kept files that are no longer
-       in the app's folder, such as an older libresidfp.so.0.2.2 beside 0.2.3, and
-       the checks then preloaded and tested the stale one. -->
-  <Target Name="CopyNativeBridge" AfterTargets="Build">
-    <ItemGroup>
-      <BridgeFiles Include="..\..\src\SidMe\bin\$(Configuration)\$(TargetFramework)\native\**\*.*" />
-    </ItemGroup>
-    <RemoveDir Directories="$(OutDir)native" Condition="'@(BridgeFiles)' != ''" />
-    <Copy SourceFiles="@(BridgeFiles)"
-          DestinationFolder="$(OutDir)native\%(RecursiveDir)"
-          Condition="'@(BridgeFiles)' != ''" />
-    <Message Importance="normal"
-             Text="No native bridge found next to the app. Run scripts/build-native-msys2.sh, then rebuild."
-             Condition="'@(BridgeFiles)' == ''" />
-  </Target>
 </Project>
