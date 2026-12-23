@@ -16,48 +16,24 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  linux:
-    runs-on: ubuntu-latest
+  build:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux, os: ubuntu-latest }
+          - { name: Windows, os: windows-latest }
+          - { name: macOS, os: macos-latest }
+    runs-on: ${{ matrix.os }}
     # A full run takes minutes, a cold library bootstrap a few more. Without a
     # bound a hang in the bridge, a deadlock on teardown say, held the runner for
     # GitHub's six-hour default with no failing line.
-    timeout-minutes: 30
+    timeout-minutes: 45
 
     steps:
       - uses: actions/checkout@v7
-
-      # The xa65 package provides /usr/bin/xa, which assembles libsidplayfp's
-      # generated 6502 code; the rest is the autotools chain the bootstrap needs.
-      - name: Install build tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            autoconf automake libtool pkg-config xa65 ninja-build
-
-      # The two library refs are pinned in scripts/lib/sidfp-deps.sh, which the
-      # bootstrap script sources, so keying the cache on both invalidates it
-      # exactly when the pins or the build steps change.
-      - name: Cache libsidplayfp and libresidfp
-        id: sidfp-cache
-        uses: actions/cache@v6
-        with:
-          path: ~/.local/sidfp
-          key: sidfp-${{ runner.os }}-${{ hashFiles('scripts/bootstrap-libsidplayfp-unix.sh', 'scripts/lib/sidfp-deps.sh') }}
-
-      - name: Build libsidplayfp and libresidfp
-        if: steps.sidfp-cache.outputs.cache-hit != 'true'
-        run: ./scripts/bootstrap-libsidplayfp-unix.sh
-
-      # Warnings are errors here, so the bridge stays warning-clean. The same
-      # script also checks the export table against sidfp_bridge.h.
-      - name: Build the native bridge
-        env:
-          SIDFP_WERROR: 'ON'
-        run: ./scripts/build-native-unix.sh
-
-      - uses: actions/setup-dotnet@v6
-        with:
-          global-json-file: global.json
+      - uses: ./.github/actions/native
 
       # TreatWarningsAsErrors is on, so a new warning fails here.
       - name: Build
@@ -65,11 +41,10 @@ jobs:
 
       # A runner has no ROMs, no HVSC and no sound card. The check runner then
       # plays a synthetic PSID, a held triangle note, on libsidplayfp's built-in
-      # KERNAL replacement through miniaudio's null device, and skips only the
-      # checks that need the real HVSC or wall-clock audio timing. Exit 2 means the
-      # bridge could not be loaded at all, which is a failure here. (The step
-      # used to accept exit 2, and the runner exited 2 before its first check
-      # whenever the ROMs were missing, so it never checked anything.)
+      # KERNAL replacement through miniaudio's null device, opens the graphical
+      # player on a headless platform, and skips only the checks that need the real
+      # HVSC or wall-clock audio timing. Exit 2 means the bridge could not be
+      # loaded at all, which is a failure here.
       - name: Checks
         timeout-minutes: 15
         run: dotnet run --project tests/SidMe.Checks -c Debug --no-build

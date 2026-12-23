@@ -79,6 +79,7 @@ for app in SidMe.Tui SidMe.Gui; do
   [ -f "$PUBLISH_DIR/$app" ] || { echo "The publish produced no application host for $app." >&2; exit 1; }
 done
 cp "$ROOT_DIR/LICENSE" "$PUBLISH_DIR/"
+rm -f "$PUBLISH_DIR"/*.pdb   # debug symbols of Avalonia's native libraries
 
 echo "==== native payload ===="
 NATIVE_OUT="$PUBLISH_DIR/native"

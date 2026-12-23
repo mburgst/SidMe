@@ -1,0 +1,86 @@
+name: Native bridge
+description: >
+  Builds libresidfp, libsidplayfp and the sidfpbridge library into native/out,
+  where every .NET project picks them up. The two libraries are cached.
+
+inputs:
+  werror:
+    description: Treat compiler warnings in the bridge as errors
+    default: 'ON'
+
+runs:
+  using: composite
+  steps:
+    # xa65 assembles libsidplayfp's generated 6502 code; the rest is the autotools
+    # chain the bootstrap needs.
+    - name: Install build tools (Linux)
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends \
+          autoconf automake libtool pkg-config xa65 ninja-build
+
+    - name: Install build tools (macOS)
+      if: runner.os == 'macOS'
+      shell: bash
+      run: |
+        for tool in autoconf automake libtool pkgconf ninja xa; do
+          brew list "$tool" >/dev/null 2>&1 || brew install --quiet "$tool"
+        done
+
+    - name: Install build tools (Windows)
+      if: runner.os == 'Windows'
+      uses: msys2/setup-msys2@v2
+      with:
+        msystem: UCRT64
+        update: false
+        install: >-
+          git make autotools
+          mingw-w64-ucrt-x86_64-gcc
+          mingw-w64-ucrt-x86_64-cmake
+          mingw-w64-ucrt-x86_64-ninja
+          mingw-w64-ucrt-x86_64-pkgconf
+          mingw-w64-ucrt-x86_64-xa65
+
+    # The two library refs are pinned in scripts/lib/sidfp-deps.sh, which both
+    # bootstrap scripts source, so keying the cache on the scripts invalidates it
+    # exactly when the pins or the build steps change.
+    - name: Cache libsidplayfp and libresidfp
+      id: libs
+      uses: actions/cache@v6
+      with:
+        path: ${{ runner.os == 'Windows' && 'C:\sidfp' || '~/.local/sidfp' }}
+        key: sidfp-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/bootstrap-libsidplayfp-*.sh', 'scripts/lib/sidfp-deps.sh') }}
+
+    - name: Build libsidplayfp and libresidfp
+      if: runner.os != 'Windows' && steps.libs.outputs.cache-hit != 'true'
+      shell: bash
+      run: ./scripts/bootstrap-libsidplayfp-unix.sh
+
+    - name: Build libsidplayfp and libresidfp (Windows)
+      if: runner.os == 'Windows' && steps.libs.outputs.cache-hit != 'true'
+      shell: msys2 {0}
+      env:
+        SIDFP_PREFIX: /c/sidfp
+      run: ./scripts/bootstrap-libsidplayfp-msys2.sh
+
+    # The script also checks the export table against sidfp_bridge.h.
+    - name: Build the bridge
+      if: runner.os != 'Windows'
+      shell: bash
+      env:
+        SIDFP_WERROR: ${{ inputs.werror }}
+      run: ./scripts/build-native-unix.sh
+
+    - name: Build the bridge (Windows)
+      if: runner.os == 'Windows'
+      shell: msys2 {0}
+      env:
+        SIDFP_PREFIX: /c/sidfp
+        SIDFP_WERROR: ${{ inputs.werror }}
+      run: ./scripts/build-native-msys2.sh
+
+    - uses: actions/setup-dotnet@v6
+      with:
+        global-json-file: global.json

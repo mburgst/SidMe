@@ -155,6 +155,9 @@ foreach ($exe in @("SidMe.Tui.exe", "SidMe.Gui.exe")) {
     Assert-FileExists (Join-Path $publishDir $exe) "The publish produced no application host."
 }
 
+# Skia's and HarfBuzz's debug symbols, 100 MB that only a debugger reads.
+Remove-Item (Join-Path $publishDir "*.pdb") -Force
+
 $nativeOut = Join-Path $publishDir "native"
 Assert-NativePayload $nativeOut
 Copy-Item (Join-Path $root "LICENSE") $publishDir -Force

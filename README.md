@@ -1,34 +1,66 @@
 # SidMe
 
-A Commodore 64 SID player for the terminal, on Windows, Linux and macOS, using:
+[![CI](https://github.com/mburgst/SidMe/actions/workflows/ci.yml/badge.svg)](https://github.com/mburgst/SidMe/actions/workflows/ci.yml)
+[![License: GPL-2.0-or-later](https://img.shields.io/badge/license-GPL--2.0--or--later-blue)](LICENSE)
 
-- C#/.NET 10 for the UI and app control
-- a native C ABI bridge for interop
-- libsidplayfp for SID/RSID loading and C64 playback
-- libresidfp through `ReSIDfpBuilder` for high-quality SID emulation
-- optional SIDLite/cRSID backend from libsidplayfp
-- miniaudio for cross-platform audio output
+A Commodore 64 SID player for Windows, Linux and macOS, with a graphical window
+or in the terminal. Both are thin front ends to the same core.
 
-The C# side never talks to C++ classes directly. It calls `sidfpbridge` through P/Invoke.
+![The graphical player](docs/gui.png)
+
+- Cycle-exact emulation by [libsidplayfp](https://github.com/libsidplayfp/libsidplayfp)
+  with [libresidfp](https://github.com/libsidplayfp/libresidfp), or the lighter SIDLite/cRSID
+- PSID and RSID up to version 5, several SID chips, FM OPL tunes
+- [HVSC](https://www.hvsc.c64.org/): song lengths, STIL texts, search over the whole collection
+- Auto-advance, folder and HVSC shuffle, seeking, export to WAV
+- Every emulation option adjustable: C64 and SID model, filter curves, combined waveforms, DAC, noise
+
+## Quick start
+
+There are no ready-made packages yet. Build the native part once, then the
+players; the prerequisites are under [Building](#building).
+
+```bash
+# Windows: in an MSYS2 UCRT64 shell
+./scripts/bootstrap-libsidplayfp-msys2.sh && ./scripts/build-native-msys2.sh
+# Linux and macOS
+./scripts/bootstrap-libsidplayfp-unix.sh && ./scripts/build-native-unix.sh
+
+# then, everywhere
+dotnet run --project src/SidMe.Gui     # the window
+dotnet run --project src/SidMe.Tui     # the terminal
+```
+
+Both take the same command line and share their settings:
+
+```text
+SidMe.Gui | SidMe.Tui  [--no-resume] [--subtune N] [file.sid | folder]
+```
 
 ## Layout
 
 ```text
-src/SidMe/                     .NET 10 TUI app
-  App/                           PlayerSession (every command, no console), the main loop
-  Tui/                           main, config, file-browser and text screens
+src/SidMe.Core/                everything but the screen
+  App/                           PlayerSession (every command), SessionDriver (status, watch)
+  Config/                        settings file, the table of emulation options
   Interop/                       LibraryImport stubs, SafeHandle, struct mirrors
-  Hvsc/                          collection lookup, song lengths, STIL, database index
+  Hvsc/                          collection lookup, song lengths, STIL, search index
+src/SidMe.Tui/                 the terminal player: main, config, browser and text screens
+src/SidMe.Gui/                 the graphical player, Avalonia
 native/sidfpbridge/            C++ bridge using libsidplayfp + miniaudio
-  include/sidfp_bridge.h         the C ABI, the only thing the app sees
+  include/sidfp_bridge.h         the C ABI, the only thing the core sees
   src/exports.cpp                the extern "C" shims and the ABI asserts
   src/sid_player.cpp             live engine, render thread, device callback
   src/pcm_cache.cpp              prerendered PCM cache and its worker
   src/engine_setup.cpp           settings, builders, SidConfig, chunk rendering
   src/audio_output.cpp           the miniaudio device; miniaudio_impl.c compiles miniaudio
+native/out/<os>/               the built bridge and its libraries; every executable gets a copy
 tests/SidMe.Checks/            console check runner, one class per section
-scripts/                       Windows/MSYS2 + Unix helper scripts
+scripts/                       build, packaging and test helpers
 ```
+
+The managed side never talks to C++ classes directly. It calls `sidfpbridge`
+through P/Invoke.
 
 ## Library versions
 
@@ -43,7 +75,9 @@ miniaudio     0.11.26
 libresidfp 1.3 has the adjusted 6581 combined waveforms, 330pF "Galway" caps for
 the 6581 and a background noise level in place of the dithering. libsidplayfp 3.2
 is the first release that sets them, adds the "strong pulse+saw" tunable for 6581
-chips, and emulates the FM OPL chip of an SFX Sound Expander.
+chips, and emulates the FM OPL chip of an SFX Sound Expander. The bridge sets
+"strong pulse+saw" again after every load and stop: libresidfp 1.3.0 forgets it
+when the chip is reset, which happens right after it has been configured.
 
 The noise replaces dithering that was shared by every engine in the process
 and shifted two renders of a tune against each other by up to a frame. With
@@ -72,7 +106,10 @@ newest of both. The noise level runs from 1 to 8 (5 by default): libresidfp's
 0, no noise, shifts by `level - 1` in `Noise::setLevel`, which is undefined for
 0, so it is not offered.
 
-## Runtime controls
+## Keys
+
+The window has the same keys as the terminal, listed on its Keys tab. `Q`, `R`
+and the digits are the terminal's only.
 
 ```text
 B/O        browse and load a .sid file; starts on the tune playing, / filters the folder
@@ -101,14 +138,9 @@ Q/Esc      quit (while a WAV export is being written, asks first: Y quits)
 
 The player reopens the last tune and subtune at startup, paused, so Space carries
 on where you left off; `--no-resume` skips that for one start, and
-`"ResumeLastTune": false` in `settings.json` for good. On the command line,
-
-```text
-SidMe [--no-resume] [--subtune N] [file.sid | folder]
-```
-
-plays a tune at once (from subtune N) or opens the browser in a folder, which also
-makes it work with "Open with" and as a file association.
+`"ResumeLastTune": false` in `settings.json` for good. A file on the command line
+plays at once and a folder opens in the browser, which also makes both players
+work with "Open with" and as a file association.
 
 The browser, the search, the configuration screen and the text screens leave the
 player running: a song that reaches its length moves on while one of them is open,
@@ -141,19 +173,9 @@ emulator cannot seek; the status line says where that is.
 
 ## ROMs
 
-ROM lookup is deliberately restricted to the app-local `roms` folder beside the executable:
-
-```text
-bin/Debug/net10.0/roms/
-```
-
-For development, place the ROMs in the project source folder:
-
-```text
-src/SidMe/roms/
-```
-
-The `.csproj` copies them to the output folder on build.
+Put the C64 ROMs into `roms/` in the project folder. The build copies them beside
+every executable, and the `roms` folder beside the executable is the only place
+the player looks. The folder is not under version control.
 
 Recommended VICE filenames:
 
@@ -175,126 +197,47 @@ libsidplayfp's emulation of one.
 
 Do not redistribute Commodore ROMs unless you have the rights to do so.
 
-## Windows build prerequisites
+## Building
 
-Recommended: MSYS2 UCRT64 for the native part and normal .NET SDK for the C# part.
+Everywhere: the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0),
+git, cmake, ninja, a C++ compiler, pkg-config, the autotools and `xa65`, which
+assembles libsidplayfp's 6502 code.
 
-You need:
-
-```text
-.NET 10 SDK
-MSYS2 UCRT64
-cmake
-ninja
-gcc/g++
-pkg-config/pkgconf
-autoconf/automake/libtool/make/git
-xa or xa65 for libsidplayfp's generated 6502 code
-```
-
-## Windows: build libsidplayfp/libresidfp
-
-From an MSYS2 UCRT64 shell:
+Windows: [MSYS2](https://www.msys2.org/), then in its UCRT64 shell
 
 ```bash
-./scripts/bootstrap-libsidplayfp-msys2.sh
+pacman -S --needed git make autotools mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,pkgconf,xa65}
 ```
 
-This checks out the pinned releases and installs `libresidfp` and `libsidplayfp`
-into `/ucrt64`. It reuses existing checkouts under your MSYS2 home if they are
-there, and clones them if they are not. `make distclean` runs before switching
-refs, because `autoreconf` on a tree still carrying generated files from a
-previous ref fails in confusing ways.
-
-To try other versions (the bridge needs libsidplayfp 3.2 and libresidfp 1.3 or
-newer):
+Debian and Ubuntu:
 
 ```bash
-LIBRESIDFP_REF=<ref> LIBSIDPLAYFP_REF=<ref> ./scripts/bootstrap-libsidplayfp-msys2.sh
+sudo apt install build-essential cmake git autoconf automake libtool pkg-config xa65 ninja-build
 ```
 
-## Windows: build native bridge
-
-From an MSYS2 UCRT64 shell:
+macOS:
 
 ```bash
-./scripts/build-native-msys2.sh
+brew install autoconf automake libtool pkgconf cmake ninja xa
 ```
 
-The script copies `sidfpbridge.dll` and common MinGW/libsidplayfp runtime DLLs to:
+1. `scripts/bootstrap-libsidplayfp-*.sh` checks out the pinned releases of
+   libresidfp and libsidplayfp, builds them and installs them: into `/ucrt64` on
+   Windows, into `~/.local/sidfp` elsewhere. `SIDFP_PREFIX` changes the place.
+   Existing checkouts are reused, after `make distclean`, because `autoreconf` on
+   a tree still carrying generated files of another version fails in confusing ways.
+2. `scripts/build-native-*.sh` builds the bridge and collects it with the libraries
+   it needs in `native/out/<os>`.
+3. `dotnet build SidMe.slnx` builds both players and the checks, and copies the
+   native files beside each. On Windows, `scripts/build-dotnet.ps1` and
+   `scripts/run.ps1 [-Gui]` do the same.
 
-```text
-src/SidMe/bin/Debug/net10.0/native
-```
-
-## Windows: build and run C# app
-
-From PowerShell:
-
-```powershell
-Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
-./scripts/build-dotnet.ps1
-./scripts/run.ps1
-```
-
-Or directly:
-
-```powershell
-dotnet run --project src/SidMe/SidMe.csproj
-```
-
-## Linux/macOS build
-
-Yes, the project can be built on Linux and macOS. The managed part is normal .NET. The native bridge must be built on the target platform because it links to the platform's audio stack and native libsidplayfp/libresidfp libraries.
-
-This is tested under WSL. From an Ubuntu shell, with the project on the Windows
-drive, the same three scripts work unchanged:
+To try other versions of the libraries (the bridge needs libsidplayfp 3.2 and
+libresidfp 1.3 or newer):
 
 ```bash
-cd /mnt/c/path/to/SidMe
-./scripts/bootstrap-libsidplayfp-unix.sh
-./scripts/build-native-unix.sh
-dotnet run --project tests/SidMe.Checks -- /mnt/c/C64/C64Music/<some>.sid
+LIBRESIDFP_REF=<ref> LIBSIDPLAYFP_REF=<ref> ./scripts/bootstrap-libsidplayfp-unix.sh
 ```
-
-You need `build-essential cmake git autoconf automake libtool pkg-config xa65 ninja-build`
-and a .NET 10 SDK.
-The `xa65` package is what provides `/usr/bin/xa`.
-
-A practical local source-build flow is:
-
-```bash
-./scripts/bootstrap-libsidplayfp-unix.sh
-./scripts/build-native-unix.sh
-dotnet build src/SidMe/SidMe.csproj
-dotnet run --project src/SidMe/SidMe.csproj
-```
-
-The Unix bootstrap pins the same two releases and takes the same
-`LIBRESIDFP_REF` / `LIBSIDPLAYFP_REF` overrides as the MSYS2 one.
-
-Default Unix prefix:
-
-```text
-$HOME/.local/sidfp
-```
-
-You can override it:
-
-```bash
-export SIDFP_PREFIX=/opt/sidfp
-./scripts/bootstrap-libsidplayfp-unix.sh
-./scripts/build-native-unix.sh
-```
-
-For local development, if the dynamic loader cannot find copied dependencies, run with:
-
-```bash
-LD_LIBRARY_PATH="src/SidMe/bin/Debug/net10.0/native:${LD_LIBRARY_PATH:-}" \
-  dotnet run --project src/SidMe/SidMe.csproj
-```
-
-On macOS use `DYLD_LIBRARY_PATH` similarly if needed. A polished macOS app bundle would additionally need install-name/RPATH cleanup for copied `.dylib` dependencies.
 
 ### Why a copied package still finds its libraries
 
@@ -315,20 +258,22 @@ the shipped bridge still reports `libresidfp.so.0 => not found`, and the app loa
 it anyway and passes the full check suite. The macOS equivalent is untested;
 running the check suite on a Mac would confirm it.
 
-### Building a Linux or macOS package
+### Packages
 
-```bash
-./scripts/build-release-unix.sh [--self-contained] [--include-roms] [--zip]
+```powershell
+./scripts/build-release.ps1 [-SelfContained] [-Archive 7z] [-IncludeRoms]
 ```
 
-Packaging for these platforms has to happen on them: the libraries are a mix of
-real files and version symlinks, the executable bit has to survive, and the bridge
-links against the local audio stack. `build-release.ps1` covers Windows only and
-refuses other runtimes with a pointer here. Both scripts refuse to package a bridge
-older than its sources, and both run the check suite against the exact payload
-before creating the archive.
+```bash
+./scripts/build-release-unix.sh [--self-contained] [--zip] [--include-roms]
+```
 
-Cross-compiling the whole app from Windows to Linux/macOS is not recommended for this project because the native bridge depends on each OS's compiler, dynamic loader, and audio backend. Use a Linux/macOS machine or CI runner for those builds.
+A package holds both players and lands in `artifacts/release/`. By default it
+needs the .NET 10 runtime installed; a self-contained one does not. Each is built
+on its own system: the bridge links against the local audio stack and the
+executable bit has to survive. The scripts refuse a bridge older than its sources
+and run the checks against the very files they package. The workflow "Packages"
+builds all three on GitHub, and publishes them as a release for a tag `v*`.
 
 ## Checks
 
@@ -362,18 +307,14 @@ loaded at all, and 3 when the command line is not understood. Every check prints
 how long it took. The checks drive the same
 session code as the TUI, which saves `settings.json`, so the runner redirects that
 to a temporary folder (`SIDFP_CONFIG_DIR`) and its last check proves the real file
-was not touched. It uses no test framework, keeping the zero-dependency property
-of the app itself.
+was not touched. The graphical player's window is driven on Avalonia's headless
+platform, so it needs no display.
 
-`build-release.ps1` runs the same checks against the payload it is about to
-package, and refuses to package if the native bridge is older than its sources.
-A GitHub Actions workflow runs the Linux build, with compiler warnings as errors
-and the export table checked against `sidfp_bridge.h`, and then the checks, on
-pushes to main or master, on pull requests, and when started by hand. The job
-is limited to 30 minutes and the checks to 15, so a hang fails the run instead
-of holding a runner for GitHub's six-hour default.
+A GitHub Actions workflow builds everything on Linux, Windows and macOS, with
+compiler warnings as errors and the export table checked against
+`sidfp_bridge.h`, and then runs the checks.
 
-The screen itself is checked with `scripts/tui-drive.sh`, which runs the real app
+The terminal screen is checked with `scripts/tui-drive.sh`, which runs the real app
 in a tmux pty at a chosen size, sends keys to it, and prints what it actually
 painted. That is how the layout is verified at awkward sizes without a human
 watching. It runs against a copy of your `settings.json` in a temporary folder,
@@ -385,9 +326,10 @@ never the file itself:
 
 ## NuGet
 
-There are none. The managed project has no `PackageReference` and restores an
-empty dependency graph; everything it needs is in the base class library. The
-only managed version to keep current is the .NET SDK itself.
+The core and the terminal player have no packages; everything they need is in the
+base class library. The graphical player uses Avalonia 12 (`Avalonia`,
+`Avalonia.Desktop`, `Avalonia.Themes.Fluent`, `Avalonia.Fonts.Inter`), and the
+checks `Avalonia.Headless`.
 
 ## Notes
 
@@ -397,7 +339,7 @@ only managed version to keep current is the .NET SDK itself.
 - Loading a file libsidplayfp cannot read leaves the tune that is playing loaded and playing, with its PCM cache. Only a file that parses but then fails to start in the engine unloads it.
 - The main TUI uses fixed-position drawing to avoid scroll/flicker. Each row is written in one pass, padded to the window width rather than blanked first, and a row whose text and colours have not changed is not written again, so a key that changes the volume rewrites one row instead of the whole screen.
 - A tune starts playing before its HVSC song length and STIL text are looked up. Both database indexes are built in the background at startup and when the HVSC root changes, so the first load from a collection does not wait for them either.
-- The configuration screen exposes the current runtime libsidplayfp/ReSIDfp options wired through the native bridge.
+- The configuration screen and the Emulation tab, which show one shared table, expose the current runtime libsidplayfp/ReSIDfp options wired through the native bridge.
 - Loading a tune prerenders it into memory so `M` and `←/→` work immediately. `K` additionally writes a WAV and tells you where; nothing is written to disk otherwise. WAVs go to `SidMe/WAV` in the local application-data folder, named `<tune>_song<n>_<first 8 MD5 digits>.wav`. When the prerender is already complete, `K` writes it out as it is, without rendering again or interrupting cache playback; while it is still running, `K` has that render write the WAV when it finishes instead of starting over. A WAV is written beside its final name and only replaces an existing file once it is complete, and an export that is cancelled or cannot be written loses only the file: the rendered cache stays complete. Long file names are cut to 64 characters in the WAV name. Loading another tune, changing subtune or applying settings cancels an export in progress, and the status line says so.
 - The bridge and the managed app share a settings struct passed by raw pointer, so they must be rebuilt together. `sidfp_abi_version` plus a struct-size check make a mismatch fail at startup with a clear message instead of corrupting memory.
 - miniaudio is pinned to tag `0.11.26`. A branch ref made every CMake configure hit the network and fail when offline.
@@ -405,8 +347,7 @@ only managed version to keep current is the .NET SDK itself.
 - ROM buffers are only handed to libsidplayfp at exactly the size it copies, 8192/8192/4096. It takes no length, so a shorter buffer would be a heap over-read.
 - HVSC text and PSID header strings are ISO-8859-1, not UTF-8. Decoding them as UTF-8 turns every accented character into a replacement character, so the encoding is stated explicitly wherever they are read.
 - The second and third SID address options apply only to tunes that do not declare their own bases. A tune that declares one always wins.
-- The release archive leaves the ROMs out. Pass `-IncludeRoms` to `build-release.ps1` only if you have the right to redistribute them.
-- The default release package is framework-dependent and needs the .NET 10 runtime installed. Use `-SelfContained` for one that does not.
+- Release packages leave the ROMs out. Include them only if you have the right to redistribute them.
 - The bridge builds with `-Wall -Wextra` and is warning-clean. miniaudio is compiled with its decoders, encoders, resource manager, node graph and engine excluded, since the bridge only opens a playback device.
 - Pressing `R` re-probes the ROM folder for display only. The emulator receives its ROMs once, when the player is created, so a changed set needs a restart.
 
@@ -415,5 +356,5 @@ only managed version to keep current is the .NET SDK itself.
 SidMe is free software under the GNU General Public License, version 2 or (at
 your option) any later version: [LICENSE](LICENSE), `GPL-2.0-or-later`. It links
 libsidplayfp and libresidfp, which are under the same terms; miniaudio is public
-domain or MIT-0. The Commodore ROMs are not part of this repository or its
+domain or MIT-0, and Avalonia MIT. The Commodore ROMs are not part of this repository or its
 packages.

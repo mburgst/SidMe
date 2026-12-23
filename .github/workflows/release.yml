@@ -1,0 +1,62 @@
+name: Packages
+
+# A tag v1.2.3 builds the packages and publishes them as a release. Started by
+# hand, it only builds them and keeps them as artifacts of the run.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux x64, os: ubuntu-latest }
+          - { name: Windows x64, os: windows-latest }
+          - { name: macOS arm64, os: macos-latest }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/native
+
+      # Both scripts run every check against the package before creating it. They
+      # leave the ROMs out; a runner has none anyway.
+      - name: Package
+        if: runner.os != 'Windows'
+        run: ./scripts/build-release-unix.sh --self-contained
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/build-release.ps1 -SelfContained
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: SidMe ${{ matrix.name }}
+          path: artifacts/release/*
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: packages
+          merge-multiple: true
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" packages/* --repo "$GITHUB_REPOSITORY" --title "SidMe $GITHUB_REF_NAME" --generate-notes
