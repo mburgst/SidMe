@@ -43,6 +43,13 @@ runs:
           mingw-w64-ucrt-x86_64-pkgconf
           mingw-w64-ucrt-x86_64-xa65
 
+    # A library built on a newer image needs that image's C library, so each image
+    # has its own cache.
+    - name: Name the image
+      id: image
+      shell: bash
+      run: echo "name=${ImageOS:-unknown}" >> "$GITHUB_OUTPUT"
+
     # The two library refs are pinned in scripts/lib/sidfp-deps.sh, which both
     # bootstrap scripts source, so keying the cache on the scripts invalidates it
     # exactly when the pins or the build steps change.
@@ -51,7 +58,7 @@ runs:
       uses: actions/cache@v6
       with:
         path: ${{ runner.os == 'Windows' && 'C:\sidfp' || '~/.local/sidfp' }}
-        key: sidfp-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/bootstrap-libsidplayfp-*.sh', 'scripts/lib/sidfp-deps.sh') }}
+        key: sidfp-${{ steps.image.outputs.name }}-${{ runner.arch }}-${{ hashFiles('scripts/bootstrap-libsidplayfp-*.sh', 'scripts/lib/sidfp-deps.sh') }}
 
     - name: Build libsidplayfp and libresidfp
       if: runner.os != 'Windows' && steps.libs.outputs.cache-hit != 'true'
