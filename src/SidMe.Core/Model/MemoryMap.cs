@@ -14,10 +14,13 @@ public sealed record MemoryMap(int Start, int End, int Init, int Play)
 {
     public const int Size = 0x10000;
 
-    /// <summary>The parts a tune shares with something else.</summary>
+    /// <summary>
+    /// What the C64 itself has in its address space: the pages of the 6510 and the
+    /// system, and the parts where the PLA can put ROM or the chips over the RAM.
+    /// </summary>
     public static IReadOnlyList<MemoryZone> Zones { get; } =
     [
-        new("Screen", 0x0400, 0x07FF),
+        new("System", 0x0000, 0x03FF),
         new("BASIC", 0xA000, 0xBFFF),
         new("I/O", 0xD000, 0xDFFF),
         new("KERNAL", 0xE000, 0xFFFF),

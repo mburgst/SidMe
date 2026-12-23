@@ -17,8 +17,20 @@ or in the terminal. Both are thin front ends to the same core.
 
 ## Quick start
 
-There are no ready-made packages yet. Build the native part once, then the
-players; the prerequisites are under [Building](#building).
+Download the package for your system from the
+[releases](https://github.com/mburgst/SidMe/releases), unpack it and start
+`SidMe.Gui` (the window) or `SidMe.Tui` (the terminal). Nothing else has to be
+installed. The packages are not signed: Windows asks once ("More info", "Run
+anyway"), and on macOS the unpacked folder has to be released first:
+
+```bash
+xattr -dr com.apple.quarantine SidMe-osx-*
+```
+
+Files and folders can be dropped on either player; several become a playlist.
+
+To build it yourself, build the native part once, then the players; the
+prerequisites are under [Building](#building).
 
 ```bash
 # Windows: in an MSYS2 UCRT64 shell
@@ -255,8 +267,8 @@ step is needed.
 
 Verified on Ubuntu 26.04 under WSL. With the build prefix renamed away, `ldd` on
 the shipped bridge still reports `libresidfp.so.0 => not found`, and the app loads
-it anyway and passes the full check suite. The macOS equivalent is untested;
-running the check suite on a Mac would confirm it.
+it anyway and passes the full check suite. On macOS
+the check suite passes on GitHub's Apple silicon runners.
 
 ### Packages
 
@@ -273,7 +285,7 @@ needs the .NET 10 runtime installed; a self-contained one does not. Each is buil
 on its own system: the bridge links against the local audio stack and the
 executable bit has to survive. The scripts refuse a bridge older than its sources
 and run the checks against the very files they package. The workflow "Packages"
-builds all three on GitHub, and publishes them as a release for a tag `v*`.
+builds them all on GitHub, and publishes them as a release for a tag `v*`.
 
 ## Checks
 
