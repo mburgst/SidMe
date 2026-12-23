@@ -1,3 +1,4 @@
+using SidFpNet10Player.App;
 using SidFpNet10Player.Text;
 
 namespace SidFpNet10Player.Tui;
@@ -31,8 +32,8 @@ public static class FileBrowser
         public static BrowseMode Sid() => new(
             "SID file browser",
             "Manual SID path",
-            "↑/↓ select  Enter open/load  Backspace parent  M manual path  Esc cancel",
-            "↑/↓ Enter open/load  Bksp parent  M manual  Esc cancel",
+            "↑/↓ select  Enter open/load  Backspace parent  M manual path  / filter  Esc cancel",
+            "↑/↓ Enter open/load  Bksp parent  M manual  / filter  Esc cancel",
             PickDirectory: false,
             AllowClear: false);
 
@@ -40,11 +41,11 @@ public static class FileBrowser
             title,
             "Manual folder path",
             allowClear
-                ? "↑/↓ select  Enter open/use  Space/S select highlighted  Backspace parent  M manual  C clear  Esc cancel"
-                : "↑/↓ select  Enter open/use  Space/S select highlighted  Backspace parent  M manual  Esc cancel",
+                ? "↑/↓ select  Enter open/use  Space/S select highlighted  Backspace parent  M manual  C clear  / filter  Esc cancel"
+                : "↑/↓ select  Enter open/use  Space/S select highlighted  Backspace parent  M manual  / filter  Esc cancel",
             allowClear
-                ? "↑/↓ Enter open/use  Space/S select  Bksp parent  M manual  C clear  Esc cancel"
-                : "↑/↓ Enter open/use  Space/S select  Bksp parent  M manual  Esc cancel",
+                ? "↑/↓ Enter open  Spc/S select  Bksp up  M manual  C clear  / filter  Esc cancel"
+                : "↑/↓ Enter open  Spc/S select  Bksp up  M manual  / filter  Esc cancel",
             PickDirectory: true,
             AllowClear: allowClear);
     }
@@ -63,7 +64,7 @@ public static class FileBrowser
 
     internal readonly record struct BrowseAction(ActionKind Kind, string? Path = null);
 
-    private const int FirstEntryRow = 4;
+    internal const int FirstEntryRow = 4;
 
     // One enumeration that matches .sid in any case. The old pair of "*.sid" and
     // "*.SID" calls missed "Tune.Sid" on case-sensitive file systems, and on Windows
@@ -78,12 +79,15 @@ public static class FileBrowser
         RecurseSubdirectories = false,
     };
 
-    public static string? BrowseForSid(string startDirectory) =>
-        Browse(startDirectory, BrowseMode.Sid());
+    /// <param name="highlight">The entry to start on, typically the tune playing; the top when it is not listed.</param>
+    /// <param name="host">Keeps playback watched while the browser is open.</param>
+    internal static string? BrowseForSid(string startDirectory, string? highlight = null, IDialogHost? host = null) =>
+        Browse(startDirectory, BrowseMode.Sid(), highlight, host);
 
     /// <returns>The chosen folder, an empty string when the user cleared it, or null when cancelled.</returns>
-    public static string? BrowseForDirectory(string startDirectory, string title = "Folder selector", bool allowClear = false) =>
-        Browse(startDirectory, BrowseMode.Folder(title, allowClear));
+    internal static string? BrowseForDirectory(string startDirectory, string title = "Folder selector", bool allowClear = false,
+        string? highlight = null, IDialogHost? host = null) =>
+        Browse(startDirectory, BrowseMode.Folder(title, allowClear), highlight, host);
 
     /// <summary>
     /// What a key does to the highlighted entry. Pure, so the differences between
@@ -122,26 +126,44 @@ public static class FileBrowser
         };
     }
 
-    private static string? Browse(string startDirectory, BrowseMode mode)
+    private static string? Browse(string startDirectory, BrowseMode mode, string? highlight, IDialogHost? host)
     {
         string current = NormalizeStartDirectory(startDirectory);
         // Listed once per folder, not once per key: re-reading and re-sorting on
         // every arrow press was slow on large HVSC folders and network drives.
-        List<Entry> entries = BuildEntries(current, mode);
-        int selected = 0;
+        List<Entry> all = BuildEntries(current, mode);
+        List<Entry> entries = all;
+        // Typed with / while a filter is on, null otherwise.
+        string? filter = null;
+        int selected = HighlightIndex(all, highlight);
         int scroll = 0;
+        bool centre = true;
         bool clear = true;
         ResizeTracker resize = ResizeTracker.Start();
 
-        void Navigate(string directory)
+        // On the playing tune when opened, and on the folder just left when going
+        // up: the highlight always started at the top, so the tune next to the one
+        // playing, or the next musician's folder, meant scrolling down from there.
+        void Navigate(string directory, string? keep)
         {
             // A typed "C:\C64\C64Music\" kept its separator, and its [..] entry
             // then pointed at the folder itself. Roots keep theirs.
             current = Path.TrimEndingDirectorySeparator(directory);
-            entries = BuildEntries(current, mode);
+            all = BuildEntries(current, mode);
+            entries = all;
+            filter = null;
+            selected = HighlightIndex(all, keep);
+            scroll = 0;
+            centre = true;
+            clear = true;
+        }
+
+        void SetFilter(string? text)
+        {
+            filter = text;
+            entries = text is null ? all : Filter(all, text);
             selected = 0;
             scroll = 0;
-            clear = true;
         }
 
         while (true)
@@ -151,6 +173,11 @@ public static class FileBrowser
             // entry nobody could see.
             int pageRows = Math.Max(1, Console.WindowHeight - FirstEntryRow - 1);
             selected = Math.Clamp(selected, 0, entries.Count - 1);
+            if (centre)
+            {
+                scroll = Math.Max(0, selected - pageRows / 2);
+                centre = false;
+            }
             if (selected < scroll) scroll = selected;
             if (selected >= scroll + pageRows) scroll = selected - pageRows + 1;
 
@@ -158,13 +185,16 @@ public static class FileBrowser
                 clear = true;
             if (clear)
             {
-                Console.Clear();
+                Screen.Clear();
                 clear = false;
             }
 
-            Draw(mode, current, entries, selected, scroll, pageRows);
+            Draw(mode, current, entries, selected, scroll, pageRows, filter is null ? null : FilterLine(filter, entries, all));
 
-            ConsoleKey key = Console.ReadKey(intercept: true).Key;
+            if (DialogInput.ReadKey(host) is not ConsoleKeyInfo info)
+                continue;
+
+            ConsoleKey key = info.Key;
             switch (key)
             {
                 case ConsoleKey.UpArrow: selected--; continue;
@@ -175,14 +205,46 @@ public static class FileBrowser
                 case ConsoleKey.End: selected = entries.Count - 1; continue;
             }
 
-            BrowseAction action = Activate(key, entries[selected], mode, current);
+            // A folder of 1,298 tunes, Rob Hubbard's say, took about 60 PgDn presses
+            // to cross. While a filter is on, every printable key is text, M, S and
+            // Space included; Backspace edits it, Esc drops it, Enter opens.
+            if (filter is not null)
+            {
+                if (key == ConsoleKey.Escape)
+                {
+                    SetFilter(null);
+                    continue;
+                }
+                if (key == ConsoleKey.Backspace)
+                {
+                    SetFilter(filter.Length > 0 ? filter[..^1] : null);
+                    continue;
+                }
+                if (key != ConsoleKey.Enter)
+                {
+                    if (!char.IsControl(info.KeyChar))
+                        SetFilter(filter + info.KeyChar);
+                    continue;
+                }
+            }
+            else if (info.KeyChar == '/')
+            {
+                // By character: '/' is Oem2 on a US layout, Shift+7 on a German
+                // one, and Divide on Unix terminals.
+                SetFilter(string.Empty);
+                continue;
+            }
+
+            Entry chosen = entries[selected];
+            BrowseAction action = Activate(key, chosen, mode, current);
             switch (action.Kind)
             {
                 case ActionKind.Return:
                     return action.Path;
 
                 case ActionKind.Navigate:
-                    Navigate(action.Path!);
+                    bool up = key == ConsoleKey.Backspace || chosen.Kind == EntryKind.Parent;
+                    Navigate(action.Path!, up ? current : null);
                     break;
 
                 case ActionKind.Prompt:
@@ -190,14 +252,57 @@ public static class FileBrowser
                     if (typed.Kind == ActionKind.Return)
                         return typed.Path;
                     if (typed.Kind == ActionKind.Navigate)
-                        Navigate(typed.Path!);
+                        Navigate(typed.Path!, null);
                     clear = true;
                     break;
             }
         }
     }
 
-    private static void Draw(BrowseMode mode, string current, List<Entry> entries, int selected, int scroll, int pageRows)
+    /// <summary>The entry for <paramref name="path"/>, a folder or a tune, or the top when it is not listed.</summary>
+    internal static int HighlightIndex(IReadOnlyList<Entry> entries, string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return 0;
+
+        try
+        {
+            string?[] paths = entries.Select(e => e.Kind is EntryKind.Directory or EntryKind.Sid ? e.Path : null).ToArray();
+            return Math.Max(0, Paths.IndexOf(paths, path));
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return 0;
+        }
+    }
+
+    /// <summary>
+    /// The folders and tunes whose names hold every word of <paramref name="text"/>,
+    /// in any order and letter case. The fixed entries ([OK], [M], [C], [..]) are
+    /// left out while filtering; with no match, one notice says so, because the
+    /// list is never empty.
+    /// </summary>
+    internal static List<Entry> Filter(IReadOnlyList<Entry> all, string text)
+    {
+        string[] terms = text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        List<Entry> matches = all
+            .Where(e => InFolder(e) && terms.All(term => e.Text.Contains(term, StringComparison.OrdinalIgnoreCase)))
+            .ToList();
+        if (matches.Count == 0)
+            matches.Add(new Entry(EntryKind.Notice, $"<no match for \"{text.Trim()}\">", string.Empty));
+        return matches;
+    }
+
+    /// <summary>The row under the help while filtering: what was typed, and how many of the folder's entries match.</summary>
+    internal static string FilterLine(string filter, IReadOnlyList<Entry> shown, IReadOnlyList<Entry> all) =>
+        $"Filter: {filter}_   {shown.Count(InFolder):N0} of {all.Count(InFolder):N0}   Esc clears";
+
+    /// <summary>A subfolder or a tune of the folder shown; not a fixed entry, and not another drive.</summary>
+    private static bool InFolder(Entry entry) =>
+        entry.Kind == EntryKind.Sid
+        || entry.Kind == EntryKind.Directory && !string.Equals(Path.GetPathRoot(entry.Path), entry.Path, StringComparison.OrdinalIgnoreCase);
+
+    internal static void Draw(BrowseMode mode, string current, List<Entry> entries, int selected, int scroll, int pageRows, string? filterLine)
     {
         Screen.WriteAt(0, mode.Title, ConsoleColor.Cyan);
         // Through WriteAt like every other row: the folder name comes from the file
@@ -206,7 +311,7 @@ public static class FileBrowser
         // list out of line with the selection.
         Screen.WriteAt(1, current, ConsoleColor.Gray);
         Screen.WriteAt(2, Console.WindowWidth > mode.LongHelp.Length ? mode.LongHelp : mode.ShortHelp, ConsoleTheme.Dim);
-        Screen.WriteAt(3, string.Empty, ConsoleColor.Gray);
+        Screen.WriteAt(3, filterLine ?? string.Empty, ConsoleColor.Yellow);
 
         int row = FirstEntryRow;
         int maxWidth = Math.Max(10, Console.WindowWidth - 1);
@@ -284,18 +389,22 @@ public static class FileBrowser
 
         try
         {
-            entries.AddRange(
-                System.IO.Directory.EnumerateDirectories(current)
-                    .OrderBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase)
-                    .Select(path => new Entry(EntryKind.Directory, Path.GetFileName(path) ?? path, path)));
-
-            if (!mode.PickDirectory)
+            // One pass over the folder for both lists: reading it once for the
+            // folders and again for the tunes doubled the wait on WSL's /mnt and on
+            // network shares. A link to a folder comes back as a DirectoryInfo, as
+            // it did from EnumerateDirectories.
+            var folders = new List<Entry>();
+            var tunes = new List<Entry>();
+            foreach (FileSystemInfo item in new DirectoryInfo(current).EnumerateFileSystemInfos("*", SidFiles))
             {
-                entries.AddRange(
-                    System.IO.Directory.EnumerateFiles(current, "*.sid", SidFiles)
-                        .OrderBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase)
-                        .Select(path => new Entry(EntryKind.Sid, Path.GetFileName(path) ?? path, path)));
+                if (item is DirectoryInfo)
+                    folders.Add(new Entry(EntryKind.Directory, item.Name, item.FullName));
+                else if (!mode.PickDirectory && item.Name.EndsWith(".sid", StringComparison.OrdinalIgnoreCase))
+                    tunes.Add(new Entry(EntryKind.Sid, item.Name, item.FullName));
             }
+
+            entries.AddRange(folders.OrderBy(e => e.Text, StringComparer.OrdinalIgnoreCase));
+            entries.AddRange(tunes.OrderBy(e => e.Text, StringComparer.OrdinalIgnoreCase));
         }
         catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
         {
@@ -345,7 +454,7 @@ public static class FileBrowser
 
     private static string? PromptManualPath(string currentDirectory, string title)
     {
-        Console.Clear();
+        Screen.Clear();
         ConsoleTheme.WriteHeader(title);
         Console.WriteLine("Enter a full path or a path relative to:");
         Console.WriteLine(Screen.ClipToWidth(SidCharset.ForDisplay(currentDirectory)));

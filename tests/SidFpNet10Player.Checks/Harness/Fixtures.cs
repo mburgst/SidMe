@@ -84,6 +84,27 @@ internal static class Fixtures
         return tune;
     }
 
+    /// <summary>
+    /// A PSID v5 (libsidplayfp 3.2) with two silent subtunes whose own lengths,
+    /// 0:07.5 and 1:02, end the file: four BCD bytes each, MM SS 0M MM.
+    /// </summary>
+    public static byte[] PsidV5WithSongLengths()
+    {
+        byte[] tune = SilentPsid(songs: 2);
+        BinaryPrimitives.WriteUInt16BigEndian(tune.AsSpan(4), 5);              // version 5
+        BinaryPrimitives.WriteUInt16BigEndian(tune.AsSpan(0x76), 1 << 10);     // flags: song lengths follow
+        return [.. tune, 0x00, 0x07, 0x05, 0x00, 0x01, 0x02, 0x00, 0x00];
+    }
+
+    /// <summary>A PSID v5 that asks for an FM OPL chip, which libsidplayfp does not emulate.</summary>
+    public static byte[] PsidV5WithFmOpl()
+    {
+        byte[] tune = SilentPsid(songs: 1);
+        BinaryPrimitives.WriteUInt16BigEndian(tune.AsSpan(4), 5);              // version 5
+        BinaryPrimitives.WriteUInt16BigEndian(tune.AsSpan(0x76), 1 << 11);     // flags: FM OPL
+        return tune;
+    }
+
     /// <summary>The 16-bit samples of a canonical 44-byte-header PCM WAV, as the bridge writes it.</summary>
     public static short[] WavSamples(string path)
     {

@@ -11,6 +11,7 @@ public sealed class SidPlayer : IDisposable
     private readonly SidFpHandle _handle;
     private SidTuneInfo _currentInfo = SidTuneInfo.Empty;
     private volatile bool _disposed;
+    private SidPlaybackSettings? _settings;
 
     /// <summary>Matches MaxSidDataLength in the bridge. libsidplayfp's own ceiling is 65662.</summary>
     private const long MaxSidFileBytes = 1L << 20;
@@ -44,19 +45,6 @@ public sealed class SidPlayer : IDisposable
         }
     }
 
-    /// <summary>
-    /// True when the loaded bridge was built against libsidplayfp 3.1 or newer, so
-    /// DAC leakage, 6581 wave offset and DC-blocker resistance actually reach ReSIDfp.
-    /// Older bridges still round-trip those settings but ignore them.
-    /// </summary>
-    public static bool HasReSidFp31Tunables { get; private set; }
-
-    /// <summary>
-    /// True when the loaded bridge was built against libsidplayfp 3.2 or newer, so
-    /// the 330pF 6581 caps and the noise level reach ReSIDfp. Older bridges play
-    /// 330pF as 470pF and ignore the noise level.
-    /// </summary>
-    public static bool HasReSidFp32Tunables { get; private set; }
 
     /// <summary>
     /// Catches a stale sidfpbridge next to the executable. The settings struct is
@@ -88,12 +76,6 @@ public sealed class SidPlayer : IDisposable
                 "Rebuild the native bridge and the managed app together.");
         }
 
-        // Only once the version matches: a bridge of another version may lack these
-        // exports, and its mismatch was then reported as a library that predates the
-        // handshake instead of by its version and size.
-        HasReSidFp31Tunables = SidFpNative.sidfp_has_residfp31_tunables() != 0;
-        HasReSidFp32Tunables = SidFpNative.sidfp_has_residfp32_tunables() != 0;
-
         // Every struct the bridge fills through a raw pointer, not just the settings.
         // The bridge memsets each one to its own sizeof, so a layout disagreement
         // writes past the end of the managed struct with nothing reporting it.
@@ -112,6 +94,15 @@ public sealed class SidPlayer : IDisposable
             "Rebuild the native bridge and the managed app together.");
     }
 
+    /// <summary>For the checks, to hand the bridge what the managed side never would.</summary>
+    internal SidFpHandle NativeHandle => _handle;
+
+    /// <summary>
+    /// miniaudio's name for the backend the device was last opened on; "Null" when
+    /// no audio device could be opened and playback is silent.
+    /// </summary>
+    public string AudioBackend { get { EnsureAlive(); return SidFpNative.GetAudioBackend(_handle); } }
+
     public int SampleRate => _sampleRate;
     public bool Stereo => _stereo;
     public SidTuneInfo CurrentInfo => _currentInfo;
@@ -120,7 +111,12 @@ public sealed class SidPlayer : IDisposable
     public TimeSpan CurrentTime { get { EnsureAlive(); return TimeSpan.FromMilliseconds(SidFpNative.sidfp_time_ms(_handle)); } }
     public AudioDebugInfo AudioDebug { get { EnsureAlive(); return GetAudioDebugInfo(); } }
     public AudioCacheInfo CacheInfo { get { EnsureAlive(); return GetCacheInfo(); } }
-    public SidPlaybackSettings Settings { get { EnsureAlive(); return GetSettings(); } }
+    /// <summary>
+    /// What the bridge runs. Read once after each change, not on every repaint: the
+    /// native read takes the lock the render thread holds while it renders.
+    /// </summary>
+    /// <remarks>A copy each time: callers change it in place before applying it.</remarks>
+    public SidPlaybackSettings Settings { get { EnsureAlive(); return (_settings ??= GetSettings()) with { }; } }
 
     public void LoadSidFile(string path, int subtune = 0)
     {
@@ -204,6 +200,9 @@ public sealed class SidPlayer : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         NativeSidSettings nativeSettings = settings.ToNative();
+
+        // Forgotten first: a call that fails partway may still have changed them.
+        _settings = null;
         RefreshAfter(SidFpNative.sidfp_set_settings(_handle, in nativeSettings));
     }
 
@@ -227,6 +226,16 @@ public sealed class SidPlayer : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ThrowIfNativeError(SidFpNative.sidfp_cache_set_playback(_handle, enabled ? 1 : 0));
+    }
+
+    /// <summary>
+    /// Switches from live playback to the cache at exactly the sample being played.
+    /// Throws when the cache is empty or has not been rendered that far yet.
+    /// </summary>
+    public void TakeOverCache()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ThrowIfNativeError(SidFpNative.sidfp_cache_take_over(_handle));
     }
 
     public void SeekCache(TimeSpan position)

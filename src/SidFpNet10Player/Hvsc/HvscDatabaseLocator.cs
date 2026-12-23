@@ -12,6 +12,16 @@ public sealed record HvscCollection(string? Root, string? RelativePath, string? 
     public static HvscCollection None { get; } = new(null, null, null, null);
 
     /// <summary>
+    /// The databases of the configured root, or beside the executable: what a
+    /// tune under that root, or one with no collection of its own, is looked up in.
+    /// </summary>
+    public static (string? SongLengthsPath, string? StilPath) ConfiguredDatabases(string? configuredRoot)
+    {
+        string? configured = HvscDatabaseLocator.NormalizeExistingDirectory(configuredRoot);
+        return (FindDatabase(configured, configured, "Songlengths.md5"), FindDatabase(configured, configured, "STIL.txt"));
+    }
+
+    /// <summary>
     /// Resolves the tune's collection once, and derives the STIL key and both
     /// database paths from that one root.
     /// </summary>

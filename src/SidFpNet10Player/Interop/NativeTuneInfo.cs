@@ -42,6 +42,8 @@ internal struct NativeTuneInfo
     public NativeText32 EffectiveSidModel1;
     public NativeText32 EffectiveSidModel2;
     public NativeText32 EffectiveSidModel3;
+    // Appended in ABI 8: the song's length from a PSID v5 file, 0 when it has none.
+    public uint SongLengthMs;
 
     // Every string goes through TuneText, including the ones libsidplayfp itself
     // writes (format, clock, ROM descriptions): ASCII decodes the same either way,
@@ -76,5 +78,6 @@ internal struct NativeTuneInfo
         InstalledSids,
         NativeText.TuneText(EffectiveSidModel1),
         NativeText.TuneText(EffectiveSidModel2),
-        NativeText.TuneText(EffectiveSidModel3));
+        NativeText.TuneText(EffectiveSidModel3),
+        SongLengthMs);
 }

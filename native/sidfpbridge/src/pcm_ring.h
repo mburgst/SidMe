@@ -42,6 +42,11 @@ namespace sidfp::detail
 
         size_t space() const { return capacity() - available(); }
 
+        /// Samples the consumer has taken since the last clear(): how far into the
+        /// rendered stream the device has played. The ring is cleared with the
+        /// engine, so for the live ring this is the position since the tune started.
+        size_t readCount() const { return readPos_.load(std::memory_order_acquire); }
+
         /// Producer side.
         size_t write(const int16_t* source, size_t count)
         {

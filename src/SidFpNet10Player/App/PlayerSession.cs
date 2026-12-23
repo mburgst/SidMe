@@ -35,6 +35,25 @@ internal sealed class PlayerSession : IDisposable
     /// </summary>
     private bool _advancePending;
 
+    // The volume as settings.json last had it, so quitting writes only a change.
+    private float _savedVolume;
+    private int _savedSubtune;
+
+    // The tunes loaded, newest last and at most 100, for PgUp in the shuffle orders
+    // and to keep a whole-collection shuffle from repeating itself soon.
+    private readonly List<string> _history = new();
+
+    // The rest of the folder's shuffled round, and the folder it is of.
+    private Queue<string> _shuffleRound = new();
+    private string? _shuffleFolder;
+
+    /// <summary>The shuffle's dice; a seeded one in the checks.</summary>
+    internal Random Dice { get; set; } = Random.Shared;
+
+    // When +/- last changed the volume, or N, P or auto-advance the subtune,
+    // until SaveSettledSettings has written it.
+    private DateTime? _settingsChangedUtc;
+
     /// <summary>
     /// The subtune the current file's round started on: its default song, or the
     /// one last picked with N/P. Auto-advance wraps past the last subtune to the
@@ -63,6 +82,9 @@ internal sealed class PlayerSession : IDisposable
         Roms = roms;
         _configWritable = configWritable;
         _lastDirectory = Paths.FirstExistingDirectory(Paths.DirectoryOf(config.LastSidFile), config.LastDirectory);
+        Volume = Math.Clamp(config.Volume, 0.0f, MaxVolume);
+        _savedVolume = config.Volume;
+        _savedSubtune = config.LastSubtune;
         Player.SetVolume(Volume);
     }
 
@@ -80,11 +102,11 @@ internal sealed class PlayerSession : IDisposable
     /// <summary>Whether a song that reaches its HVSC length moves on by itself.</summary>
     public bool AutoAdvance => Config.AutoAdvance;
 
-    /// <summary>The HVSC length of the subtune that is loaded, or null when the database has none.</summary>
-    public TimeSpan? CurrentSongLength =>
-        HasTune && Hvsc.GetCurrentSongLength(Player.CurrentInfo.CurrentSong) is TimeSpan length && length > TimeSpan.Zero
-            ? length
-            : null;
+    /// <summary>
+    /// The length of the subtune that is loaded: HVSC's, or the one a PSID v5 file
+    /// carries itself, or null when neither has one.
+    /// </summary>
+    public TimeSpan? CurrentSongLength => HasTune ? CacheFiles.SongLength(Hvsc, Player.CurrentInfo) : null;
 
     /// <summary>
     /// Moves whenever a command started, replaced or cancelled a PCM cache render,
@@ -105,6 +127,19 @@ internal sealed class PlayerSession : IDisposable
     }
 
     public string SidBrowserStart => Paths.FirstExistingDirectory(Paths.DirectoryOf(CurrentFile), _lastDirectory);
+
+    /// <summary>
+    /// The Songlengths.md5 of the configured root, which the search reads; null
+    /// without a root that holds one.
+    /// </summary>
+    public string? HvscSongLengthsPath => HvscCollection.ConfiguredDatabases(Config.HvscRootFolder).SongLengthsPath;
+
+    /// <summary>The file for an HVSC path such as /MUSICIANS/H/Hubbard_Rob/Commando.sid, under the configured root.</summary>
+    public string HvscFilePath(string hvscPath) =>
+        Path.Combine(Config.HvscRootFolder ?? string.Empty, hvscPath.TrimStart('/').Replace('/', Path.DirectorySeparatorChar));
+
+    /// <summary>The entry the browser starts on: the tune playing, or the last one loaded.</summary>
+    public string? SidBrowserHighlight => CurrentFile ?? Config.LastSidFile;
 
     public string HvscBrowserStart => Paths.FirstExistingDirectory(
         HvscDatabaseLocator.NormalizeExistingDirectory(Config.HvscRootFolder),
@@ -127,6 +162,8 @@ internal sealed class PlayerSession : IDisposable
         try
         {
             AppConfigStore.Save(Config);
+            _savedVolume = Config.Volume;
+            _savedSubtune = Config.LastSubtune;
             return null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -139,9 +176,10 @@ internal sealed class PlayerSession : IDisposable
     public static string WithSaveWarning(string status, string? saveWarning) =>
         saveWarning is null ? status : $"{status} Settings not saved: {saveWarning}";
 
-    public string LoadTune(string path)
+    /// <param name="subtune">The subtune to start on; 0 for the tune's start song.</param>
+    public string LoadTune(string path, int subtune = 0)
     {
-        LoadOutcome loaded = Load(path);
+        LoadOutcome loaded = Load(path, subtune);
 
         string outcome;
         string? hint = null;
@@ -187,7 +225,7 @@ internal sealed class PlayerSession : IDisposable
     /// loaded; everything after that is reported in the outcome, for the caller
     /// to word: a user's load and an auto-advance say different things.
     /// </summary>
-    private LoadOutcome Load(string path)
+    private LoadOutcome Load(string path, int subtune = 0, bool play = true)
     {
         _lastAttempted = path;
         string? abandoned = AbandonedExportNote();
@@ -197,7 +235,7 @@ internal sealed class PlayerSession : IDisposable
         // reset the old tune's engine, which could fail and then block every load.
         try
         {
-            Player.LoadSidFile(path);
+            Player.LoadSidFile(path, subtune);
         }
         catch
         {
@@ -220,16 +258,23 @@ internal sealed class PlayerSession : IDisposable
         _advancePending = false;
 
         CurrentFile = path;
-        Hvsc = HvscTuneMetadata.Load(path, Player.CurrentInfo, Config.HvscRootFolder);
+        Remember(path);
         _firstSubtune = Math.Max(1, Player.CurrentInfo.CurrentSong);
+
+        // Sound first. The HVSC metadata reads the song-length and STIL databases,
+        // the whole of both on the first load from a collection (a tenth of a
+        // second on a local disk, seconds over WSL's /mnt or a network share), and
+        // playing needs none of it; only the prerender's length does. A device that
+        // will not start leaves the tune loaded. Saving and the prerender still go
+        // ahead, so cache mode works and a restart reopens the tune; the failure
+        // used to skip both and read like a failed load.
+        string? playFailure = play ? TryPlay() : null;
+
+        Hvsc = HvscTuneMetadata.Load(path, Player.CurrentInfo, Config.HvscRootFolder);
         _lastDirectory = Path.GetDirectoryName(path) ?? _lastDirectory;
         Config.LastSidFile = path;
+        Config.LastSubtune = Player.CurrentInfo.CurrentSong;
         Config.LastDirectory = _lastDirectory;
-
-        // A device that will not start leaves the tune loaded. Saving and the
-        // prerender still go ahead, so cache mode works and a restart reopens the
-        // tune; the failure used to skip both and read like a failed load.
-        string? playFailure = TryPlay();
         string? saveWarning = TrySaveConfig();
         (TimeSpan targetLength, string? prerenderFailure) = TryStartPrerender();
 
@@ -304,7 +349,7 @@ internal sealed class PlayerSession : IDisposable
     /// </returns>
     private (TimeSpan TargetLength, string? Failure) TryStartPrerender()
     {
-        TimeSpan targetLength = CacheFiles.TargetLength(Hvsc, Player.CurrentInfo.CurrentSong);
+        TimeSpan targetLength = CacheFiles.TargetLength(Hvsc, Player.CurrentInfo);
 
         // Counted before the attempt: the bridge cancels any running render first,
         // so even a start that then fails has replaced it.
@@ -349,17 +394,47 @@ internal sealed class PlayerSession : IDisposable
     public string StepSubtune(int delta)
     {
         SidTuneInfo info = Player.CurrentInfo;
+
+        // 92% of HVSC has one subtune. Stepping "to" it reloaded the engine, which
+        // restarted the song, threw its finished prerender away and cancelled a WAV
+        // export, all to say "Selected subtune 1."
+        if (info.Songs <= 1)
+            return "This tune has only one subtune. PgUp/PgDn change the file; S, then Space, start it over.";
+
         int target = info.CurrentSong + delta;
         if (target > info.Songs)
             target = 1;
         if (target < 1)
             target = info.Songs;
 
+        return SelectSubtune(target);
+    }
+
+    /// <summary>
+    /// Subtune <paramref name="target"/>, directly: subtune 14 of a game file took
+    /// 13 presses of N, each one resetting the engine and restarting the prerender.
+    /// </summary>
+    public string SelectSubtune(int target)
+    {
+        SidTuneInfo info = Player.CurrentInfo;
+        if (target < 1 || target > info.Songs)
+        {
+            return info.Songs <= 1
+                ? "This tune has only one subtune."
+                : $"There is no subtune {target}; this tune has subtunes 1 to {info.Songs}.";
+        }
+
+        // Like N on a tune with one subtune: starting it over would throw away the
+        // prerender and an export, so it says how instead.
+        if (target == info.CurrentSong)
+            return $"Subtune {target} is the one loaded. S, then Space, start it over.";
+
         bool wasPlaying = Player.IsPlaying;
         string? abandoned = AbandonedExportNote();
         Player.SetSubtune(target);
         RenderChanged();
         _firstSubtune = target;
+        NoteSubtune();
         Hvsc = Hvsc.WithSubtune(Player.CurrentInfo.CurrentSong);
         if (wasPlaying)
             Player.Play();
@@ -377,6 +452,9 @@ internal sealed class PlayerSession : IDisposable
         string? anchor = _lastAttempted ?? CurrentFile;
         if (anchor is null)
             return "Load a SID first.";
+
+        if (PlayOrders.IsShuffle(Config.PlayOrder))
+            return delta > 0 ? StepShuffled(anchor) : StepBack();
 
         IReadOnlyList<string> files = TunesBeside(anchor);
         (int index, bool present) = Locate(files, anchor);
@@ -398,7 +476,7 @@ internal sealed class PlayerSession : IDisposable
     /// </summary>
     private static (int Index, bool Present) Locate(IReadOnlyList<string> files, string file)
     {
-        int index = IndexOf(files, file);
+        int index = Paths.IndexOf(files, file);
         if (index >= 0)
             return (index, true);
 
@@ -429,28 +507,6 @@ internal sealed class PlayerSession : IDisposable
         }
     }
 
-    /// <summary>
-    /// Where <paramref name="file"/> is in the listing. An exact match first; then,
-    /// because macOS and many mounted volumes ignore letter case, the one entry that
-    /// differs only in case. A tune opened as commando.sid on such a volume is
-    /// listed as Commando.sid, and auto-advance then thought it had reached the end
-    /// of the folder.
-    /// </summary>
-    private static int IndexOf(IReadOnlyList<string> files, string file)
-    {
-        string full = Path.GetFullPath(file);
-        int caseless = -1;
-        for (int i = 0; i < files.Count; i++)
-        {
-            string candidate = Path.GetFullPath(files[i]);
-            if (string.Equals(candidate, full, StringComparison.Ordinal))
-                return i;
-            if (caseless < 0 && string.Equals(candidate, full, StringComparison.OrdinalIgnoreCase))
-                caseless = i;
-        }
-
-        return caseless;
-    }
 
     public string ToggleAutoAdvance()
     {
@@ -564,6 +620,7 @@ internal sealed class PlayerSession : IDisposable
         {
             Player.SetSubtune(next);
             RenderChanged();
+            NoteSubtune();
             Hvsc = Hvsc.WithSubtune(Player.CurrentInfo.CurrentSong);
             string? playFailure = TryPlay();
             string? prerenderFailure = TryStartPrerender().Failure;
@@ -577,20 +634,17 @@ internal sealed class PlayerSession : IDisposable
         int skipped = 0;
         if (CurrentFile is string current)
         {
-            IReadOnlyList<string> files = TunesBeside(current);
-            // From the current file's place in the folder, or from where it would
-            // sort when it has been deleted or renamed meanwhile: that used to read
-            // as the end of the folder and stop the session.
-            (int index, bool present) = Locate(files, current);
-            for (int i = present ? index + 1 : index; i < files.Count; i++)
+            // A shuffle never runs out of candidates, so a broken collection must
+            // not keep it trying.
+            foreach (string nextFile in NextFiles(current).Take(PlayOrders.IsShuffle(Config.PlayOrder) ? MaxShuffleAttempts : int.MaxValue))
             {
                 try
                 {
-                    LoadOutcome loaded = Load(files[i]);
+                    LoadOutcome loaded = Load(nextFile);
                     return Compose(
                         ended,
                         SkippedNote(skipped),
-                        $"Now {Path.GetFileName(files[i])}.",
+                        $"Now {Path.GetFileName(nextFile)}.",
                         loaded.PlayFailure is null ? null : $"It could not start: {loaded.PlayFailure}",
                         loaded.PrerenderFailure is null ? null : $"PCM cache not started: {loaded.PrerenderFailure}",
                         SaveNote(loaded.SaveWarning));
@@ -607,7 +661,131 @@ internal sealed class PlayerSession : IDisposable
         // Nothing left: stop, rather than let the last song loop on past its end.
         if (HasTune)
             Player.Stop();
-        return Compose(ended, SkippedNote(skipped), "That was the last tune in the folder; stopped.");
+        return Compose(ended, SkippedNote(skipped), Config.PlayOrder == PlayOrders.Folder
+            ? "That was the last tune in the folder; stopped."
+            : "No other tune would load; stopped.");
+    }
+
+    private const int MaxShuffleAttempts = 20;
+    private const int MaxShuffleDraws = 1000;
+    private const int HistoryLimit = 100;
+
+    private void Remember(string path)
+    {
+        if (_history.Count > 0 && _history[^1] == path)
+            return;
+
+        _history.Add(path);
+        if (_history.Count > HistoryLimit)
+            _history.RemoveAt(0);
+    }
+
+    /// <summary>
+    /// The candidates for the next file, in the play order, none of them
+    /// <paramref name="current"/>: one seam for auto-advance and PgDn. In the folder
+    /// orders from the current file's place in the folder, or from where it would
+    /// sort when it has been deleted or renamed meanwhile, which used to read as the
+    /// end of the folder and stop the session.
+    /// </summary>
+    private IEnumerable<string> NextFiles(string current)
+    {
+        switch (Config.PlayOrder)
+        {
+            case PlayOrders.ShuffleFolder:
+                while (true)
+                {
+                    string folder = Path.GetDirectoryName(Path.GetFullPath(current)) ?? string.Empty;
+                    if (_shuffleRound.Count == 0 || !string.Equals(_shuffleFolder, folder, StringComparison.OrdinalIgnoreCase))
+                    {
+                        IReadOnlyList<string> tunes = TunesBeside(current);
+                        int self = Paths.IndexOf(tunes, current);
+                        List<string> round = tunes.Where((_, i) => i != self).ToList();
+                        if (round.Count == 0)
+                            yield break;
+                        Shuffle(round);
+                        _shuffleRound = new Queue<string>(round);
+                        _shuffleFolder = folder;
+                    }
+                    yield return _shuffleRound.Dequeue();
+                }
+
+            case PlayOrders.ShuffleHvsc:
+                if (HvscSongLengthsPath is not string songLengths)
+                    yield break;
+                HvscPathList list = HvscDatabaseIndex.GetPathList(songLengths);
+                if (list.Count == 0)
+                    yield break;
+
+                // Bounded: with every tune listed already heard, or the rest missing
+                // from the collection, no draw qualifies, and an open-ended loop
+                // hung the player.
+                for (int draws = 0; draws < MaxShuffleDraws; draws++)
+                {
+                    string file = HvscFilePath(list[Dice.Next(list.Count)]);
+                    if (File.Exists(file) && !_history.Contains(file))
+                        yield return file;
+                }
+                break;
+
+            default:
+                IReadOnlyList<string> files = TunesBeside(current);
+                (int index, bool present) = Locate(files, current);
+                for (int i = present ? index + 1 : index; i < files.Count; i++)
+                    yield return files[i];
+                if (Config.PlayOrder == PlayOrders.FolderLoop)
+                {
+                    for (int i = 0; i < Math.Min(index, files.Count); i++)
+                        yield return files[i];
+
+                    // Last, so a folder of one tune loops as well.
+                    if (present)
+                        yield return files[index];
+                }
+                break;
+        }
+    }
+
+    private void Shuffle(List<string> items)
+    {
+        for (int i = items.Count - 1; i > 0; i--)
+        {
+            int j = Dice.Next(i + 1);
+            (items[i], items[j]) = (items[j], items[i]);
+        }
+    }
+
+    /// <summary>PgDn in a shuffle order: the next one, a failed load being answered like any other.</summary>
+    private string StepShuffled(string anchor)
+    {
+        foreach (string next in NextFiles(anchor).Take(1))
+            return LoadTune(next);
+
+        return "There is no other tune to shuffle to.";
+    }
+
+    /// <summary>PgUp in a shuffle order: the tune before this one.</summary>
+    private string StepBack()
+    {
+        if (_history.Count < 2)
+            return "There is no earlier tune to go back to.";
+
+        _history.RemoveAt(_history.Count - 1);
+        string previous = _history[^1];
+        _history.RemoveAt(_history.Count - 1);   // Load puts it back
+        return LoadTune(previous);
+    }
+
+    /// <summary>Z: the next play order; the one over all of HVSC only with a collection to draw from.</summary>
+    public string CyclePlayOrder()
+    {
+        Config.PlayOrder = Config.PlayOrder switch
+        {
+            PlayOrders.Folder => PlayOrders.FolderLoop,
+            PlayOrders.FolderLoop => PlayOrders.ShuffleFolder,
+            PlayOrders.ShuffleFolder when HvscSongLengthsPath is not null => PlayOrders.ShuffleHvsc,
+            _ => PlayOrders.Folder,
+        };
+        return WithSaveWarning(PlayOrders.Describe(Config.PlayOrder), TrySaveConfig());
     }
 
     private static string? SkippedNote(int skipped) => skipped switch
@@ -621,6 +799,12 @@ internal sealed class PlayerSession : IDisposable
     public string? AdjustVolume(int steps)
     {
         Volume = Math.Clamp(Volume + steps * VolumeStep, 0.0f, MaxVolume);
+
+        // Kept with the settings, and written once the keys have rested (see
+        // SaveSettledSettings), with the next save, or at quit, rather than on every
+        // press: a held key repeats about 30 times a second.
+        Config.Volume = Volume;
+        _settingsChangedUtc = DateTime.UtcNow;
         Player.SetVolume(Volume);
         return null;
     }
@@ -630,7 +814,7 @@ internal sealed class PlayerSession : IDisposable
         if (CurrentFile is null)
             return "Load a SID first.";
 
-        TimeSpan targetLength = CacheFiles.TargetLength(Hvsc, Player.CurrentInfo.CurrentSong);
+        TimeSpan targetLength = CacheFiles.TargetLength(Hvsc, Player.CurrentInfo);
         string folder = CacheFiles.DefaultFolder;
         Directory.CreateDirectory(folder);
         string wavPath = CacheFiles.WavPathFor(CurrentFile, Player.CurrentInfo, folder);
@@ -668,21 +852,121 @@ internal sealed class PlayerSession : IDisposable
             return $"Playback source: live SID emulation, resuming at {TimeFormat.ClockTenths(Player.CurrentTime)}.";
         }
 
+        if (RestartIdlePrerender(cache, needed: null) is string restarted)
+            return restarted + " M works in a moment.";
+
         // Enabled goes true the moment rendering starts, but the cache is empty
         // until the first samples land, and switching to it then failed.
         if (cache.RenderedSamples == 0)
-            return cache.Rendering ? "Still rendering. Try again in a moment." : "Start PCM cache rendering first with K.";
+            return "Still rendering. Try again in a moment.";
 
-        // Continue from what is being heard. The cursor stays wherever the last
+        // Continue from what is being heard: the cursor stays wherever the last
         // cache playback left it, 0:00 after every load, so the switch used to
-        // restart the tune. Positioned before switching, so not even one device
-        // buffer plays from the old cursor.
-        TimeSpan heard = Player.CurrentTime;
-        if (heard > cache.Rendered)
-            heard = cache.Rendered;
-        Player.SeekCache(heard);
-        Player.SetCachePlayback(true);
-        return $"Playback source: PCM cache at {TimeFormat.ClockTenths(heard)}. Use ←/→ to seek.";
+        // restart the tune. The bridge switches between two device blocks at the
+        // very sample being played, and the cache holds the same samples as the
+        // live stream, from the same power-on delay. Seeking to the heard time in
+        // milliseconds and switching after it repeated or skipped whatever the
+        // device played in between.
+        try
+        {
+            Player.TakeOverCache();
+        }
+        catch (InvalidOperationException ex)
+        {
+            // Rendered too little so far, right after a load on a slow machine; or
+            // the cache ends before what is being heard and renders no further, as
+            // a tune without a known length plays on past its three minutes. The
+            // bridge's text says which, and only the first is worth a retry.
+            return ex.Message;
+        }
+
+        return $"Playback source: PCM cache at {TimeFormat.ClockTenths(Player.CacheInfo.Position)}. Use ←/→ to seek.";
+    }
+
+    /// <summary>The file a WAV export is being written to, or null when none is.</summary>
+    public string? ExportInProgress
+    {
+        get
+        {
+            AudioCacheInfo cache = Player.CacheInfo;
+            return cache.Rendering && cache.WavPath.Length > 0 ? Path.GetFileName(cache.WavPath) : null;
+        }
+    }
+
+    /// <summary>Writes the volume if it changed since the last save; for quitting.</summary>
+    public void SaveVolume()
+    {
+        if (_savedVolume != Volume)
+            TrySaveConfig();
+    }
+
+    /// <summary>How long +/- must rest before a volume change is written.</summary>
+    internal static readonly TimeSpan SettleDelay = TimeSpan.FromSeconds(1);
+
+    /// <summary>
+    /// Writes a volume or subtune change once the keys have rested for
+    /// <see cref="SettleDelay"/>; called on every pass of the main loop. Only Quit
+    /// wrote the volume, so Ctrl+C, a closed window or a crash lost it, and the
+    /// subtune was never kept at all. Returns why it could not be saved, or null;
+    /// a failed write is not retried until the next change.
+    /// </summary>
+    public string? SaveSettledSettings()
+    {
+        if (_settingsChangedUtc is not DateTime changed || DateTime.UtcNow - changed < SettleDelay)
+            return null;
+
+        _settingsChangedUtc = null;
+        return _savedVolume != Volume || _savedSubtune != Config.LastSubtune ? TrySaveConfig() : null;
+    }
+
+    /// <summary>Keeps the subtune now playing for the next start, written once the keys have rested.</summary>
+    private void NoteSubtune()
+    {
+        Config.LastSubtune = Player.CurrentInfo.CurrentSong;
+        _settingsChangedUtc = DateTime.UtcNow;
+    }
+
+    /// <summary>
+    /// The tune and subtune the last session ended on, loaded and prerendering but
+    /// not playing: the player opened on "No tune" although every load is saved.
+    /// A subtune the file no longer has falls back to its start song.
+    /// </summary>
+    public string Reopen(string path, int subtune)
+    {
+        LoadOutcome loaded;
+        try
+        {
+            loaded = Load(path, subtune, play: false);
+        }
+        catch (InvalidOperationException) when (subtune > 0)
+        {
+            loaded = Load(path, 0, play: false);
+        }
+
+        SidTuneInfo info = Player.CurrentInfo;
+        string song = info.Songs > 1 ? $", subtune {info.CurrentSong} of {info.Songs}" : string.Empty;
+        return Compose(
+            $"Reopened {Path.GetFileName(path)}{song}. Space plays.",
+            loaded.PrerenderFailure is null ? null : $"PCM cache not started: {loaded.PrerenderFailure}",
+            SaveNote(loaded.SaveWarning));
+    }
+
+    /// <summary>
+    /// Starts the prerender again when there is no cache for a seek or for M: after
+    /// X, or a render that failed or never started, or one cancelled short of
+    /// <paramref name="needed"/>. They answered "Start PCM cache rendering first
+    /// with K", but K is the WAV export, which writes a file. Never while the cache
+    /// plays: a new render swaps its samples out. Null when nothing was started.
+    /// </summary>
+    private string? RestartIdlePrerender(AudioCacheInfo cache, TimeSpan? needed)
+    {
+        if (cache.Rendering || cache.Complete || cache.PlayingFromCache)
+            return null;
+        if (cache.RenderedSamples > 0 && (needed is null || needed.Value <= cache.Rendered))
+            return null;
+
+        string? failure = TryStartPrerender().Failure;
+        return failure is null ? "Rendering the PCM cache again." : $"PCM cache not started: {failure}";
     }
 
     public string CancelRender()
@@ -694,27 +978,33 @@ internal sealed class PlayerSession : IDisposable
 
         RenderChanged();
         Player.CancelCacheRender();
-        return "PCM cache render cancelled.";
+        return "PCM cache render cancelled. ←/→ or M render it again.";
     }
 
     /// <summary>Seeks the PCM cache by delta steps of five seconds from what is being heard.</summary>
-    public string Seek(int steps)
+    /// <summary>Seeks <paramref name="steps"/> times 5 s, ←/→.</summary>
+    public string Seek(int steps) => Seek(steps * SeekStep);
+
+    /// <summary>Seeks the PCM cache by <paramref name="delta"/> from the position heard.</summary>
+    public string Seek(TimeSpan delta)
     {
         AudioCacheInfo cache = Player.CacheInfo;
-        if (!cache.Enabled)
-            return "Start PCM cache rendering first with K.";
+
+        // Offset from where the user is actually listening. cache.Position only
+        // advances while playing FROM the cache, so during live playback it sits at
+        // zero and every seek jumped back to the start of the tune.
+        TimeSpan requested = Player.CurrentTime + delta;
+        if (requested < TimeSpan.Zero)
+            requested = TimeSpan.Zero;
+
+        if (RestartIdlePrerender(cache, requested) is string restarted)
+            return restarted + " Seeking works once it has rendered that far.";
 
         // Enabled goes true the moment rendering starts, but the cache is empty
         // until the first samples land and seeking into it then fails.
         if (cache.RenderedSamples == 0)
             return "Still rendering. Try again in a moment.";
 
-        // Offset from where the user is actually listening. cache.Position only
-        // advances while playing FROM the cache, so during live playback it sits at
-        // zero and every seek jumped back to the start of the tune.
-        TimeSpan requested = Player.CurrentTime + steps * SeekStep;
-        if (requested < TimeSpan.Zero)
-            requested = TimeSpan.Zero;
         if (cache.Rendered > TimeSpan.Zero && requested > cache.Rendered)
             requested = cache.Rendered;
 
@@ -741,19 +1031,23 @@ internal sealed class PlayerSession : IDisposable
         RenderChanged();
         Config.Playback = edited with { };
 
-        // Saved before the prerender starts, as a load does, so a render that
-        // cannot start never leaves an applied change unwritten.
+        // Saved before the restart and the prerender, as a load does, so neither
+        // failing can leave an applied change unwritten. The bridge used to restart
+        // playback inside the apply, so a failed restart read as failed settings
+        // and skipped both.
         string? saveWarning = TrySaveConfig();
+        string? playFailure = wasPlaying && Player.HasTune ? TryPlay() : null;
         string? prerenderFailure = Player.HasTune ? TryStartPrerender().Failure : null;
 
-        string status = (wasPlaying, saveWarning is null) switch
+        string status = (wasPlaying && playFailure is null, saveWarning is null) switch
         {
             (true, true) => "Settings applied, saved; playback restarted.",
             (false, true) => "Settings applied and saved.",
             (true, false) => "Settings applied; playback restarted.",
             (false, false) => "Settings applied.",
         };
-        return WithPrerenderNote(WithSaveWarning(Compose(abandoned, status), saveWarning), prerenderFailure);
+        string? restartNote = playFailure is null ? null : $"Playback could not restart: {playFailure}";
+        return WithPrerenderNote(WithSaveWarning(Compose(abandoned, status, restartNote), saveWarning), prerenderFailure);
     }
 
     /// <param name="selected">The folder browser's result: null when cancelled, empty to clear the root.</param>
@@ -771,6 +1065,10 @@ internal sealed class PlayerSession : IDisposable
 
         string? activeRoot = HvscDatabaseLocator.NormalizeExistingDirectory(Config.HvscRootFolder);
         string? saveWarning = TrySaveConfig();
+
+        // Without a tune nothing above built the new root's indexes; the first
+        // load from it then would.
+        HvscDatabaseIndex.PrewarmInBackground(Config.HvscRootFolder);
         if (activeRoot is null)
             return WithSaveWarning("HVSC root cleared; local database fallback remains active.", saveWarning);
 

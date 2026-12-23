@@ -30,13 +30,17 @@ public sealed record SidTuneInfo(
     int InstalledSids,
     string EffectiveSidModel1,
     string EffectiveSidModel2,
-    string EffectiveSidModel3)
+    string EffectiveSidModel3,
+    uint FileSongLengthMs)
 {
     public static SidTuneInfo Empty { get; } = new(
         "-", "-", "-", "-", "-", "-", "-", "-", "-", "-",
         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
         "-", "-", "-", "-",
-        0, "-", "-", "-");
+        0, "-", "-", "-", 0);
+
+    /// <summary>The current song's length from the file itself, which only PSID v5 files carry.</summary>
+    public TimeSpan? FileSongLength => FileSongLengthMs > 0 ? TimeSpan.FromMilliseconds(FileSongLengthMs) : null;
 
     /// <summary>
     /// What the engine installed, with the tune's own request in brackets when the

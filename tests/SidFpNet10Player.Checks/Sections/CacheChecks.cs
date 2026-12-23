@@ -74,6 +74,53 @@ internal static class CacheChecks
             }
         }, "the file is created and non-empty under a path with umlauts");
 
+        r.Check("every render of a tune starts from the power-on delay of live playback, explicit or drawn once per load", () =>
+        {
+            // libsidplayfp's Player::config powers a loaded tune up before it stores
+            // the configuration it was given, so a cache render, always a fresh
+            // engine, started from a random delay whatever was set, and the live
+            // engine took an explicit one a load late. Each engine seeds that
+            // randomness with the time in seconds, so every render here starts in a
+            // second of its own: in one second two engines agree by chance.
+            string tune = Path.Combine(env.Scratch, "delay.sid");
+            File.WriteAllBytes(tune, Fixtures.AudiblePsid());
+
+            short[] Render(SidPlayer player, double seconds, string name)
+            {
+                long second = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                while (DateTimeOffset.UtcNow.ToUnixTimeSeconds() == second)
+                    Thread.Sleep(10);
+
+                string wav = Path.Combine(env.Scratch, $"{name}.wav");
+                player.StartCacheRender(TimeSpan.FromSeconds(seconds), wav);
+                if (!Fixtures.WaitWhileRendering(player, TimeSpan.FromSeconds(60)).Complete)
+                    throw new InvalidOperationException($"the {name} render did not complete");
+                return Fixtures.WavSamples(wav);
+            }
+
+            short[] Explicit(string name)
+            {
+                using var player = new SidPlayer(env.Roms);
+                player.ApplySettings(player.Settings with { PowerOnDelay = 1000 });
+                player.LoadSidFile(tune);
+                return Render(player, 1, name);
+            }
+
+            // An explicit delay, on two players.
+            bool explicitSame = Explicit("delay-a").AsSpan().SequenceEqual(Explicit("delay-b"));
+
+            // A random delay, drawn once for the load: two renders of it, the second
+            // longer, so it is rendered again rather than taken from the first.
+            using var random = new SidPlayer(env.Roms);
+            random.LoadSidFile(tune);
+            short[] first = Render(random, 1, "delay-c");
+            short[] second = Render(random, 1.5, "delay-d");
+            bool pinnedSame = second.Length >= first.Length && first.AsSpan().SequenceEqual(second.AsSpan(0, first.Length));
+
+            Console.WriteLine($"          explicit delay on two players: {(explicitSame ? "identical" : "different")}; random delay, two renders of one load: {(pinnedSame ? "identical" : "different")}");
+            return explicitSame && pinnedSame;
+        }, "two players with an explicit delay, and two renders of one load with a random one, each started in a new second, render identical samples");
+
         r.Check("a render with no path produces a playable cache and writes no file", () =>
         {
             // Loading a tune prerenders to memory. It used to also write tens of megabytes

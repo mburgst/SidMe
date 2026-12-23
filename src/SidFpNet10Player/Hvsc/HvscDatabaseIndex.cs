@@ -35,10 +35,96 @@ internal static class HvscDatabaseIndex
 
     private sealed record SongLengthsIndex(FileStamp Stamp, Dictionary<UInt128, SongLengthEntry> Entries);
     private sealed record StilIndex(FileStamp Stamp, Dictionary<string, long> Headers);
+    private sealed record PathListIndex(FileStamp Stamp, HvscPathList List);
 
     private static readonly Lock Gate = new();
+
+    // One build at a time: a load that arrives while the background prewarm builds
+    // an index waits for it instead of reading the file a second time.
+    private static readonly Lock BuildGate = new();
+
+    /// <summary>
+    /// Builds the indexes of the databases a tune under <paramref name="configuredRoot"/>
+    /// would be looked up in, on a thread-pool thread, so the first load does not
+    /// wait for them. Never throws: the load that needs them reports a failure.
+    /// </summary>
+    public static void PrewarmInBackground(string? configuredRoot)
+    {
+        if (string.IsNullOrWhiteSpace(configuredRoot))
+            return;
+
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                (string? songLengths, string? stil) = HvscCollection.ConfiguredDatabases(configuredRoot);
+                if (songLengths is not null)
+                    GetSongLengths(songLengths);
+                if (stil is not null)
+                    GetStil(stil);
+            }
+            catch (Exception)
+            {
+                // Optional: the load that needs the metadata tries again and says why.
+            }
+        });
+    }
     private static readonly Dictionary<string, SongLengthsIndex> SongLengthIndexes = new(StringComparer.Ordinal);
     private static readonly Dictionary<string, StilIndex> StilIndexes = new(StringComparer.Ordinal);
+    private static readonly Dictionary<string, PathListIndex> PathLists = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Whether <see cref="GetPathList"/> would have to read the file: the search
+    /// says "Indexing" first, because over WSL's /mnt that takes seconds.
+    /// </summary>
+    public static bool PathListIsBuilt(string songLengthsPath)
+    {
+        FileStamp stamp = FileStamp.Of(songLengthsPath);
+        lock (Gate)
+            return PathLists.TryGetValue(songLengthsPath, out PathListIndex? cached) && cached.Stamp == stamp;
+    }
+
+    /// <summary>
+    /// Every tune's HVSC path, from the "; /path.sid" comments of Songlengths.md5.
+    /// Built on first use and not before, about 6 MB: whoever never searches pays
+    /// nothing. Rebuilt when the file's size or timestamp changes, like the indexes.
+    /// </summary>
+    public static HvscPathList GetPathList(string songLengthsPath)
+    {
+        FileStamp stamp = FileStamp.Of(songLengthsPath);
+        lock (Gate)
+        {
+            if (PathLists.TryGetValue(songLengthsPath, out PathListIndex? cached) && cached.Stamp == stamp)
+                return cached.List;
+        }
+
+        lock (BuildGate)
+        {
+            lock (Gate)
+            {
+                if (PathLists.TryGetValue(songLengthsPath, out PathListIndex? built) && built.Stamp == stamp)
+                    return built.List;
+            }
+
+            byte[] bytes = File.ReadAllBytes(songLengthsPath);
+            var paths = new List<string>(bytes.Length / 85);
+            foreach ((int start, int length) in Lines(bytes))
+            {
+                ReadOnlySpan<byte> line = TrimLatin1(bytes.AsSpan(start, length));
+                if (line.IsEmpty || line[0] != (byte)';')
+                    continue;
+
+                ReadOnlySpan<byte> comment = TrimLatin1(line[1..]);
+                if (comment is [(byte)'/', ..])
+                    paths.Add(SidCharset.HvscDocuments.GetString(comment));
+            }
+
+            var list = new HvscPathList([.. paths]);
+            lock (Gate)
+                PathLists[songLengthsPath] = new PathListIndex(stamp, list);
+            return list;
+        }
+    }
 
     /// <summary>
     /// The entry for whichever of <paramref name="md5Keys"/> comes first in the file,
@@ -132,41 +218,53 @@ internal static class HvscDatabaseIndex
                 return cached;
         }
 
-        // Built outside the lock: it is the slow part, and two builds of the same
-        // file at once are merely redundant.
-        var entries = new Dictionary<UInt128, SongLengthEntry>();
-        long pathComment = -1;
-        foreach ((long offset, string raw) in ReadLinesWithOffsets(path))
+        lock (BuildGate)
         {
-            string line = raw.Trim();
-            if (line.Length == 0 || line.StartsWith('['))
-                continue;
-
-            if (line.StartsWith(';'))
+            lock (Gate)
             {
-                if (line[1..].TrimStart().StartsWith('/'))
-                    pathComment = offset;
-                continue;
+                if (SongLengthIndexes.TryGetValue(path, out SongLengthsIndex? built) && built.Stamp == stamp)
+                    return built;
             }
 
-            int separator = line.IndexOf('=');
-            if (separator <= 0)
-                continue;
-
-            // A key that is not an MD5 can never match one, so it is not indexed.
-            // TryAdd keeps the first occurrence, as a top-down scan finds it.
-            ReadOnlySpan<char> key = line.AsSpan(0, separator).Trim();
-            if (key.Length == 32
-                && UInt128.TryParse(key, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out UInt128 value))
+            // The bytes are scanned in place, ISO-8859-1 being one byte per
+            // character: decoding every line first, and a substring per path
+            // comment, allocated about 40 MB to keep 4. Sized for about one entry
+            // per 85 bytes, path comments included, instead of fourteen doublings.
+            byte[] bytes = File.ReadAllBytes(path);
+            var entries = new Dictionary<UInt128, SongLengthEntry>(bytes.Length / 85);
+            long pathComment = -1;
+            foreach ((int start, int length) in Lines(bytes))
             {
-                entries.TryAdd(value, new SongLengthEntry(offset, pathComment));
+                ReadOnlySpan<byte> line = TrimLatin1(bytes.AsSpan(start, length));
+                if (line.IsEmpty || line[0] == (byte)'[')
+                    continue;
+
+                if (line[0] == (byte)';')
+                {
+                    if (TrimLatin1(line[1..]) is [(byte)'/', ..])
+                        pathComment = start;
+                    continue;
+                }
+
+                int separator = line.IndexOf((byte)'=');
+                if (separator <= 0)
+                    continue;
+
+                // A key that is not an MD5 can never match one, so it is not indexed.
+                // TryAdd keeps the first occurrence, as a top-down scan finds it.
+                ReadOnlySpan<byte> key = TrimLatin1(line[..separator]);
+                if (key.Length == 32
+                    && UInt128.TryParse(key, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out UInt128 value))
+                {
+                    entries.TryAdd(value, new SongLengthEntry(start, pathComment));
+                }
             }
+
+            var index = new SongLengthsIndex(stamp, entries);
+            lock (Gate)
+                SongLengthIndexes[path] = index;
+            return index;
         }
-
-        var index = new SongLengthsIndex(stamp, entries);
-        lock (Gate)
-            SongLengthIndexes[path] = index;
-        return index;
     }
 
     private static StilIndex GetStil(string path)
@@ -178,23 +276,33 @@ internal static class HvscDatabaseIndex
                 return cached;
         }
 
-        var headers = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
-        foreach ((long offset, string line) in ReadLinesWithOffsets(path))
+        lock (BuildGate)
         {
-            if (line.StartsWith('/'))
-                headers.TryAdd(line.Trim(), offset);
-        }
+            lock (Gate)
+            {
+                if (StilIndexes.TryGetValue(path, out StilIndex? built) && built.Stamp == stamp)
+                    return built;
+            }
 
-        var index = new StilIndex(stamp, headers);
-        lock (Gate)
-            StilIndexes[path] = index;
-        return index;
+            // Only the entry headers are kept, so only they are decoded.
+            byte[] bytes = File.ReadAllBytes(path);
+            var headers = new Dictionary<string, long>(bytes.Length / 200, StringComparer.OrdinalIgnoreCase);
+            foreach ((int start, int length) in Lines(bytes))
+            {
+                if (length > 0 && bytes[start] == (byte)'/')
+                    headers.TryAdd(SidCharset.HvscDocuments.GetString(TrimLatin1(bytes.AsSpan(start, length))), start);
+            }
+
+            var index = new StilIndex(stamp, headers);
+            lock (Gate)
+                StilIndexes[path] = index;
+            return index;
+        }
     }
 
-    /// <summary>Every line with the byte offset it starts at, split the way StreamReader.ReadLine splits.</summary>
-    private static IEnumerable<(long Offset, string Line)> ReadLinesWithOffsets(string path)
+    /// <summary>Each line's start and length in <paramref name="bytes"/>, split the way StreamReader.ReadLine splits.</summary>
+    private static IEnumerable<(int Start, int Length)> Lines(byte[] bytes)
     {
-        byte[] bytes = File.ReadAllBytes(path);
         int start = 0;
         for (int i = 0; i < bytes.Length; i++)
         {
@@ -202,13 +310,29 @@ internal static class HvscDatabaseIndex
             if (b != (byte)'\n' && b != (byte)'\r')
                 continue;
 
-            yield return (start, SidCharset.HvscDocuments.GetString(bytes, start, i - start));
+            yield return (start, i - start);
             if (b == (byte)'\r' && i + 1 < bytes.Length && bytes[i + 1] == (byte)'\n')
                 i++;
             start = i + 1;
         }
 
         if (start < bytes.Length)
-            yield return (start, SidCharset.HvscDocuments.GetString(bytes, start, bytes.Length - start));
+            yield return (start, bytes.Length - start);
+    }
+
+    /// <summary>
+    /// <paramref name="text"/> without the whitespace string.Trim removes, for
+    /// ISO-8859-1 text, in which every byte is the character of the same number.
+    /// </summary>
+    private static ReadOnlySpan<byte> TrimLatin1(ReadOnlySpan<byte> text)
+    {
+        static bool IsSpace(byte b) => b is >= 0x09 and <= 0x0D or 0x20 or 0x85 or 0xA0;
+
+        int start = 0, end = text.Length;
+        while (start < end && IsSpace(text[start]))
+            start++;
+        while (end > start && IsSpace(text[end - 1]))
+            end--;
+        return text[start..end];
     }
 }

@@ -44,6 +44,16 @@ internal static class PlaybackChecks
             return string.IsNullOrEmpty(later.LastError);
         }, "IsPlaying true, counters rising, CurrentTime above zero and within 0.3 s of wall time, no native error");
 
+        r.Check("the player names the audio backend it plays through", () =>
+        {
+            // With no audio device miniaudio opens its null backend and plays silently,
+            // and nothing on screen said so; the Audio row now names the backend.
+            using var player = new SidPlayer(env.Roms);
+            string backend = player.AudioBackend;
+            Console.WriteLine($"          {backend}");
+            return backend.Length > 0 && backend != "none";
+        }, "a backend name from miniaudio, such as WASAPI, PulseAudio or Null");
+
         r.Check("what reaches the device is audible, follows the volume, and comes from the cache in cache mode", () =>
         {
             // Every other playback check counts callbacks and chunks. The device path,

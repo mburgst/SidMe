@@ -7,6 +7,8 @@
 #   ./scripts/tui-drive.sh 100 34 B M         open the browser and the manual path prompt
 #   ./scripts/tui-drive.sh 100 40 B M /path/to/tune.sid Enter wait:5 I
 #                                             load a tune, give it time, open the info screen
+#   SIDFP_DRIVE_ARGS=/path/to/tune.sid ./scripts/tui-drive.sh 80 25 wait:3
+#                                             start the player on a tune
 #
 # Key names are tmux send-keys names: C, Down, Enter, Escape, Space and so on.
 # Anything tmux does not know as a key is typed literally. wait:N pauses N
@@ -35,7 +37,10 @@ REAL_CFG="${XDG_CONFIG_HOME:-$HOME/.config}/SidFpNet10Player/settings.json"
 [ -f "$REAL_CFG" ] && cp "$REAL_CFG" "$CFG/"
 trap 'tmux kill-session -t "=$S" 2>/dev/null; rm -rf "$CFG"' EXIT
 
-tmux new-session -d -s "$S" -x "$COLS" -y "$ROWS" "cd '$APP_DIR' && SIDFP_CONFIG_DIR='$CFG' ./SidFpNet10Player"
+# --no-resume unless SIDFP_DRIVE_ARGS says otherwise: the copied settings name the
+# user's last tune, which the player reopens at startup, and a drive should start
+# from the same screen every time. SIDFP_DRIVE_ARGS="" starts it plain.
+tmux new-session -d -s "$S" -x "$COLS" -y "$ROWS" "cd '$APP_DIR' && SIDFP_CONFIG_DIR='$CFG' ./SidFpNet10Player ${SIDFP_DRIVE_ARGS---no-resume}"
 
 # Wait for the first paint rather than a fixed time: a cold start right after a
 # build, reading everything over a WSL /mnt mount, can take well over 4 s, and a

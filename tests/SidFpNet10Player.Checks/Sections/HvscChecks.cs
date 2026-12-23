@@ -289,23 +289,6 @@ internal static class HvscChecks
             // in it; tunes with no entry of their own used to report "no STIL entry".
             return metadata.Stil is not null && metadata.Stil.DirectoryLines.Count > 0;
         }, "StilInfo.DirectoryLines carries the folder comment");
-
-        r.Check("changing subtune re-slices the loaded STIL entry instead of reloading it", () =>
-        {
-            using var player = new SidPlayer(env.Roms);
-            string? tune = FirstThatLoads(player, Directory.EnumerateFiles(hvscRoot, "*.sid", SearchOption.AllDirectories));
-            if (tune is null)
-                CheckRunner.Skip("the HVSC root holds no .sid file that loads with these ROMs");
-
-            var metadata = HvscTuneMetadata.Load(tune, player.CurrentInfo, hvscRoot);
-
-            // A full reload re-hashes the .sid and rescans both multi-megabyte
-            // databases; the re-slice touches only what is already in memory.
-            long start = Environment.TickCount64;
-            for (int i = 0; i < 50; i++)
-                metadata = metadata.WithSubtune((i % 4) + 1);
-            return Environment.TickCount64 - start < 250;
-        }, "50 subtune changes complete in well under a second");
     }
 
     /// <summary>

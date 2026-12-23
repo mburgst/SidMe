@@ -81,6 +81,25 @@ namespace sidfp::detail
         /// empty, checked under the same lock that clear() takes.
         bool setPlayback(bool enabled);
 
+        /// Turns playback on at <paramref name="sample"/>, aligned to a frame and
+        /// clamped to what has been rendered: the handover from live playback.
+        /// With <paramref name="claim"/>, only if this call is the one that clears
+        /// it, under the same lock as the switch. False when the cache is empty
+        /// or the claim was already taken.
+        bool takeOverAt(uint64_t sample, std::atomic<bool>* claim = nullptr);
+
+        /// How many samples have been rendered so far, how many the render is
+        /// for, and whether more are coming: false once the render is complete
+        /// or has stopped. Read under one lock, so a render that ends in between
+        /// cannot pair a stale count with "no more".
+        struct Extent
+        {
+            uint64_t samples;
+            uint64_t target;
+            bool growing;
+        };
+        Extent extent() const;
+
         /// Device-callback side. Copies scaled samples into out and advances the
         /// cursor; anything not written is left for the caller's silence. When
         /// every rendered sample has been played and no more are coming, clears

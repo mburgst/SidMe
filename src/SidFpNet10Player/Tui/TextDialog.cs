@@ -7,12 +7,17 @@ internal static class TextDialog
 {
     private const int FirstTextRow = 4;
 
-    /// <summary>Shows the lines until the user presses Esc, Q or I.</summary>
-    public static void Show(string title, IReadOnlyList<string> lines)
+    /// <summary>
+    /// Shows the lines until the user presses Esc, Q, Enter, or one of the keys that
+    /// open a text screen (I, L, F1, ?). With <paramref name="host"/>, playback goes
+    /// on being watched meanwhile. <paramref name="startAtEnd"/> opens on the last
+    /// page, for the message log.
+    /// </summary>
+    public static void Show(string title, IReadOnlyList<string> lines, IDialogHost? host = null, bool startAtEnd = false)
     {
-        int scroll = 0;
+        int scroll = startAtEnd ? int.MaxValue : 0;
 
-        Console.Clear();
+        Screen.Clear();
         ResizeTracker resize = ResizeTracker.Start();
 
         while (true)
@@ -23,7 +28,7 @@ internal static class TextDialog
             scroll = Math.Clamp(scroll, 0, lastScroll);
 
             if (resize.Changed())
-                Console.Clear();
+                Screen.Clear();
 
             Screen.Banner(title);
 
@@ -33,7 +38,13 @@ internal static class TextDialog
 
             Screen.WriteAt(Math.Max(0, Console.WindowHeight - 2), "Keys    ↑/↓ scroll   PgUp/PgDn page   Home/End   Esc close", ConsoleTheme.Dim);
 
-            switch (Console.ReadKey(intercept: true).Key)
+            if (DialogInput.ReadKey(host) is not ConsoleKeyInfo key)
+                continue;
+
+            if (Closes(key))
+                return;
+
+            switch (key.Key)
             {
                 case ConsoleKey.UpArrow:
                     scroll = Math.Max(0, scroll - 1);
@@ -53,13 +64,14 @@ internal static class TextDialog
                 case ConsoleKey.End:
                     scroll = lastScroll;
                     break;
-                case ConsoleKey.Escape:
-                case ConsoleKey.Q:
-                case ConsoleKey.I:
-                    return;
             }
         }
     }
+
+    /// <summary>The keys that close a text screen: the usual ones, and each key that opens one.</summary>
+    internal static bool Closes(ConsoleKeyInfo key) =>
+        key.Key is ConsoleKey.Escape or ConsoleKey.Q or ConsoleKey.Enter or ConsoleKey.I or ConsoleKey.L or ConsoleKey.F1
+        || key.KeyChar == '?';
 
     /// <summary>
     /// Word-wraps each line to <paramref name="width"/> terminal columns, splitting

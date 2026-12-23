@@ -1,7 +1,14 @@
 #include "audio_output.h"
 
+#include <atomic>
 #include <chrono>
+#include <cstdarg>
+#include <initializer_list>
 #include <mutex>
+
+#if !defined(_WIN32)
+#include <dlfcn.h>
+#endif
 
 // Declarations only; miniaudio_impl.c is the one translation unit that
 // compiles the implementation.
@@ -22,6 +29,86 @@ namespace sidfp::detail
         // pa_context); keeping the ma_context only saves reloading libpulse and the
         // context-level connect.
         constexpr auto PulseReopenAfterIdle = std::chrono::seconds(3);
+
+#if !defined(_WIN32)
+        // alsa-lib and JACK report every failed probe on stderr, which is the
+        // TUI's terminal. With no sound server, each start from the stopped state
+        // tries every backend again, and they printed some twenty lines over the
+        // screen, scrolling it; the last column, which no row write reaches, kept
+        // the rest. miniaudio loads both at run time and installs no handler, so
+        // these are installed just before either backend is tried: a PulseAudio
+        // or PipeWire setup never gets that far, and never loads either library.
+        // Each library stays open for good, because the handler lives in its
+        // globals and must outlast miniaudio's own dlclose. One gap is left on
+        // purpose: an ALSA configuration that routes the default device to JACK
+        // loads libjack through alsa-plugins during the ALSA probe, and with no
+        // JACK server running it can print once before the JACK probe silences
+        // it. Closing that would load libjack on every ALSA probe.
+        void quietAlsaError(const char*, int, const char*, int, const char*, ...) {}
+        void quietAlsaLog(int, int, const char*, int, const char*, int, const char*, va_list) {}
+        void quietJack(const char*) {}
+
+        /// The first of the names that loads, in miniaudio's own order, so both
+        /// end up with the same library.
+        void* openLibrary(std::initializer_list<const char*> names)
+        {
+            for (const char* name : names)
+            {
+                if (void* library = dlopen(name, RTLD_NOW | RTLD_LOCAL))
+                    return library;
+            }
+            return nullptr;
+        }
+
+        template <typename Function>
+        Function findSymbol(void* library, const char* name)
+        {
+            return reinterpret_cast<Function>(dlsym(library, name));
+        }
+
+        void quietBackendProbe(ma_backend backend)
+        {
+            static std::once_flag alsaOnce;
+            static std::once_flag jackOnce;
+            if (backend == ma_backend_alsa)
+            {
+                std::call_once(alsaOnce, [] {
+                    void* alsa = openLibrary({"libasound.so.2", "libasound.so"});
+                    if (alsa == nullptr)
+                        return;
+
+                    // The handler every alsa-lib has, which plugins built against
+                    // older headers still call directly...
+                    using ErrorHandler = void (*)(const char*, int, const char*, int, const char*, ...);
+                    if (auto set = findSymbol<int (*)(ErrorHandler)>(alsa, "snd_lib_error_set_handler"))
+                        set(&quietAlsaError);
+
+                    // ...and the logger that alsa-lib 1.2.15 put in front of it.
+                    using LogHandler = void (*)(int, int, const char*, int, const char*, int, const char*, va_list);
+                    if (auto set = findSymbol<LogHandler (*)(LogHandler)>(alsa, "snd_lib_log_set_handler"))
+                        set(&quietAlsaLog);
+                });
+            }
+            else if (backend == ma_backend_jack)
+            {
+                std::call_once(jackOnce, [] {
+                    void* jack = openLibrary({"libjack.so", "libjack.so.0"});
+                    if (jack == nullptr)
+                        return;
+
+                    using SetFunction = void (*)(void (*)(const char*));
+                    if (auto set = findSymbol<SetFunction>(jack, "jack_set_error_function"))
+                        set(&quietJack);
+                    if (auto set = findSymbol<SetFunction>(jack, "jack_set_info_function"))
+                        set(&quietJack);
+                });
+            }
+        }
+#else
+        // Windows has no ALSA, and miniaudio reaches JACK there only after
+        // WASAPI, DirectSound and WinMM have all failed to come up.
+        void quietBackendProbe(ma_backend) {}
+#endif
     }
 
     struct AudioOutput::Device
@@ -40,6 +127,9 @@ namespace sidfp::detail
         // ma_device_uninit, so this lives on the heap at a fixed address.
         ma_device device{};
         bool initialized = false;
+        // The backend of the last device opened, for backendName() without the
+        // lock: -1 before the first.
+        std::atomic<int> openedBackend{-1};
         // When the stream last stopped playing, or was opened. Moves only on a
         // real started-to-stopped transition: the bridge calls stop() on an idle
         // device before every load, and that must not hide minutes of idling.
@@ -70,6 +160,8 @@ namespace sidfp::detail
             const ma_result result = ma_device_init(&context, &config, &device);
             initialized = result == MA_SUCCESS;
             idleSince = std::chrono::steady_clock::now();
+            if (initialized)
+                openedBackend.store(static_cast<int>(context.backend), std::memory_order_release);
             return result;
         }
 
@@ -92,6 +184,7 @@ namespace sidfp::detail
                 if (backend == ma_backend_custom)
                     continue;
 
+                quietBackendProbe(backend);
                 if (ma_context_init(&backend, 1, nullptr, &context) != MA_SUCCESS)
                     continue;
 
@@ -149,6 +242,12 @@ namespace sidfp::detail
     AudioOutput::~AudioOutput()
     {
         uninit();
+    }
+
+    const char* AudioOutput::backendName() const
+    {
+        const int backend = device_ ? device_->openedBackend.load(std::memory_order_acquire) : -1;
+        return backend < 0 ? "none" : ma_get_backend_name(static_cast<ma_backend>(backend));
     }
 
     int AudioOutput::init(const AudioFormat& format, Callback callback, void* user)

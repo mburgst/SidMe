@@ -34,14 +34,15 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             autoconf automake libtool pkg-config xa65 ninja-build
 
-      # The two library refs are pinned inside the bootstrap script, so keying the
-      # cache on that script invalidates it exactly when the pins move.
+      # The two library refs are pinned in scripts/lib/sidfp-deps.sh, which the
+      # bootstrap script sources, so keying the cache on both invalidates it
+      # exactly when the pins or the build steps change.
       - name: Cache libsidplayfp and libresidfp
         id: sidfp-cache
         uses: actions/cache@v6
         with:
           path: ~/.local/sidfp
-          key: sidfp-${{ runner.os }}-${{ hashFiles('scripts/bootstrap-libsidplayfp-unix.sh') }}
+          key: sidfp-${{ runner.os }}-${{ hashFiles('scripts/bootstrap-libsidplayfp-unix.sh', 'scripts/lib/sidfp-deps.sh') }}
 
       - name: Build libsidplayfp and libresidfp
         if: steps.sidfp-cache.outputs.cache-hit != 'true'

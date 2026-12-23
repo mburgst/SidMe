@@ -5,6 +5,9 @@ namespace SidFpNet10Player.App;
 
 internal static class Startup
 {
+    /// <summary>The routine first status, which a tune reopened at startup replaces; a warning it does not.</summary>
+    internal static string LoadedMessage => $"Config loaded from {AppConfigStore.ConfigPath}.";
+
     /// <summary>
     /// Loads the configuration, creates the native player and applies the saved
     /// settings, falling back to defaults when the bridge rejects them. Throws only
@@ -49,7 +52,7 @@ internal static class Startup
         try
         {
             player.ApplySettings(config.Playback);
-            return (session, warning ?? $"Config loaded from {AppConfigStore.ConfigPath}.", null);
+            return (session, warning ?? LoadedMessage, null);
         }
         catch (Exception ex)
         {

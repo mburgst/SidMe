@@ -23,12 +23,72 @@ internal static class SettingsChecks
         {
             player.LoadSidFile(env.TunePath);
 
-            r.Check("a fresh bridge reports ReSIDfpBuilder's own defaults", () =>
+            r.Check("a fresh bridge's defaults are the app's defaults, field for field", () =>
             {
-                SidPlaybackSettings s = player.Settings;
-                return s.DacLeakage == 1.0 && s.Offset6581 == 1.0 && s.DcbRes == 0.0
-                    && s.Caps6581 == 0 && s.NoiseLevel == 5;
-            }, "DacLeakage 1.0, Offset6581 1.0, DcbRes 0.0, 470pF caps and noise level 5, matching libsidplayfp and libresidfp");
+                // The bridge's defaultSettings and the managed initializers are written
+                // twice, in two languages; a setting added to one only would start out
+                // different in a settings.json than in a fresh bridge.
+                SidPlaybackSettings native = player.Settings;
+                var managed = new SidPlaybackSettings();
+                foreach (var property in typeof(SidPlaybackSettings).GetProperties())
+                {
+                    if (!Equals(property.GetValue(native), property.GetValue(managed)))
+                        Console.WriteLine($"          {property.Name}: bridge {property.GetValue(native)}, app {property.GetValue(managed)}");
+                }
+                return native == managed && native.DacLeakage == 1.0 && native.NoiseLevel == 5;
+            }, "the two compare equal, with ReSIDfpBuilder's DAC leakage 1.0 and libresidfp's noise level 5 among them");
+
+            r.Check("every option the config screen can change reaches the bridge and comes back", () =>
+            {
+                // The round trip used to cover 6 of the 20 fields: a mapping lost in
+                // ToNative or FromNative for any other, the engine or the SID model say,
+                // passed. One step of every row, compared as a whole record.
+                using var bare = new SidPlayer(env.Roms);
+                var defaults = new SidPlaybackSettings();
+                bool ok = true;
+                foreach (var option in ConfigOptions.All)
+                {
+                    SidPlaybackSettings changed = option.Change(defaults, +1);
+                    if (changed == defaults)
+                        changed = option.Change(defaults, -1);
+                    bare.ApplySettings(changed);
+                    if (bare.Settings != SidPlaybackSettings.Normalize(changed))
+                    {
+                        Console.WriteLine($"          {option.Label} did not come back as set");
+                        ok = false;
+                    }
+                }
+                return ok;
+            }, "for each of the 20 rows, the settings read back from the bridge equal the ones applied");
+
+            r.Check("the bridge clamps what it is given itself, noise level 0 included", () =>
+            {
+                // The app normalises before it hands anything over, so the bridge's own
+                // clamps were never reached by a check; emptying them passed. They are
+                // what stands between noise level 0 and libresidfp's shift by -1.
+                using var bare = new SidPlayer(env.Roms);
+                NativeSidSettings raw = new SidPlaybackSettings().ToNative();
+                raw.NoiseLevel = 0;
+                raw.Caps6581 = 9;
+                raw.CombinedWaveformsStrength = -3;
+                raw.DacLeakage = 7.5;
+                raw.PowerOnDelay = 99999;
+                raw.EmulationEngine = 5;
+                raw.DefaultC64Model = 12;
+                if (SidFpNative.sidfp_set_settings(bare.NativeHandle, in raw) < 0
+                    || SidFpNative.sidfp_get_settings(bare.NativeHandle, out NativeSidSettings back) < 0)
+                    return false;
+
+                raw.NoiseLevel = 42;
+                if (SidFpNative.sidfp_set_settings(bare.NativeHandle, in raw) < 0
+                    || SidFpNative.sidfp_get_settings(bare.NativeHandle, out NativeSidSettings high) < 0)
+                    return false;
+
+                Console.WriteLine($"          noise {back.NoiseLevel} and {high.NoiseLevel}, caps {back.Caps6581}, waveforms {back.CombinedWaveformsStrength}, leakage {back.DacLeakage}, delay {back.PowerOnDelay}, engine {back.EmulationEngine}, C64 {back.DefaultC64Model}");
+                return back.NoiseLevel == 1 && high.NoiseLevel == 8 && back.Caps6581 == 2 && back.CombinedWaveformsStrength == 0
+                    && back.DacLeakage == 1.0 && back.PowerOnDelay == SidPlaybackSettings.MaxPowerOnDelay
+                    && back.EmulationEngine == 1 && back.DefaultC64Model == 4;
+            }, "noise 0 and 42 come back as 1 and 8, and every other out-of-range value at its nearest bound");
 
             r.Check("settings round-trip through the native bridge unchanged", () =>
             {
@@ -69,8 +129,6 @@ internal static class SettingsChecks
                 // libresidfp 1.3 replaced the dithering with a high-passed noise floor.
                 // A silent tune leaves the noise as the whole output, so the top level
                 // has to be far louder than the bottom one.
-                if (!SidPlayer.HasReSidFp32Tunables)
-                    CheckRunner.Skip("the bridge was built without the libsidplayfp 3.2 tunables");
                 (double quiet, double quietMean) = RenderSpread(env, Fixtures.SilentPsid(), s => s with { NoiseLevel = 1 }, "noise-1");
                 (double loud, double loudMean) = RenderSpread(env, Fixtures.SilentPsid(), s => s with { NoiseLevel = 8 }, "noise-8");
                 Console.WriteLine($"          spread of a silent tune at noise level 1: {quiet:0.00} (mean {quietMean:0.00}), at 8: {loud:0.00} (mean {loudMean:0.00})");
@@ -81,8 +139,6 @@ internal static class SettingsChecks
             {
                 // A filtered note on a forced 6581: the caps set where the filter cuts
                 // off, so each of the three has to come out at a different level.
-                if (!SidPlayer.HasReSidFp32Tunables)
-                    CheckRunner.Skip("the bridge was built without the libsidplayfp 3.2 tunables");
                 double[] level = [.. new[] { 0, 1, 2 }.Select(caps => RenderSpread(env, Fixtures.FilteredPsid(),
                     s => s with { DefaultSidModel = 0, ForceSidModel = true, Caps6581 = caps }, $"caps-{caps}").Spread)];
                 Console.WriteLine($"          spread of a filtered 6581 note with 470pF: {level[0]:0}, 2200pF: {level[1]:0}, 330pF: {level[2]:0}");

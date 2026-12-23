@@ -73,6 +73,9 @@ namespace sidfp::detail
         copyText(target.effectiveSidModel2, installed > 1 ? modelToString(playerInfo.sidModel(1)) : "-");
         copyText(target.effectiveSidModel3, installed > 2 ? modelToString(playerInfo.sidModel(2)) : "-");
 
+        // Only PSID v5 files carry one; 0 otherwise.
+        target.songLengthMs = info.songLength(info.currentSong());
+
         copyText(target.speed, playerInfo.speedString());
         copyText(target.kernalRom, playerInfo.kernalDesc());
         copyText(target.basicRom, playerInfo.basicDesc());

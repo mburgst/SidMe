@@ -161,6 +161,159 @@ internal static class AppChecks
             }
         }, "a.sid, b.SID and c.Sid are listed once each, d.txt is not");
 
+        r.Check("the browser filters a folder by every word typed, in any order and case, and starts on a given entry", () =>
+        {
+            // A folder of 1,298 tunes took about 60 PgDn presses to cross, and the
+            // highlight always started at the top, never on the tune playing.
+            string dir = Directory.CreateTempSubdirectory("sidfp-filter-").FullName;
+            try
+            {
+                Directory.CreateDirectory(Path.Combine(dir, "Last_Ninja_Remix"));
+                foreach (string name in new[] { "Last_Ninja_2.sid", "Commando.sid", "Ninja_Spirit.SID", "notes.txt" })
+                    File.WriteAllBytes(Path.Combine(dir, name), []);
+
+                List<FileBrowser.Entry> all = FileBrowser.BuildEntries(dir, FileBrowser.BrowseMode.Sid());
+                static string[] Names(IEnumerable<FileBrowser.Entry> list) => list.Select(e => e.Text).ToArray();
+                List<FileBrowser.Entry> lastNinja = FileBrowser.Filter(all, "ninja LAST");
+                List<FileBrowser.Entry> everything = FileBrowser.Filter(all, "");
+                List<FileBrowser.Entry> none = FileBrowser.Filter(all, "hubbard");
+                string line = FileBrowser.FilterLine("ninja LAST", lastNinja, all);
+
+                int onTune = FileBrowser.HighlightIndex(all, Path.Combine(dir, "Commando.sid"));
+                int otherCase = FileBrowser.HighlightIndex(all, Path.Combine(dir, "COMMANDO.SID"));
+                int onFolder = FileBrowser.HighlightIndex(all, Path.Combine(dir, "Last_Ninja_Remix"));
+                int missing = FileBrowser.HighlightIndex(all, Path.Combine(dir, "gone.sid"));
+                Console.WriteLine($"          {line}");
+                return Names(lastNinja).SequenceEqual(["Last_Ninja_Remix", "Last_Ninja_2.sid"])
+                    && Names(everything).SequenceEqual(["Last_Ninja_Remix", "Commando.sid", "Last_Ninja_2.sid", "Ninja_Spirit.SID"])
+                    && none.Count == 1 && none[0].Kind == FileBrowser.EntryKind.Notice
+                    && line.Contains("2 of 4", StringComparison.Ordinal)
+                    && all[onTune].Text == "Commando.sid" && otherCase == onTune
+                    && all[onFolder].Text == "Last_Ninja_Remix" && missing == 0;
+            }
+            finally
+            {
+                try { Directory.Delete(dir, recursive: true); } catch { /* best effort */ }
+            }
+        }, "\"ninja LAST\" finds the folder and Last_Ninja_2.sid, no fixed entries or drives while filtering, the highlight lands on the tune in any case");
+
+        r.Check("the command line names a tune to play, a folder to browse, or nothing, and refuses what makes no sense", () =>
+        {
+            // Program.cs never read its arguments: "Open with", a file association and
+            // a .sid dropped on the executable all opened an empty player.
+            string dir = Path.Combine(env.Scratch, "args");
+            Directory.CreateDirectory(dir);
+            string tune = Path.Combine(dir, "Commando.sid");
+            File.WriteAllBytes(tune, []);
+
+            static string Show(StartRequest request) => request switch
+            {
+                StartRequest.PlayFile f => $"play {Path.GetFileName(f.Path)} {f.Subtune}",
+                StartRequest.BrowseFolder b => $"browse {Path.GetFileName(b.Path)}",
+                StartRequest.ShowUsage u => $"usage {u.Problem}",
+                _ => request.GetType().Name,
+            };
+            string[] got =
+            [
+                Show(StartupArgs.Parse([], dir)),
+                Show(StartupArgs.Parse(["--no-resume"], dir)),
+                Show(StartupArgs.Parse([tune], dir)),
+                Show(StartupArgs.Parse(["Commando.sid", "--subtune", "3"], dir)),
+                Show(StartupArgs.Parse([dir], env.Scratch)),
+                Show(StartupArgs.Parse(["--help"], dir)),
+                Show(StartupArgs.Parse(["--subtune", "0", tune], dir)),
+                Show(StartupArgs.Parse(["--subtune", "2"], dir)),
+                Show(StartupArgs.Parse(["--subtune", "2", dir], dir)),
+                Show(StartupArgs.Parse(["--bogus"], dir)),
+                Show(StartupArgs.Parse([tune, tune], dir)),
+                Show(StartupArgs.Parse(["missing.sid"], dir)),
+            ];
+            got.ToList().ForEach(g => Console.WriteLine($"          {g}"));
+            return got.SequenceEqual(
+            [
+                "Resume", "Nothing", "play Commando.sid 0", "play Commando.sid 3", "browse args", "usage ",
+                "usage --subtune takes a number from 1.", "usage --subtune needs a file.", "usage --subtune needs a file, not a folder.",
+                "usage Unknown option --bogus.", "usage Give at most one file or folder.", "usage Not found: missing.sid",
+            ]);
+        }, "resume by default, --no-resume, a file (relative too) at a subtune, a folder, --help, and each mistake named");
+
+        r.Check("the HVSC search finds any words in any order, file names first, and is rebuilt when the database changes", () =>
+        {
+            // 61,157 tunes, and reaching one meant knowing the composer's folder.
+            string[] paths =
+            [
+                "/DEMOS/A-F/Commando_Tribute.sid",
+                "/MUSICIANS/H/Hubbard_Rob/Commando.sid",
+                "/MUSICIANS/H/Hubbard_Rob/Delta.sid",
+                "/MUSICIANS/C/Commando_Fans/Hubbard_Rob_Medley.sid",
+            ];
+            var list = new HvscPathList(paths);
+            (List<string> delta, int deltaTotal) = list.Find("DELTA hubbard", 10);
+            (List<string> commando, int commandoTotal) = list.Find("commando", 10);
+            (List<string> capped, int cappedTotal) = list.Find("", 2);
+            (List<string> none, _) = list.Find("nothing here", 10);
+
+            // Through the real index, from a Songlengths.md5 that then changes.
+            (string root, string[] _) = Fixtures.ShortTuneCollection(env.Scratch, "search", ["A.sid", "B.sid"], songs: 1, length: "0:30");
+            string database = Path.Combine(root, "DOCUMENTS", "Songlengths.md5");
+            HvscPathList first = HvscDatabaseIndex.GetPathList(database);
+            bool same = ReferenceEquals(first, HvscDatabaseIndex.GetPathList(database)) && HvscDatabaseIndex.PathListIsBuilt(database);
+            string text = File.ReadAllText(database);
+            File.WriteAllText(database, text + "; /MUSICIANS/T/C.sid\n0123456789abcdef0123456789abcdef=0:30\n");
+            File.SetLastWriteTimeUtc(database, DateTime.UtcNow.AddSeconds(5));
+            HvscPathList second = HvscDatabaseIndex.GetPathList(database);
+            (List<string> c, _) = second.Find("/C.sid", 10);
+            (List<FileBrowser.Entry> entries, string count) = SearchScreen.Search(first, "T/B");
+            (List<FileBrowser.Entry> noEntries, string noCount) = SearchScreen.Search(first, "zzz");
+
+            Console.WriteLine($"          {string.Join(", ", commando)}");
+            Console.WriteLine($"          {count} / {noCount}");
+            return delta.SequenceEqual(["/MUSICIANS/H/Hubbard_Rob/Delta.sid"]) && deltaTotal == 1
+                && commando.SequenceEqual([paths[0], paths[1], paths[3]]) && commandoTotal == 3
+                && capped.Count == 2 && cappedTotal == 4 && none.Count == 0
+                && same && first.Count == 2 && second.Count == 3 && c.SequenceEqual(["/MUSICIANS/T/C.sid"])
+                && entries.Count == 1 && entries[0].Path == "/MUSICIANS/T/B.sid" && count == "1 tune matches"
+                && noEntries.Count == 1 && noEntries[0].Kind == FileBrowser.EntryKind.Notice && noCount == "0 tunes match";
+        }, "\"DELTA hubbard\" finds Delta.sid; name matches come before folder matches; the count is capped; a changed database is read again");
+
+        r.Check("the State row shows the subtune, once a tune has more than one", () =>
+        {
+            // N, P and auto-advance changed it, and no row an 80x24 window reaches said so.
+            SidTuneInfo multi = SidTuneInfo.Empty with { Songs = 5, CurrentSong = 2 };
+            SidTuneInfo single = SidTuneInfo.Empty with { Songs = 1, CurrentSong = 1 };
+            return MainScreen.StateText(hasTune: true, playing: true, single, autoAdvance: true, hasLength: true, PlayOrders.ShuffleHvsc) == "Playing, auto-advance on, shuffle HVSC"
+                && MainScreen.StateText(hasTune: true, playing: true, multi, autoAdvance: true, hasLength: true) == "Playing song 2/5, auto-advance on"
+                && MainScreen.StateText(hasTune: true, playing: false, multi, autoAdvance: false, hasLength: false) == "Stopped/Paused song 2/5, auto-advance off"
+                && MainScreen.StateText(hasTune: true, playing: true, single, autoAdvance: true, hasLength: true) == "Playing, auto-advance on"
+                && MainScreen.StateText(hasTune: false, playing: false, SidTuneInfo.Empty, autoAdvance: true, hasLength: false) == "No tune, auto-advance on";
+        }, "\"Playing song 2/5\" with five subtunes, nothing extra with one or none");
+
+        r.Check("a path is found in a listing exactly before it is found in another letter case", () =>
+        {
+            string root = Path.GetFullPath(Path.Combine(env.Scratch, "index-of"));
+            string[] listing = [Path.Combine(root, "A.sid"), Path.Combine(root, "a.sid"), Path.Combine(root, "b.sid")];
+            return Paths.IndexOf(listing, Path.Combine(root, "a.sid")) == 1
+                && Paths.IndexOf(listing, Path.Combine(root, "B.SID")) == 2
+                && Paths.IndexOf(listing, Path.Combine(root, "c.sid")) == -1
+                && Paths.IndexOf([null, "", Path.Combine(root, "b.sid")], Path.Combine(root, "b.sid")) == 2;
+        }, "a.sid matches a.sid, not A.sid; B.SID falls back to b.sid; blank entries are skipped");
+
+        r.Check("the message log keeps the last 200 messages, errors marked, a repeat as one entry", () =>
+        {
+            // The status had a single slot: a WAV path or an error from a minute ago
+            // was gone with the next auto-advance.
+            var status = new StatusLine();
+            for (int i = 0; i < StatusLine.HistoryLimit + 50; i++)
+                status.Set($"message {i}");
+            status.Set($"message {StatusLine.HistoryLimit + 49}");
+            status.Fail(new InvalidOperationException("boom"));
+            status.Set(null);
+            IReadOnlyList<StatusLine.Entry> log = status.History;
+            return log.Count == StatusLine.HistoryLimit
+                && log[0].Text == "message 51" && log[^2].Text == $"message {StatusLine.HistoryLimit + 49}"
+                && log[^1] is { Text: "boom", IsError: true };
+        }, "200 entries from message 51, the repeated last message once, the error last");
+
         r.Check("ROMs are found in any letter case, in priority order, and only at their exact size", () =>
         {
             // The old list probed exact spellings, so "Kernal.bin" was missed on Linux.
@@ -252,6 +405,47 @@ internal static class AppChecks
                 && (cache with { PlayingFromCache = true }).ToShortString() == "complete, cache-play at 01:10, rendered 02:00/02:00";
         }, "\"Tune.sid  in music/deep\", and \"cache-play at 01:10\" only while the cache plays");
 
+        r.Check("the Audio row says playback is silent in the room it has, 80 columns included", () =>
+        {
+            // At 80 columns the null backend's note was cut to "playing silentl".
+            int room80 = 80 - 1 - Screen.KeyWidth;
+            string narrow = MainScreen.AudioText(48000, stereo: true, volume: 1.5f, "Null", room80);
+            string middle = MainScreen.AudioText(48000, stereo: true, volume: 1.0f, "Null", 104 - 1 - Screen.KeyWidth);
+            string wide = MainScreen.AudioText(48000, stereo: true, volume: 1.0f, "Null", 200 - 1 - Screen.KeyWidth);
+            string device = MainScreen.AudioText(44100, stereo: false, volume: 0.05f, "WASAPI", room80);
+            Console.WriteLine($"          {narrow}");
+            return narrow == "48000 Hz, stereo, volume 150%, no audio device, silent" && narrow.Length <= room80
+                && middle.EndsWith("(Space twice or a load retries)", StringComparison.Ordinal)
+                && wide.EndsWith("(Space twice or the next load tries again)", StringComparison.Ordinal)
+                && device == "44100 Hz, mono, volume 5%, WASAPI";
+        }, "\"no audio device, silent\" at 80 columns, the hint to retry where it fits, a real backend by name");
+
+        r.Check("the bottom row is blanked only below every row a paint writes", () =>
+            // At 17 rows the tune information's Title is there, and was blanked over it.
+            !MainScreen.BottomRowFree(15) && !MainScreen.BottomRowFree(16) && !MainScreen.BottomRowFree(17)
+            && MainScreen.BottomRowFree(18) && MainScreen.BottomRowFree(25) && MainScreen.BottomRowFree(50),
+            "not at 15 to 17 rows, where the keys or the Title are; from 18 rows on");
+
+        r.Check("the HVSC row looks for the root again after a dialog, so re-selecting it once it exists drops \"[not found]\"", () =>
+        {
+            // The row is worked out only when the root or the tune changes, and H
+            // returning the same folder changed neither: a collection extracted to the
+            // suggested default stayed "[not found]" until another file was loaded.
+            string root = Path.Combine(env.Scratch, "hvsc-later");
+            if (Directory.Exists(root))
+                Directory.Delete(root, recursive: true);
+            using var session = new PlayerSession(new SidPlayer(env.Roms), new AppConfiguration { HvscRootFolder = root }, env.Roms);
+            var screen = new MainScreen();
+            string before = screen.HvscRootText(session);
+            Directory.CreateDirectory(root);
+            string beforeDialog = screen.HvscRootText(session);
+            screen.Invalidate(clear: true);   // how every dialog, H's selector included, comes back
+            string after = screen.HvscRootText(session);
+            Console.WriteLine($"          {before}  ->  {after}");
+            return before.EndsWith("[not found]", StringComparison.Ordinal) && beforeDialog == before
+                && !after.Contains("[not found]", StringComparison.Ordinal);
+        }, "\"[not found]\" while the folder is missing, kept until a dialog, then the folder alone");
+
         r.Check("text is measured in terminal columns, so a row of wide characters cannot wrap", () =>
             TextColumns.Width("abc") == 3 && TextColumns.Width("日本語") == 6
             && TextColumns.Width("e\u0301") == 1 && TextColumns.Width("\U0001F3B5") == 2
@@ -327,8 +521,11 @@ internal static class AppChecks
         {
             // The bridge discards the cache on both. Only a load restarted it, so right
             // after N, P or C, cache mode and seeking failed on a cache that had been ready.
+            // Two subtunes: N on a tune with one changes nothing, by design.
+            string twoSongs = Path.Combine(env.Scratch, "two-songs.sid");
+            File.WriteAllBytes(twoSongs, Fixtures.AudiblePsid());
             using var session = new PlayerSession(new SidPlayer(env.Roms), new AppConfiguration(), env.Roms);
-            session.LoadTune(env.TunePath);
+            session.LoadTune(twoSongs);
             bool afterLoad = session.Player.CacheInfo.Enabled;
 
             session.StepSubtune(+1);
@@ -345,9 +542,11 @@ internal static class AppChecks
         {
             // The loop re-baselines its render watcher when this moves. Moving it for
             // every command swallowed a render that finished while a dialog was open.
+            string twoSongs = Path.Combine(env.Scratch, "two-songs-generation.sid");
+            File.WriteAllBytes(twoSongs, Fixtures.AudiblePsid());
             using var session = new PlayerSession(new SidPlayer(env.Roms), new AppConfiguration(), env.Roms);
             long g0 = session.RenderGeneration;
-            session.LoadTune(env.TunePath);
+            session.LoadTune(twoSongs);
             long g1 = session.RenderGeneration;
             session.TogglePlay();
             session.AdjustVolume(+1);
@@ -517,7 +716,7 @@ internal static class AppChecks
             // A cache that started over at 0:00 has played at most this long by now,
             // so a switch that took about as long as what had been heard cannot tell
             // the two apart.
-            if (during >= heard - TimeSpan.FromMilliseconds(400))
+            if (during >= heard - TimeSpan.FromMilliseconds(50))
                 CheckRunner.Skip($"the switch took {during.TotalMilliseconds:0} ms of the {heard.TotalSeconds:0.00} s heard, so a restart would look the same");
 
             // X used to switch back to live as well, and to claim a cancel. With the
@@ -531,15 +730,105 @@ internal static class AppChecks
             string back = session.ToggleCacheSource();
             Console.WriteLine($"          heard {heard.TotalSeconds:0.00} s, the cache took over at {inCache.Position.TotalSeconds:0.00} s, read back {during.TotalMilliseconds:0} ms later");
 
+            // The bridge switches between two device blocks at the very sample being
+            // played, so only clock rounding and one device block separate the two.
             // The cache plays on while the switch is made and read back, so on a busy
-            // machine it is that much further on, and a fixed 0.4 s either way would
-            // fail a handoff that was exact.
-            bool continued = inCache.Position >= heard - TimeSpan.FromMilliseconds(400)
-                && inCache.Position <= heard + during + TimeSpan.FromMilliseconds(400);
+            // machine it is that much further on.
+            bool continued = inCache.Position >= heard - TimeSpan.FromMilliseconds(50)
+                && inCache.Position <= heard + during + TimeSpan.FromMilliseconds(50);
             return inCache.PlayingFromCache && continued
                 && x == "No PCM cache render is running." && afterX.PlayingFromCache && session.RenderGeneration == generation
                 && !session.Player.CacheInfo.PlayingFromCache && back.StartsWith("Playback source: live", StringComparison.Ordinal);
-        }, "the cache takes over within 0.4 s of what was heard, plus however long the switch took; X then changes nothing; M returns to live");
+        }, "the cache takes over within 50 ms of what was heard, plus however long the switch took; X then changes nothing; M returns to live");
+
+        r.Check("M after live playback has passed the end of a finished cache says where the cache ends, not to try again", () =>
+        {
+            // A tune without a known length prerenders three minutes and plays on. At
+            // 3:05, M said "Try again in a moment" for a cache that would never grow.
+            // A one-second length with auto-advance off stands in for that.
+            (string root, string[] tunes) = Fixtures.ShortTuneCollection(env.Scratch, "cache-short", ["A.sid"], songs: 1, length: "0:01");
+            using var session = new PlayerSession(new SidPlayer(env.Roms), new AppConfiguration { HvscRootFolder = root, AutoAdvance = false }, env.Roms);
+            session.LoadTune(tunes[0]);
+            if (!Fixtures.WaitWhileRendering(session.Player, TimeSpan.FromSeconds(60)).Complete)
+                return false;
+
+            DateTime deadline = DateTime.UtcNow.AddSeconds(30);
+            while (DateTime.UtcNow < deadline && session.Player.CurrentTime < TimeSpan.FromSeconds(1.5))
+                Thread.Sleep(20);
+
+            string message = session.ToggleCacheSource();
+            Console.WriteLine($"          at {session.Player.CurrentTime.TotalSeconds:0.0} s: {message}");
+            return message.Contains("ends at 00:01", StringComparison.Ordinal)
+                && !message.Contains("Try again", StringComparison.Ordinal)
+                && !session.Player.CacheInfo.PlayingFromCache && session.Player.IsPlaying;
+        }, "\"The PCM cache ends at 00:01, before the position being played, and renders no further.\", with live playback going on");
+
+        r.Check("quitting while a WAV export runs asks, and only Y confirms: never Esc, a repeated Q or Esc, or a key after the export ended", () =>
+        {
+            // Q and Esc share the command, and Esc also leaves every dialog. "Press Q
+            // again" took a second Esc, meant as "no" or left over from closing the
+            // info screen, and a held Q, as the answer, and the export was lost.
+            (string root, string[] tunes) = Fixtures.ShortTuneCollection(env.Scratch, "quit-export", ["A.sid"], songs: 1, length: "0:01");
+            using var session = new PlayerSession(new SidPlayer(env.Roms), new AppConfiguration { HvscRootFolder = root, AutoAdvance = false }, env.Roms);
+            session.LoadTune(tunes[0]);
+
+            // With no export, Q quits at once; the prerender of a load is no export.
+            var idle = new PlayerApp(session, null, null);
+            idle.Dispatch(ConsoleKey.Q);
+            bool quitAtOnce = idle.Quitting;
+
+            // A long render to a file in the scratch folder stands in for K, which
+            // writes to LocalAppData.
+            session.Player.StartCacheRender(TimeSpan.FromMinutes(5), Path.Combine(env.Scratch, "quit.wav"));
+            var app = new PlayerApp(session, null, null);
+            ConsoleKey[] keys = [ConsoleKey.Q, ConsoleKey.Escape, ConsoleKey.Escape, ConsoleKey.Escape, ConsoleKey.Q, ConsoleKey.Q, ConsoleKey.Spacebar];
+            var answers = new List<string?>();
+            foreach (ConsoleKey key in keys)
+            {
+                app.Dispatch(key);
+                answers.Add(app.StatusMessage);
+            }
+            bool keptOn = !app.Quitting && session.ExportInProgress is not null;
+
+            const string NotQuitting = "Not quitting; the WAV export carries on.";
+            bool Asked(string? s) => s is not null
+                && s.StartsWith("Y quits and discards the WAV export; any other key carries on. ", StringComparison.Ordinal)
+                && s.EndsWith(".wav is still being written.", StringComparison.Ordinal);
+            bool pattern = Asked(answers[0]) && answers[1] == NotQuitting
+                && Asked(answers[2]) && answers[3] == NotQuitting
+                && Asked(answers[4]) && answers[5] == NotQuitting
+                && answers[6] is "Paused." or "Playing.";
+
+            app.Dispatch(ConsoleKey.Q);
+            app.Dispatch(ConsoleKey.Y);
+            bool quitOnY = app.Quitting;
+
+            // Asked, then the export ends before the answer. Esc is still the answer
+            // "no" to the question on screen and must not quit; any other key runs
+            // as itself.
+            var lateEsc = new PlayerApp(session, null, null);
+            lateEsc.Dispatch(ConsoleKey.Q);
+            bool askedLate = Asked(lateEsc.StatusMessage);
+            session.Player.CancelCacheRender();
+            Fixtures.WaitWhileRendering(session.Player, TimeSpan.FromSeconds(30));
+            lateEsc.Dispatch(ConsoleKey.Escape);
+            string? escAfterEnd = lateEsc.StatusMessage;
+
+            session.Player.StartCacheRender(TimeSpan.FromMinutes(5), Path.Combine(env.Scratch, "quit-late.wav"));
+            var late = new PlayerApp(session, null, null);
+            late.Dispatch(ConsoleKey.Q);
+            askedLate &= Asked(late.StatusMessage);
+            session.Player.CancelCacheRender();
+            Fixtures.WaitWhileRendering(session.Player, TimeSpan.FromSeconds(30));
+            late.Dispatch(ConsoleKey.Spacebar);
+            string? afterEnd = late.StatusMessage;
+
+            answers.ForEach(a => Console.WriteLine($"          {a}"));
+            Console.WriteLine($"          Esc after the export ended: {escAfterEnd}  Space: {afterEnd}");
+            return quitAtOnce && keptOn && pattern && quitOnY && askedLate
+                && !lateEsc.Quitting && escAfterEnd == "The WAV export has ended; not quitting."
+                && afterEnd is "Paused." or "Playing." && !late.Quitting;
+        }, "asked on Q and Esc, \"Not quitting\" for the next key unless it is Y, Space playing on; Y quits; once the export has ended Space just plays");
 
         r.Check("auto-advance moves on at the HVSC length: the next subtune, then the next file, then stops", () =>
         {
@@ -662,6 +951,233 @@ internal static class AppChecks
                 && session.CurrentFile == tunes[1] && session.Player.IsPlaying;
         }, "the failure is named and B.sid plays next");
 
+        r.Check("a volume change is written a second after the last +/- press, without quitting", () =>
+        {
+            // Only quitting wrote it, so Ctrl+C, a closed window or a crash lost it.
+            using var session = new PlayerSession(new SidPlayer(env.Roms), new AppConfiguration { AutoAdvance = false }, env.Roms);
+            session.TrySaveConfig();
+            session.AdjustVolume(+1);
+            session.AdjustVolume(+1);
+            string? early = session.SaveSettledSettings();
+            float before = AppConfigStore.LoadFrom(AppConfigStore.ConfigPath).Item1.Volume;
+            Thread.Sleep(PlayerSession.SettleDelay + TimeSpan.FromMilliseconds(150));
+            string? settled = session.SaveSettledSettings();
+            float after = AppConfigStore.LoadFrom(AppConfigStore.ConfigPath).Item1.Volume;
+            Console.WriteLine($"          on disk {before} right after the presses, {after} a second later");
+            return early is null && settled is null && Math.Abs(before - 1.0f) < 1e-4 && Math.Abs(after - 1.1f) < 1e-4;
+        }, "100% on disk right after two + presses, 110% a second later");
+
+        r.Check("the help lists every command, and keys are found by character where the layout moves them", () =>
+        {
+            // '?' is Oem2 on a US layout, Shift+ß on a German one and no ConsoleKey
+            // on a Unix terminal; R was in no key hint at all.
+            using var session = new PlayerSession(new SidPlayer(env.Roms), new AppConfiguration(), env.Roms);
+            var app = new PlayerApp(session, null, null);
+            IReadOnlyList<string> help = app.HelpLines();
+            string[] labels = app.CommandLabels.ToArray();
+            string? usQuestion = app.LabelFor(new ConsoleKeyInfo('?', ConsoleKey.Oem2, shift: true, alt: false, control: false));
+            string? germanQuestion = app.LabelFor(new ConsoleKeyInfo('?', ConsoleKey.Oem4, shift: true, alt: false, control: false));
+            string? unixQuestion = app.LabelFor(new ConsoleKeyInfo('?', 0, shift: false, alt: false, control: false));
+            string? f1 = app.LabelFor(new ConsoleKeyInfo('\0', ConsoleKey.F1, shift: false, alt: false, control: false));
+            string? k = app.LabelFor(new ConsoleKeyInfo('k', ConsoleKey.K, shift: false, alt: false, control: false));
+            string? slash = app.LabelFor(new ConsoleKeyInfo('/', ConsoleKey.Divide, shift: false, alt: false, control: false));
+            string? germanSlash = app.LabelFor(new ConsoleKeyInfo('/', ConsoleKey.D7, shift: true, alt: false, control: false));
+            string? seven = app.LabelFor(new ConsoleKeyInfo('7', ConsoleKey.D7, shift: false, alt: false, control: false));
+            return labels.Length >= 20 && labels.All(label => help.Any(line => line.StartsWith($"  {label,-10} ", StringComparison.Ordinal)))
+                && labels.Contains("R") && labels.Contains("L")
+                && usQuestion == "F1 or ?" && germanQuestion == "F1 or ?" && unixQuestion == "F1 or ?" && f1 == "F1 or ?"
+                && k == "K" && slash == "F or /" && germanSlash == "F or /" && seven == "0-9"
+                && MainScreen.KeyHints.All(hint => hint.Contains("F1", StringComparison.Ordinal));
+        }, "every command's label starts a help line, ? and F1 open the help on every layout, K is still K, every hint names F1");
+
+        r.Check("a dialog's wait keeps auto-advance going, and keeps what happened for when the dialog closes", () =>
+        {
+            // Every dialog blocked in ReadKey: a song that reached its length while
+            // the browser was open played on until it closed.
+            (string root, string[] tunes) = Fixtures.ShortTuneCollection(env.Scratch, "dialog-idle", ["A.sid", "B.sid"], songs: 1, length: "0:01");
+            using var session = new PlayerSession(new SidPlayer(env.Roms), new AppConfiguration { HvscRootFolder = root }, env.Roms);
+            session.LoadTune(tunes[0]);
+            session.SyncPlaybackState();
+            var app = new PlayerApp(session, null, null);
+            DateTime deadline = DateTime.UtcNow.AddSeconds(15);
+            while (DateTime.UtcNow < deadline && session.CurrentFile == tunes[0])
+            {
+                app.IdleForChecks();
+                Thread.Sleep(40);
+            }
+            string? meanwhile = app.MeanwhileForChecks;
+            Console.WriteLine($"          {meanwhile}");
+            return session.CurrentFile == tunes[1] && meanwhile is not null
+                && meanwhile.Contains("End of song", StringComparison.Ordinal) && meanwhile.Contains("B.sid", StringComparison.Ordinal);
+        }, "B.sid loads from the wait at A.sid's length, and \"End of song ... Now B.sid.\" is kept for the status");
+
+        r.Check("the last tune and subtune are reopened at startup, paused, and a subtune it no longer has falls back", () =>
+        {
+            // Every load saved the tune, but the player opened on "No tune", and the
+            // subtune was kept nowhere.
+            (string root, string[] tunes) = Fixtures.ShortTuneCollection(env.Scratch, "resume", ["A.sid"], songs: 3, length: "0:30");
+            using var session = new PlayerSession(new SidPlayer(env.Roms),
+                new AppConfiguration { HvscRootFolder = root, LastSidFile = tunes[0], LastSubtune = 2 }, env.Roms);
+            var app = new PlayerApp(session, Startup.LoadedMessage, null);
+            app.RunStart(new StartRequest.Resume());
+            string reopened = app.StatusMessage ?? "";
+            bool atTwo = session.Player.CurrentInfo.CurrentSong == 2 && !session.Player.IsPlaying && session.CurrentFile == tunes[0];
+
+            using var other = new PlayerSession(new SidPlayer(env.Roms),
+                new AppConfiguration { HvscRootFolder = root, LastSidFile = tunes[0], LastSubtune = 9 }, env.Roms);
+            var fallback = new PlayerApp(other, "settings.json could not be parsed.", null);
+            fallback.RunStart(new StartRequest.Resume());
+            string fellBack = fallback.StatusMessage ?? "";
+
+            using var played = new PlayerSession(new SidPlayer(env.Roms), new AppConfiguration { HvscRootFolder = root }, env.Roms);
+            new PlayerApp(played, null, null).RunStart(new StartRequest.PlayFile(tunes[0], 3));
+
+            Console.WriteLine($"          {reopened}");
+            Console.WriteLine($"          {fellBack}");
+            return atTwo && reopened.StartsWith("Reopened A.sid, subtune 2 of 3. Space plays.", StringComparison.Ordinal)
+                && !reopened.Contains("Config loaded", StringComparison.Ordinal)
+                && other.Player.CurrentInfo.CurrentSong == 1 && fellBack.Contains("subtune 1 of 3", StringComparison.Ordinal)
+                && fellBack.EndsWith("settings.json could not be parsed.", StringComparison.Ordinal)
+                && played.Player.CurrentInfo.CurrentSong == 3 && played.Player.IsPlaying;
+        }, "subtune 2 of 3, not playing, in place of \"Config loaded\"; subtune 9 of 3 opens song 1 and keeps a startup warning; a tune given on the command line plays from its subtune");
+
+        r.Check("the subtune is written a second after N, P or auto-advance change it, for the next start", () =>
+        {
+            (string root, string[] tunes) = Fixtures.ShortTuneCollection(env.Scratch, "subtune-save", ["A.sid"], songs: 3, length: "0:30");
+            using var session = new PlayerSession(new SidPlayer(env.Roms), new AppConfiguration { HvscRootFolder = root, AutoAdvance = false }, env.Roms);
+            session.LoadTune(tunes[0]);
+            session.StepSubtune(+1);
+            session.StepSubtune(+1);
+            string? early = session.SaveSettledSettings();
+            int before = AppConfigStore.LoadFrom(AppConfigStore.ConfigPath).Item1.LastSubtune;
+            Thread.Sleep(PlayerSession.SettleDelay + TimeSpan.FromMilliseconds(150));
+            string? settled = session.SaveSettledSettings();
+            int after = AppConfigStore.LoadFrom(AppConfigStore.ConfigPath).Item1.LastSubtune;
+            Console.WriteLine($"          on disk {before} right after N N, {after} a second later");
+            return early is null && settled is null && before == 1 && after == 3;
+        }, "subtune 1 on disk right after the load and two N presses, 3 a second later");
+
+        r.Check("a subtune can be picked by number: at once below 10 subtunes, with a second digit from there", () =>
+        {
+            // Subtune 14 of a game file took 13 presses of N, each resetting the engine.
+            (string root, string[] tunes) = Fixtures.ShortTuneCollection(env.Scratch, "digits", ["A.sid", "B.sid"], songs: 3, length: "0:30",
+                content: i => i == 0 ? null : Fixtures.SilentPsid(songs: 12));
+            using var session = new PlayerSession(new SidPlayer(env.Roms), new AppConfiguration { HvscRootFolder = root, AutoAdvance = false }, env.Roms);
+            var app = new PlayerApp(session, null, null);
+            static ConsoleKeyInfo Digit(char c) => new(c, ConsoleKey.D0 + (c - '0'), shift: false, alt: false, control: false);
+            int Song() => session.Player.CurrentInfo.CurrentSong;
+
+            session.LoadTune(tunes[0]);
+            long generation = session.RenderGeneration;
+            string outOfRange = session.SelectSubtune(4);
+            string current = session.SelectSubtune(1);
+            bool untouched = session.RenderGeneration == generation && Song() == 1;
+            app.Dispatch(Digit('3'));
+            bool atOnce = Song() == 3;
+
+            session.LoadTune(tunes[1]);
+            app.Dispatch(Digit('1'));
+            string? waiting = app.StatusMessage;
+            bool held = Song() == 1 && waiting == "Subtune 1_";
+            app.Dispatch(Digit('2'));
+            bool twelve = Song() == 12;
+            app.Dispatch(Digit('5'));
+            app.ApplyTypedSubtuneForChecks();
+            bool five = Song() == 5;
+            app.Dispatch(Digit('2'));
+            app.Dispatch(ConsoleKey.A);          // any other command abandons the number
+            app.ApplyTypedSubtuneForChecks();
+            bool abandoned = Song() == 5;
+
+            Console.WriteLine($"          {outOfRange} / {current}");
+            return outOfRange.Contains("subtunes 1 to 3", StringComparison.Ordinal) && current.Contains("is the one loaded", StringComparison.Ordinal)
+                && untouched && atOnce && held && twelve && five && abandoned;
+        }, "4 of 3 refused, the current one left alone, 3 at once; on 12 subtunes 1 waits, 1 2 is 12, a lone 5 applies after the wait, another key drops it");
+
+        r.Check("seeking restarts a prerender that is not there, and moves by the step asked for", () =>
+        {
+            // ←/→ answered "Start PCM cache rendering first with K", the WAV export,
+            // after X or a render that never started.
+            (string root, string[] tunes) = Fixtures.ShortTuneCollection(env.Scratch, "seek-restart", ["A.sid"], songs: 1, length: "0:20");
+            using var session = new PlayerSession(new SidPlayer(env.Roms), new AppConfiguration { HvscRootFolder = root, AutoAdvance = false }, env.Roms);
+            session.LoadTune(tunes[0]);
+            string cancelled = session.CancelRender();
+            Fixtures.WaitWhileRendering(session.Player, TimeSpan.FromSeconds(30));
+            long generation = session.RenderGeneration;
+
+            string restarted = session.Seek(TimeSpan.FromSeconds(30));
+            bool again = session.RenderGeneration != generation && session.Player.CacheInfo.Enabled;
+            if (!Fixtures.WaitWhileRendering(session.Player, TimeSpan.FromSeconds(60)).Complete)
+                return false;
+
+            string forward = session.Seek(TimeSpan.FromSeconds(15));
+            TimeSpan at = session.Player.CacheInfo.Position;
+            string back = session.Seek(TimeSpan.FromSeconds(-30));
+            TimeSpan start = session.Player.CacheInfo.Position;
+            Console.WriteLine($"          {restarted} | {forward} | {back}");
+            return cancelled.Contains("render it again", StringComparison.Ordinal)
+                && restarted.StartsWith("Rendering the PCM cache again.", StringComparison.Ordinal) && again
+                && at >= TimeSpan.FromSeconds(14) && at <= TimeSpan.FromSeconds(20)
+                && start < TimeSpan.FromSeconds(1) && !back.Contains("with K", StringComparison.Ordinal);
+        }, "after X a seek renders again and says so; +15 s lands about there, -30 s clamps to the start");
+
+        r.Check("N or P on a tune with one subtune keeps it playing, with its cache and position", () =>
+        {
+            // 92% of HVSC has one subtune. Stepping "to" it reloaded the engine: the
+            // song started over, its finished prerender went, and an export with it.
+            string one = Path.Combine(env.Scratch, "one-song.sid");
+            File.WriteAllBytes(one, Fixtures.SilentPsid(songs: 1));
+            using var session = new PlayerSession(new SidPlayer(env.Roms), new AppConfiguration { AutoAdvance = false }, env.Roms);
+            session.LoadTune(one);
+            long generation = session.RenderGeneration;
+            Thread.Sleep(300);
+            TimeSpan before = session.Player.CurrentTime;
+            ulong rendered = session.Player.CacheInfo.RenderedSamples;
+            string next = session.StepSubtune(+1);
+            string previous = session.StepSubtune(-1);
+
+            // A reload would have started the prerender, and the clock, from zero.
+            Console.WriteLine($"          {next}");
+            return next.Contains("only one subtune", StringComparison.Ordinal) && previous == next
+                && session.RenderGeneration == generation && session.Player.CacheInfo.RenderedSamples >= rendered
+                && session.Player.IsPlaying && session.Player.CurrentTime >= before;
+        }, "a message that the tune has one subtune; the render generation, the prerender's progress and the clock carry on");
+
+        r.Check("a PSID v5 tune's own song lengths stand in where HVSC has none", () =>
+        {
+            // libsidplayfp 3.2 reads them; the player knew only Songlengths.md5, so such a
+            // tune outside HVSC played on past its end and prerendered three minutes.
+            string v5 = Path.Combine(env.Scratch, "own-lengths.sid");
+            File.WriteAllBytes(v5, Fixtures.PsidV5WithSongLengths());
+            using var session = new PlayerSession(new SidPlayer(env.Roms), new AppConfiguration { HvscRootFolder = null, AutoAdvance = false }, env.Roms);
+            session.LoadTune(v5);
+            TimeSpan? first = session.CurrentSongLength;
+            TimeSpan prerendered = session.Player.CacheInfo.Total;
+            session.StepSubtune(+1);
+            TimeSpan? second = session.CurrentSongLength;
+            Console.WriteLine($"          subtune 1: {first}, prerendering {prerendered}; subtune 2: {second}");
+            return first == TimeSpan.FromMilliseconds(7500) && second == TimeSpan.FromSeconds(62)
+                && prerendered == TimeSpan.FromMilliseconds(7500);
+        }, "0:07.5 for subtune 1, also the prerender's length, and 1:02 for subtune 2");
+
+        r.Check("N takes the new subtune's STIL text from the entry already loaded", () =>
+        {
+            // Checked only on HvscTuneMetadata.WithSubtune before, which cannot reload,
+            // so a session reading the databases again on every subtune change passed.
+            // STIL.txt is gone after the load here, and a reload would find nothing.
+            (string root, string[] tunes) = Fixtures.ShortTuneCollection(env.Scratch, "stil-subtune", ["A.sid"], songs: 2, length: "0:30");
+            string stil = Path.Combine(root, "DOCUMENTS", "STIL.txt");
+            File.WriteAllText(stil, "/MUSICIANS/T/A.sid\n(#1)\nCOMMENT: the first song\n(#2)\nCOMMENT: the second song\n", SidCharset.HvscDocuments);
+            using var session = new PlayerSession(new SidPlayer(env.Roms), new AppConfiguration { HvscRootFolder = root, AutoAdvance = false }, env.Roms);
+            session.LoadTune(tunes[0]);
+            bool first = session.Hvsc.Stil?.CurrentSubtuneLines.Any(line => line.Contains("the first song", StringComparison.Ordinal)) == true;
+
+            File.Move(stil, stil + ".gone");
+            session.StepSubtune(+1);
+            bool second = session.Hvsc.Stil?.CurrentSubtuneLines.Any(line => line.Contains("the second song", StringComparison.Ordinal)) == true;
+            return first && second;
+        }, "subtune 1 shows its (#1) block, and after N subtune 2 its (#2) block, with STIL.txt renamed in between");
+
         r.Check("auto-advance plays the subtunes below a tune's default song before it moves on", () =>
         {
             // It counted upward from the default song and then went to the next file,
@@ -721,6 +1237,79 @@ internal static class AppChecks
             bool back = session.CurrentFile == tunes[0];
             return forward && back;
         }, "with B.sid deleted while it played, PgDn loads C.sid and PgUp loads A.sid");
+
+        r.Check("looping the folder goes round past its last file, and a folder of one tune plays it again", () =>
+        {
+            // PgDn wrapped at the folder's end, but auto-advance stopped there.
+            (string root, string[] tunes) = Fixtures.ShortTuneCollection(env.Scratch, "loop", ["A.sid", "B.sid"], songs: 1, length: "0:01");
+            using var session = new PlayerSession(new SidPlayer(env.Roms), new AppConfiguration { HvscRootFolder = root, PlayOrder = PlayOrders.FolderLoop }, env.Roms);
+            session.LoadTune(tunes[1]);
+            session.SyncPlaybackState();
+            List<string> events = PollFor(session, TimeSpan.FromSeconds(8), stopAfter: 1);
+            bool wrapped = session.CurrentFile == tunes[0];
+
+            (string oneRoot, string[] one) = Fixtures.ShortTuneCollection(env.Scratch, "loop-one", ["Only.sid"], songs: 1, length: "0:01");
+            using var single = new PlayerSession(new SidPlayer(env.Roms), new AppConfiguration { HvscRootFolder = oneRoot, PlayOrder = PlayOrders.FolderLoop }, env.Roms);
+            single.LoadTune(one[0]);
+            single.SyncPlaybackState();
+            List<string> again = PollFor(single, TimeSpan.FromSeconds(8), stopAfter: 1);
+            events.Concat(again).ToList().ForEach(e => Console.WriteLine($"          {e}"));
+            return wrapped && events.Count == 1 && events[0].Contains("Now A.sid", StringComparison.Ordinal)
+                && again.Count == 1 && again[0].Contains("Now Only.sid", StringComparison.Ordinal) && single.Player.IsPlaying;
+        }, "B.sid moves on to A.sid; Only.sid starts over and keeps playing");
+
+        r.Check("shuffling plays every file of the folder once before any repeats, and PgUp goes back", () =>
+        {
+            (string root, string[] tunes) = Fixtures.ShortTuneCollection(env.Scratch, "shuffle", ["A.sid", "B.sid", "C.sid", "D.sid"], songs: 1, length: "0:30");
+            using var session = new PlayerSession(new SidPlayer(env.Roms),
+                new AppConfiguration { HvscRootFolder = root, AutoAdvance = false, PlayOrder = PlayOrders.ShuffleFolder }, env.Roms)
+            { Dice = new Random(7) };
+            session.LoadTune(tunes[0]);
+            var seen = new List<string> { tunes[0] };
+            for (int i = 0; i < 3; i++)
+            {
+                session.StepFile(+1);
+                seen.Add(session.CurrentFile!);
+            }
+
+            bool everyOnce = seen.Distinct(StringComparer.Ordinal).Count() == 4;
+            string last = seen[^1];
+            string previous = seen[^2];
+            session.StepFile(-1);
+            bool back = session.CurrentFile == previous;
+            session.StepFile(+1);   // a new round, without the file playing
+            bool newRound = session.CurrentFile != previous;
+
+            string first = session.CurrentFile!;
+            while (session.StepFile(-1) is not "There is no earlier tune to go back to.") { }
+            Console.WriteLine($"          {string.Join(" ", seen.Select(Path.GetFileName))} back to {Path.GetFileName(previous)}");
+            return everyOnce && back && newRound && session.CurrentFile == tunes[0] && last != previous && first.Length > 0;
+        }, "A then the other three in some order, PgUp returns to the one before, and back to the first tune and no further");
+
+        r.Check("shuffling all of HVSC plays only tunes that are there, and Z leaves that order out without a collection", () =>
+        {
+            (string root, string[] tunes) = Fixtures.ShortTuneCollection(env.Scratch, "shuffle-hvsc", ["A.sid", "B.sid"], songs: 1, length: "0:30");
+            string database = Path.Combine(root, "DOCUMENTS", "Songlengths.md5");
+            File.AppendAllText(database, "; /MUSICIANS/T/Gone.sid\nfedcba9876543210fedcba9876543210=0:30\n");
+            using var session = new PlayerSession(new SidPlayer(env.Roms),
+                new AppConfiguration { HvscRootFolder = root, AutoAdvance = false, PlayOrder = PlayOrders.ShuffleHvsc }, env.Roms)
+            { Dice = new Random(3) };
+            session.LoadTune(tunes[0]);
+            session.StepFile(+1);
+            bool toOther = session.CurrentFile == tunes[1];
+            string back = session.StepFile(+1);   // A was just played, B is playing: nothing new to draw
+            Console.WriteLine($"          {back}");
+
+            var cycled = new List<string>();
+            using var bare = new PlayerSession(new SidPlayer(env.Roms), new AppConfiguration { HvscRootFolder = null, AutoAdvance = false }, env.Roms);
+            for (int i = 0; i < 4; i++)
+            {
+                bare.CyclePlayOrder();
+                cycled.Add(bare.Config.PlayOrder);
+            }
+            return toOther && back == "There is no other tune to shuffle to."
+                && cycled.SequenceEqual([PlayOrders.FolderLoop, PlayOrders.ShuffleFolder, PlayOrders.Folder, PlayOrders.FolderLoop]);
+        }, "from A only B can be drawn, never Gone.sid; without a collection Z goes folder, loop, shuffle folder, back to folder");
 
         r.Check("auto-advance waits for a WAV export that is running, then says how the export ended", () =>
         {

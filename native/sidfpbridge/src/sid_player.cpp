@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <exception>
 #include <stdexcept>
@@ -111,6 +112,11 @@ namespace sidfp::detail
         if (info->compatibility() == SidTuneInfo::COMPATIBILITY_BASIC && (roms_.basic.empty() || roms_.kernal.empty()))
             return fail("This tune is a C64 BASIC program and needs the KERNAL and BASIC ROMs (kernal-901227-03.bin, basic-901226-01.bin) in the roms folder.", -18);
 
+        // A PSID v5 flag. libsidplayfp refuses such a tune only in Player::config,
+        // after the tune that was playing had been let go of.
+        if (info->fmOpl())
+            return fail("This tune needs an FM OPL chip (an SFX Sound Expander), which libsidplayfp does not emulate.", -19);
+
         // From here on the old tune is replaced, and a failure leaves none loaded.
         // The device stops first: clearing the cache switches the source back to
         // the live ring, and a callback in between played its stale audio.
@@ -145,6 +151,14 @@ namespace sidfp::detail
         } dataGuard{&currentSidData_};
 
         currentSubtune_ = tune_->selectSong(requested);
+
+        // A fresh random power-on delay for each tune, as libsidplayfp would draw
+        // it, but one value for the live engine and every cache render of the
+        // tune. Each engine drew its own, from a generator seeded with the time in
+        // seconds, so the cache rendered a differently timed copy of what was
+        // heard; with one delay they render the same samples, and M can take over
+        // at the very sample being played.
+        pinnedPowerOnDelay_ = std::uniform_int_distribution<int>(0, SidConfig::MAX_POWER_ON_DELAY)(powerOnRandom_);
 
         const int result = loadAndConfigure(-13);
         if (result < 0)
@@ -313,15 +327,12 @@ namespace sidfp::detail
         if (cache_.playbackActive())
             return cache_.positionMs();
 
-        std::lock_guard<std::recursive_mutex> guard(mutex_);
-
-        // engine_.timeMs() is emulated C64 time, so it is the timestamp of the
-        // last sample written into the ring, not the last one played. With a ring
-        // holding over a second of audio the displayed clock would run that far
-        // ahead of what is audible.
-        const uint32_t rendered = engine_.timeMs();
-        const uint32_t buffered = format_.samplesToMs(static_cast<uint64_t>(pcmRing_.available()));
-        return rendered > buffered ? rendered - buffered : 0u;
+        // What the device has played, counted from the tune's start: the ring is
+        // cleared with the engine on every load, reset, subtune and settings
+        // change, and both stand still while the cache plays. The engine's time
+        // less what is still buffered gave the same, but read under the render
+        // lock, so every clock read waited for the chunk being emulated.
+        return format_.samplesToMs(static_cast<uint64_t>(pcmRing_.readCount()));
     }
 
     void SidFpPlayer::setVolume(float volume)
@@ -344,7 +355,9 @@ namespace sidfp::detail
         if (source == nullptr)
             return fail("SidFpSettings source was null.", -71);
 
-        const bool wasPlaying = playing_.load(std::memory_order_acquire);
+        // Restarting is the caller's, as after a subtune change. Done here, a
+        // restart that failed read as settings that had failed, though they were
+        // in force, and the app saved and prerendered nothing.
         stopDevice();
         cache_.clear();
 
@@ -370,9 +383,6 @@ namespace sidfp::detail
         }
 
         lastError_.clear();
-        if (wasPlaying)
-            return play();
-
         return 0;
     }
 
@@ -390,7 +400,7 @@ namespace sidfp::detail
 
             job.sidData = currentSidData_;
             job.roms = roms_;
-            job.settings = settings_;
+            job.settings = effectiveSettings();
             job.subtune = currentSubtune_;
         }
 
@@ -450,6 +460,68 @@ namespace sidfp::detail
         if (!cache_.setPlayback(enabled != 0))
             return fail("PCM cache is empty. Start cache rendering first.", -84);
 
+        return 0;
+    }
+
+    int SidFpPlayer::takeOverCache()
+    {
+        std::lock_guard<std::recursive_mutex> guard(mutex_);
+        if (cache_.playbackActive())
+            return 0;
+
+        if (!cache_.hasSamples())
+            return fail("PCM cache is empty. Start cache rendering first.", -84);
+
+        // What has been played of the live stream, counted in samples from the
+        // tune's start: the ring is cleared with the engine on every load, subtune
+        // and settings change, and the engine stands still while the cache plays.
+        const uint64_t heard = pcmRing_.readCount();
+        const PcmCache::Extent cached = cache_.extent();
+        if (heard > cached.samples)
+        {
+            // Still rendering, and the render's length reaches what is being heard
+            // (or is not known, which no render started here leaves it).
+            if (cached.growing && (cached.target == 0 || heard <= cached.target))
+                return fail("The PCM cache has not yet reached the position being played. Try again in a moment.", -86);
+
+            // Live playback has gone past where the cache ends or will end: a tune
+            // without a known length prerenders three minutes and plays on, and K
+            // after that renders the same three minutes again. "Try again" never
+            // came true here, not even while that render was still running.
+            const uint32_t endMs = format_.samplesToMs(cached.growing ? cached.target : cached.samples);
+            char message[160];
+            std::snprintf(message, sizeof(message),
+                cached.growing
+                    ? "The PCM cache will end at %02u:%02u, before the position being played."
+                    : "The PCM cache ends at %02u:%02u, before the position being played, and renders no further.",
+                static_cast<unsigned>(endMs / 60000u), static_cast<unsigned>((endMs / 1000u) % 60u));
+            return fail(message, -87);
+        }
+
+        if (playing_.load(std::memory_order_acquire))
+        {
+            // The device callback switches at a block boundary, so the first sample
+            // it takes from the cache is exactly the one the live stream had next.
+            // Switching from here, between two blocks of an unknown size, repeated
+            // or skipped whatever the device played meanwhile.
+            takeOverPending_.store(true, std::memory_order_release);
+            // A deadline rather than 250 sleeps of 1 ms: at Windows' default timer
+            // resolution each of those can last 15.6 ms, which made a stalled
+            // device hold the UI for about four seconds.
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
+            while (takeOverPending_.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < deadline)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+
+            // The callback takes the flag inside the cache's lock, in the same
+            // critical section as the switch, so finding it taken means the switch
+            // is done: anything read from the cache after this returns sees it.
+            if (!takeOverPending_.exchange(false, std::memory_order_acq_rel))
+                return 0;
+            // No callback for a quarter of a second: the device has stalled, and
+            // there is nothing being heard to stay in step with.
+        }
+
+        cache_.takeOverAt(pcmRing_.readCount());
         return 0;
     }
 
@@ -514,6 +586,13 @@ namespace sidfp::detail
 
         const float volume = volume_.load(std::memory_order_acquire);
 
+        // M: the cache takes over here, between two blocks, from exactly the sample
+        // of the live stream this block would have started with.
+        // The flag is claimed under the cache's lock: claimed first and switched
+        // after, takeOverCache could return, and the UI read the cache, in between.
+        if (takeOverPending_.load(std::memory_order_relaxed))
+            cache_.takeOverAt(pcmRing_.readCount(), &takeOverPending_);
+
         if (cache_.playbackActive())
         {
             cache_.fill(out, requestedSamples, volume, playing_, endOfStream_);
@@ -560,6 +639,14 @@ namespace sidfp::detail
                 peak = magnitude;
         }
         outputPeak_.store(peak, std::memory_order_relaxed);
+    }
+
+    SidFpSettings SidFpPlayer::effectiveSettings() const
+    {
+        SidFpSettings effective = settings_;
+        if (effective.powerOnDelay < 0)
+            effective.powerOnDelay = pinnedPowerOnDelay_;
+        return effective;
     }
 
     /// Producer for pcmRing_. Runs for the life of the player and idles unless
@@ -656,7 +743,20 @@ namespace sidfp::detail
             // that every P/Invoke entry point also needs, with miniaudio holding
             // the system timer at 1 ms resolution the whole time.
             if (!rendered)
-                std::this_thread::sleep_for(std::chrono::milliseconds(wanted ? 2 : 25));
+            {
+                // Waiting for room: sleep until the device has freed a chunk's
+                // headroom, about 20 ms, instead of waking every 2 ms, some 500
+                // times a second for 50 renders. The ring holds over a second,
+                // so oversleeping a few milliseconds costs nothing.
+                int waitMs = 25;
+                if (wanted)
+                {
+                    const size_t space = pcmRing_.space();
+                    const size_t missing = space < PcmChunkHeadroom ? PcmChunkHeadroom - space : 0;
+                    waitMs = std::clamp(static_cast<int>(format_.samplesToMs(missing)), 2, 50);
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(waitMs));
+            }
 
             // Rendering back to back re-took the mutex the moment it was released,
             // so a query waited for the whole burst: after every load the clock and
@@ -753,29 +853,40 @@ namespace sidfp::detail
 
     int SidFpPlayer::loadAndConfigure(int loadFailCode)
     {
-        if (!engine_.load(tune_.get()))
-            return fail(engine_.error(), loadFailCode);
-
-        return configureEngineForLoadedTune();
-    }
-
-    int SidFpPlayer::configureEngineForLoadedTune()
-    {
         recreateBuilder();
 
         // The cache worker builds its builder through the same functions, so the
         // WAV cache renders with exactly the filter/DAC settings heard live.
         applyReSidBuilderSettings(builder_.get(), settings_);
 
-        if (!engine_.config(makeSidConfig(settings_, format_.sampleRate, builder_.get())))
+        // Configured with no tune loaded, then loaded. Player::config powers a
+        // loaded tune up before it stores the configuration it was given, so the
+        // power-on delay came from the configuration before: an explicit delay
+        // took effect one load late, and a cache render, always a fresh engine,
+        // started from libsidplayfp's random default whatever was set. With no
+        // tune loaded, config only records the configuration, and load powers up
+        // with it.
+        engine_.load(nullptr);
+        if (!engine_.config(makeSidConfig(effectiveSettings(), format_.sampleRate, builder_.get())))
         {
-            // A failed config runs sidRelease() in its own catch, so retired
-            // builders can usually be freed here too; prune rather than leak one
-            // per failed attempt.
             releaseUnusedBuilders();
             return fail(engine_.error(), -14);
         }
 
+        if (!engine_.load(tune_.get()))
+        {
+            // A failed load runs sidRelease() in config's own catch, so retired
+            // builders can usually be freed here too; prune rather than leak one
+            // per failed attempt.
+            releaseUnusedBuilders();
+            return fail(engine_.error(), loadFailCode);
+        }
+
+        return configureEngineForLoadedTune();
+    }
+
+    int SidFpPlayer::configureEngineForLoadedTune()
+    {
         releaseUnusedBuilders();
 
         // New libsidplayfp mixer API: initMixer() must happen after the tune is loaded

@@ -1,6 +1,17 @@
 using SidFpNet10Player.App;
 using SidFpNet10Player.Tui;
 
+// First, so --help works with the output redirected, and a mistyped command line
+// says so before the screen is taken over.
+StartRequest start = StartupArgs.Parse(args, Environment.CurrentDirectory);
+if (start is StartRequest.ShowUsage usage)
+{
+    if (usage.Problem is not null)
+        Console.Error.WriteLine(usage.Problem);
+    (usage.Problem is null ? Console.Out : Console.Error).WriteLine(StartupArgs.Usage);
+    return usage.Problem is null ? 0 : 3;
+}
+
 // This is a full-screen TUI driven by Console.ReadKey, so it needs a real console.
 // Without this guard, redirecting stdout makes Console.CursorVisible throw an
 // IOException before anything else runs, and the user gets a stack trace.
@@ -56,7 +67,7 @@ Volatile.Write(ref activeSession, session);
 try
 {
     using (session)
-        new PlayerApp(session, firstStatus, firstError).Run();
+        new PlayerApp(session, firstStatus, firstError, start).Run();
 }
 catch (Exception ex)
 {

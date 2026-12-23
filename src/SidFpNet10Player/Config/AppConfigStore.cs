@@ -16,6 +16,57 @@ public sealed class AppConfiguration
     /// settings.json without the key gets the initializer.
     /// </summary>
     public bool AutoAdvance { get; set; } = true;
+
+    /// <summary>The playback volume, 0 to 1.5. An older settings.json without it starts at 100%.</summary>
+    public float Volume { get; set; } = 1.0f;
+
+    /// <summary>
+    /// What auto-advance and PgDn play next: one of <see cref="PlayOrders"/>. A
+    /// string rather than an enum: System.Text.Json refuses an unknown enum name,
+    /// and the whole settings.json would then be moved to .bad.
+    /// </summary>
+    public string PlayOrder { get; set; } = PlayOrders.Folder;
+
+    /// <summary>The subtune of <see cref="LastSidFile"/> last played; 0 for its start song.</summary>
+    public int LastSubtune { get; set; }
+
+    /// <summary>
+    /// Reopens <see cref="LastSidFile"/> at <see cref="LastSubtune"/> at startup,
+    /// paused. The player used to open on "No tune" although every load is saved.
+    /// </summary>
+    public bool ResumeLastTune { get; set; } = true;
+}
+
+/// <summary>The orders tunes follow one another in, and what each one is called.</summary>
+public static class PlayOrders
+{
+    public const string Folder = "Folder";
+    public const string FolderLoop = "FolderLoop";
+    public const string ShuffleFolder = "ShuffleFolder";
+    public const string ShuffleHvsc = "ShuffleHvsc";
+
+    public static bool IsShuffle(string order) => order is ShuffleFolder or ShuffleHvsc;
+
+    /// <summary>A value from settings.json, anything unknown read as <see cref="Folder"/>.</summary>
+    public static string Normalize(string? order) =>
+        order is Folder or FolderLoop or ShuffleFolder or ShuffleHvsc ? order : Folder;
+
+    /// <summary>What the State row adds; nothing for the default.</summary>
+    public static string StateSuffix(string order) => order switch
+    {
+        FolderLoop => ", loop folder",
+        ShuffleFolder => ", shuffle folder",
+        ShuffleHvsc => ", shuffle HVSC",
+        _ => string.Empty,
+    };
+
+    public static string Describe(string order) => order switch
+    {
+        FolderLoop => "Play order: loop the folder.",
+        ShuffleFolder => "Play order: shuffle the folder. PgUp goes back.",
+        ShuffleHvsc => "Play order: shuffle all of HVSC. PgUp goes back.",
+        _ => "Play order: through the folder, stopping after its last tune.",
+    };
 }
 
 public static class AppConfigStore
@@ -103,12 +154,18 @@ public static class AppConfigStore
     internal static AppConfiguration Normalize(AppConfiguration configuration)
     {
         configuration.Playback = SidPlaybackSettings.Normalize(configuration.Playback);
+        configuration.Volume = float.IsFinite(configuration.Volume) ? Math.Clamp(configuration.Volume, 0.0f, 1.5f) : 1.0f;
 
         if (string.IsNullOrWhiteSpace(configuration.LastDirectory) || !Directory.Exists(configuration.LastDirectory))
             configuration.LastDirectory = null;
 
         if (string.IsNullOrWhiteSpace(configuration.LastSidFile) || !File.Exists(configuration.LastSidFile))
             configuration.LastSidFile = null;
+
+        if (configuration.LastSidFile is null || configuration.LastSubtune < 0)
+            configuration.LastSubtune = 0;
+
+        configuration.PlayOrder = PlayOrders.Normalize(configuration.PlayOrder);
 
         if (configuration.LastSidFile is not null)
         {

@@ -1,9 +1,11 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <random>
 #include <string>
 #include <thread>
 #include <vector>
@@ -54,6 +56,8 @@ namespace sidfp::detail
         int getCacheInfo(SidFpCacheInfo* target);
         int seekCacheMs(uint32_t positionMs);
         int setCachePlayback(int enabled);
+        int takeOverCache();
+        const char* audioBackend() const { return audio_.backendName(); }
         int getDebugInfo(SidFpDebugInfo* target);
         const char* lastError() const;
 
@@ -68,6 +72,10 @@ namespace sidfp::detail
         /// The largest magnitude among the samples just handed to the device,
         /// after volume scaling. Lock-free, for the device callback.
         void publishPeak(const int16_t* out, size_t count);
+
+        /// settings_ with the pinned power-on delay in place of a random one, for
+        /// the live engine and every cache render alike. Caller holds mutex_.
+        SidFpSettings effectiveSettings() const;
 
         void pcmThreadMain();
 
@@ -130,6 +138,15 @@ namespace sidfp::detail
         std::atomic<int> lastDeviceStartResult_{0};
         // What the device was last given, for the checks and the debug line.
         std::atomic<int> outputPeak_{0};
+
+        // Set by takeOverCache() for the device callback, which switches to the
+        // cache at a block boundary, at exactly the next sample of the live stream.
+        std::atomic<bool> takeOverPending_{false};
+
+        // The power-on delay the live engine and every cache render use while the
+        // settings ask for a random one, drawn once per load. Guarded by mutex_.
+        int32_t pinnedPowerOnDelay_ = 0;
+        std::minstd_rand powerOnRandom_{static_cast<unsigned int>(std::chrono::steady_clock::now().time_since_epoch().count())};
 
         ErrorText lastError_;
         // Why live rendering stopped, reported in place of lastError_ while

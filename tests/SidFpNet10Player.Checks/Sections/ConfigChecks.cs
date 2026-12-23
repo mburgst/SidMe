@@ -69,6 +69,48 @@ internal static class ConfigChecks
                 && both.Caps6581 == 2;
         }, "Caps6581 1 (2200pF) and the default noise level, the old key not written back, an explicit Caps6581 winning");
 
+        r.Check("the volume is kept with the settings: written at quit, read at start, out-of-range values clamped", () =>
+        {
+            // It reset to 100% on every start, unlike every other setting.
+            string path = Path.Combine(env.Scratch, "volume-settings.json");
+            File.WriteAllText(path, """{ "Volume": 0.4 }""");
+            (AppConfiguration loaded, _) = AppConfigStore.LoadFrom(path);
+            File.WriteAllText(path, """{ "Volume": 9 }""");
+            (AppConfiguration clamped, _) = AppConfigStore.LoadFrom(path);
+            File.WriteAllText(path, """{ "AutoAdvance": true }""");
+            (AppConfiguration older, _) = AppConfigStore.LoadFrom(path);
+            return Math.Abs(loaded.Volume - 0.4f) < 1e-6 && clamped.Volume == 1.5f && older.Volume == 1.0f;
+        }, "0.4 read back as 0.4, 9 clamped to 1.5, and a file without the key at 100%");
+
+        r.Check("an unknown play order reads as the folder order, and the file is kept", () =>
+        {
+            // An enum would have thrown, and the whole settings.json been moved to .bad.
+            string path = Path.Combine(env.Scratch, "order-settings.json");
+            File.WriteAllText(path, """{ "PlayOrder": "Bogus", "Volume": 0.5 }""");
+            (AppConfiguration unknown, AppConfigStore.ConfigLoadResult result) = AppConfigStore.LoadFrom(path);
+            File.WriteAllText(path, """{ "PlayOrder": "ShuffleHvsc" }""");
+            (AppConfiguration shuffle, _) = AppConfigStore.LoadFrom(path);
+            return unknown.PlayOrder == PlayOrders.Folder && result == AppConfigStore.ConfigLoadResult.Loaded
+                && Math.Abs(unknown.Volume - 0.5f) < 1e-6 && !File.Exists(path + ".bad")
+                && shuffle.PlayOrder == PlayOrders.ShuffleHvsc;
+        }, "\"Bogus\" loads as Folder with the rest of the file intact, \"ShuffleHvsc\" is kept");
+
+        r.Check("an older settings.json reopens its last tune at its start song, and a negative subtune reads as that", () =>
+        {
+            string path = Path.Combine(env.Scratch, "resume-settings.json");
+            string tune = Path.Combine(env.Scratch, "resume-tune.sid");
+            File.WriteAllBytes(tune, []);
+            File.WriteAllText(path, $$"""{ "LastSidFile": {{System.Text.Json.JsonSerializer.Serialize(tune)}} }""");
+            (AppConfiguration older, _) = AppConfigStore.LoadFrom(path);
+            File.WriteAllText(path, $$"""{ "LastSidFile": {{System.Text.Json.JsonSerializer.Serialize(tune)}}, "LastSubtune": -3, "ResumeLastTune": false }""");
+            (AppConfiguration negative, _) = AppConfigStore.LoadFrom(path);
+            File.WriteAllText(path, """{ "LastSidFile": "/no/such/tune.sid", "LastSubtune": 4 }""");
+            (AppConfiguration gone, _) = AppConfigStore.LoadFrom(path);
+            return older.ResumeLastTune && older.LastSubtune == 0 && older.LastSidFile == tune
+                && !negative.ResumeLastTune && negative.LastSubtune == 0
+                && gone.LastSidFile is null && gone.LastSubtune == 0;
+        }, "no keys: resume on, subtune 0; -3 reads as 0 and \"ResumeLastTune\": false is kept; a tune that is gone takes its subtune with it");
+
         r.Check("an explicit zero is honoured rather than rescued to the default", () =>
         {
             var s = JsonSerializer.Deserialize<SidPlaybackSettings>("""{"DacLeakage":0.0}""")!;

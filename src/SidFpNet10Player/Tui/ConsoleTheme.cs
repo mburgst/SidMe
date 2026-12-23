@@ -27,6 +27,7 @@ public static class ConsoleTheme
 
     public static void WriteHeader(string text)
     {
+        Screen.ForgetRows();
         Console.ForegroundColor = ConsoleColor.Cyan;
         Console.WriteLine(text);
         Console.ResetColor();
@@ -34,6 +35,7 @@ public static class ConsoleTheme
 
     public static void WriteError(string text)
     {
+        Screen.ForgetRows();
         Console.ForegroundColor = ConsoleColor.Red;
         Console.WriteLine(text);
         Console.ResetColor();
@@ -41,6 +43,7 @@ public static class ConsoleTheme
 
     public static void WriteSuccess(string text)
     {
+        Screen.ForgetRows();
         Console.ForegroundColor = ConsoleColor.Green;
         Console.WriteLine(text);
         Console.ResetColor();
@@ -48,6 +51,7 @@ public static class ConsoleTheme
 
     public static void WriteDim(string text)
     {
+        Screen.ForgetRows();
         Console.ForegroundColor = Dim;
         Console.WriteLine(text);
         Console.ResetColor();

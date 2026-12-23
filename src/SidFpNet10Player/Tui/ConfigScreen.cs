@@ -22,7 +22,7 @@ internal static class ConfigScreen
     /// destructive (it discards the PCM cache and restarts the tune), so "nothing
     /// changed" must not come back as a value to apply.
     /// </summary>
-    public static SidPlaybackSettings? Show(SidPlaybackSettings original)
+    public static SidPlaybackSettings? Show(SidPlaybackSettings original, IDialogHost? host = null)
     {
         IReadOnlyList<ConfigOption> options = ConfigOptions.All;
         SidPlaybackSettings settings = original with { };
@@ -31,16 +31,17 @@ internal static class ConfigScreen
         // Clearing inside the render made the whole screen flash on every arrow key.
         // WriteAt already blanks each line it paints, so a clear is only needed when
         // arriving from another screen or when the window size changed under us.
-        Console.Clear();
+        Screen.Clear();
         ResizeTracker resize = ResizeTracker.Start();
 
         while (true)
         {
             if (resize.Changed())
-                Console.Clear();
+                Screen.Clear();
 
             Render(settings, selected);
-            ConsoleKeyInfo key = Console.ReadKey(intercept: true);
+            if (DialogInput.ReadKey(host) is not ConsoleKeyInfo key)
+                continue;
 
             switch (key.Key)
             {
@@ -98,7 +99,7 @@ internal static class ConfigScreen
         {
             ConfigOption option = options[index];
             bool isSelected = index == selected;
-            string value = option.Value(s) + option.Suffix(s, new TunableSupport(SidPlayer.HasReSidFp31Tunables, SidPlayer.HasReSidFp32Tunables));
+            string value = option.Value(s) + option.Suffix(s);
             Screen.WriteAt(row++, $"{(isSelected ? "▶ " : "  ")}{option.Label,-28} {value}", isSelected ? ConsoleColor.White : ConsoleColor.Gray);
         }
 

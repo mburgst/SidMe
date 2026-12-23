@@ -52,6 +52,11 @@ typedef struct SidFpTuneInfo
     char effectiveSidModel1[32];
     char effectiveSidModel2[32];
     char effectiveSidModel3[32];
+
+    // Appended in ABI 8: the current song's length from the file itself, in ms,
+    // which PSID v5 files may carry; 0 when it has none. HVSC's Songlengths.md5
+    // takes precedence where it has an entry.
+    uint32_t songLengthMs;
 } SidFpTuneInfo;
 
 
@@ -108,8 +113,7 @@ typedef struct SidFpSettings
     double filter8580Curve;              // 0.0 dark .. 1.0 bright
     // 6581 filter caps: 0 the standard 470pF, 1 the old 2200pF of ASSY 326298,
     // 2 the 330pF "Galway" ones. 0 and 1 mean what enableOld6581Caps, its name
-    // before ABI 7, meant. 2 needs libsidplayfp 3.2 with libresidfp 1.3; older
-    // libraries play it as 470pF.
+    // before ABI 7, meant.
     int32_t caps6581;
     int32_t combinedWaveformsStrength;   // 0 average, 1 weak, 2 strong
     // ReSIDfp tunables added in libsidplayfp 3.1 (needs libresidfp >= 1.2).
@@ -128,15 +132,16 @@ typedef struct SidFpSettings
 // Result codes. Every int32_t-returning entry point returns 0 on success and a
 // negative value on failure; sidfp_last_error describes the most recent one.
 //   -1         invalid handle
-//   -10..-18   tune load and engine configuration (-18: a BASIC tune without
-//              the KERNAL and BASIC ROMs it needs)
+//   -10..-19   tune load and engine configuration (-18: a BASIC tune without
+//              the KERNAL and BASIC ROMs it needs; -19: an FM OPL tune)
 //   -20, -21   tune info
 //   -30..-33   playback start
 //   -40        stop and reset
 //   -50..-53   subtune selection
 //   -60        debug info
 //   -70..-72   settings
-//   -80..-85   PCM cache API
+//   -80..-87   PCM cache API (-86: the cache has not reached the live position
+//              yet; -87: it ends, or will end, before that position)
 //   -200       a C++ exception was caught at the ABI boundary
 //
 // SidFpCacheInfo.lastResult is a SEPARATE space filled by the render worker, with
@@ -151,7 +156,7 @@ typedef struct SidFpSettings
 // ABI handshake. Bumped whenever a struct passed across this boundary changes
 // shape. The managed side checks it once at startup so a stale bridge DLL next
 // to the executable fails loudly instead of reading past the end of a struct.
-#define SIDFP_ABI_VERSION 7
+#define SIDFP_ABI_VERSION 8
 
 SIDFP_API int32_t sidfp_abi_version(void);
 
@@ -168,16 +173,6 @@ SIDFP_API int32_t sidfp_cache_info_size(void);
 // sidfp_last_error, because the failure destroys the object that owns the error
 // buffer. The usual cause is that no audio output device could be opened.
 SIDFP_API const char* sidfp_last_create_error(void);
-
-// Non-zero when the bridge was compiled against a libsidplayfp that actually
-// has the 3.1 ReSIDfp tunables (dacLeakage/offset6581/dcbRes). When zero, those
-// three settings still round-trip but have no effect on the sound.
-SIDFP_API int32_t sidfp_has_residfp31_tunables(void);
-
-// Non-zero when the bridge was compiled against libsidplayfp 3.2 or newer, which
-// has the 330pF 6581 caps and the noise level. When zero, caps6581 2 plays as
-// 470pF and noiseLevel round-trips but has no effect on the sound.
-SIDFP_API int32_t sidfp_has_residfp32_tunables(void);
 
 SIDFP_API SidFpHandle sidfp_create(
     int32_t sampleRate,
@@ -213,5 +208,18 @@ SIDFP_API int32_t sidfp_cache_cancel(SidFpHandle handle);
 SIDFP_API int32_t sidfp_cache_get_info(SidFpHandle handle, SidFpCacheInfo* info);
 SIDFP_API int32_t sidfp_cache_seek_ms(SidFpHandle handle, uint32_t positionMs);
 SIDFP_API int32_t sidfp_cache_set_playback(SidFpHandle handle, int32_t enabled);
+
+// Switches from live playback to the cache at exactly the sample being played,
+// between two device blocks: the cache renders the same samples as the live
+// engine, from the same power-on delay. Waits up to 250 ms for the device. -86
+// when the cache has not been rendered that far yet, -87 when it never will be:
+// the render is complete, was cancelled, or is for a length that ends before the
+// live position.
+SIDFP_API int32_t sidfp_cache_take_over(SidFpHandle handle);
+
+// miniaudio's name for the backend the output device was last opened on, for
+// display: "WASAPI", "PulseAudio", "ALSA", ... "Null" when no audio device could
+// be opened and playback is silent. A static string, never null.
+SIDFP_API const char* sidfp_audio_backend(SidFpHandle handle);
 
 SIDFP_API const char* sidfp_last_error(SidFpHandle handle);

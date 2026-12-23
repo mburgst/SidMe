@@ -20,21 +20,10 @@ internal static class AbiChecks
         if (!r.Section("Native ABI", Needs.Player))
             return;
 
-        r.Check("bridge loads and reports the expected ABI version",
-            () => SidFpNative.sidfp_abi_version() == SidFpNative.ExpectedAbiVersion,
-            $"sidfp_abi_version() == {SidFpNative.ExpectedAbiVersion}");
-
-        r.Check("native and managed settings structs are the same size",
-            () => SidFpNative.sidfp_settings_size() == Marshal.SizeOf<NativeSidSettings>(),
-            $"sidfp_settings_size() == Marshal.SizeOf<NativeSidSettings>() (managed is {Marshal.SizeOf<NativeSidSettings>()})");
-
-        r.Check("the ReSIDfp 3.1 tunables are compiled in",
-            () => SidFpNative.sidfp_has_residfp31_tunables() != 0,
-            "the bridge was built against libsidplayfp 3.1 or newer");
-
-        r.Check("the ReSIDfp 3.2 tunables are compiled in",
-            () => SidFpNative.sidfp_has_residfp32_tunables() != 0,
-            "the bridge was built against libsidplayfp 3.2 or newer, as the bootstrap scripts pin");
+        // The ABI version and the four struct sizes are not checked here: the runner
+        // creates a player before any section, and its constructor refuses a bridge
+        // that disagrees on any of them, so the run ends at exit code 2 with the
+        // handshake's own message. Three checks here repeated that and could only pass.
 
         r.Check("the new tunables sit at the end of the struct",
             () => (int)Marshal.OffsetOf<NativeSidSettings>(nameof(NativeSidSettings.DacLeakage)) == 72
@@ -71,36 +60,20 @@ internal static class AbiChecks
             Console.WriteLine($"          songs={info.Songs} declared={info.SidChips} installed={info.InstalledSids} " +
                 $"requested={info.SidModel1} effective={info.EffectiveSidModel1} md5len={info.Md5.Length}");
 
+            // The tail appended in ABI 8: zero for a file without lengths of its own.
+            string v5 = Path.Combine(env.Scratch, "abi-v5.sid");
+            File.WriteAllBytes(v5, Fixtures.PsidV5WithSongLengths());
+            probe.LoadSidFile(v5);
+            uint fileLength = probe.CurrentInfo.FileSongLengthMs;
+            Console.WriteLine($"          a PSID v5 file's own length: {fileLength} ms");
+
             return info.Songs > 0
                 && info.InstalledSids > 0
                 && info.InstalledSids <= 3
                 && info.EffectiveSidModel1 is "6581" or "8580"
-                && info.Md5.Length == 32;
-        }, "songs, installed SID count, a real effective model name, and a 32-character MD5");
-
-        r.Check("every struct passed by raw pointer agrees with the native layout", () =>
-        {
-            // This used to compare managed sizes against literals baked into the test, so
-            // it could only catch someone editing the C# mirror, never the native drift it
-            // was named for.
-            (string Name, int Native, int Managed)[] structs =
-            [
-                ("SidFpSettings",  SidFpNative.sidfp_settings_size(),   Marshal.SizeOf<NativeSidSettings>()),
-                ("SidFpTuneInfo",  SidFpNative.sidfp_tune_info_size(),  Marshal.SizeOf<NativeTuneInfo>()),
-                ("SidFpDebugInfo", SidFpNative.sidfp_debug_info_size(), Marshal.SizeOf<NativeDebugInfo>()),
-                ("SidFpCacheInfo", SidFpNative.sidfp_cache_info_size(), Marshal.SizeOf<NativeCacheInfo>()),
-            ];
-
-            bool ok = true;
-            foreach ((string name, int native, int managed) in structs)
-            {
-                if (native != managed)
-                {
-                    Console.WriteLine($"          {name}: native {native}, managed {managed}");
-                    ok = false;
-                }
-            }
-            return ok;
-        }, "sidfp_*_size() equals Marshal.SizeOf for all four structs");
+                && info.Md5.Length == 32
+                && (info.FileSongLengthMs == 0 || !env.TuneIsReal || info.Format.Contains("v5", StringComparison.Ordinal))
+                && fileLength == 7500;
+        }, "songs, installed SID count, a real effective model name, a 32-character MD5, and 7500 ms from a PSID v5 file's own table");
     }
 }

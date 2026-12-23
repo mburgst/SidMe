@@ -84,6 +84,32 @@ internal static class MalformedInputChecks
             }
         }, "each case throws InvalidOperationException or InvalidDataException promptly, and the player then plays a real tune");
 
+        r.Check("an FM OPL tune is refused before it touches the tune that is playing", () =>
+        {
+            // A PSID v5 flag. libsidplayfp refuses such a tune only when it configures
+            // the engine, after the bridge had let go of the tune that was playing.
+            string fmOpl = Path.Combine(env.Scratch, "fm-opl.sid");
+            File.WriteAllBytes(fmOpl, Fixtures.PsidV5WithFmOpl());
+            string playing = Path.Combine(env.Scratch, "playing-fm.sid");
+            File.WriteAllBytes(playing, Fixtures.AudiblePsid());
+
+            using var player = new SidPlayer(env.Roms);
+            player.LoadSidFile(playing);
+            player.Play();
+            string? refusal = null;
+            try
+            {
+                player.LoadSidFile(fmOpl);
+            }
+            catch (InvalidOperationException ex)
+            {
+                refusal = ex.Message;
+            }
+            Console.WriteLine($"          {refusal}");
+            return refusal is not null && refusal.Contains("FM OPL", StringComparison.Ordinal)
+                && player.HasTune && player.IsPlaying;
+        }, "refused with a message naming the FM OPL chip, and the PSID loaded before keeps playing");
+
         r.Check("a BASIC tune is refused without the ROMs it needs, naming them, and the playing tune is kept", () =>
         {
             // libsidplayfp has no stand-in for the BASIC ROM: without the image the

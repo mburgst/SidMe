@@ -281,6 +281,30 @@ namespace sidfp::detail
         return true;
     }
 
+    bool PcmCache::takeOverAt(uint64_t sample, std::atomic<bool>* claim)
+    {
+        std::lock_guard<std::mutex> guard(mutex_);
+        if (samples_.empty())
+            return false;
+        if (claim != nullptr && !claim->exchange(false, std::memory_order_acq_rel))
+            return false;
+
+        const uint64_t channels = static_cast<uint64_t>(format_.channels);
+        const uint64_t rendered = static_cast<uint64_t>(samples_.size());
+        sample -= sample % channels;
+        cursor_ = std::min(sample, rendered - (rendered % channels));
+        playback_.store(true, std::memory_order_release);
+        return true;
+    }
+
+    PcmCache::Extent PcmCache::extent() const
+    {
+        std::lock_guard<std::mutex> guard(mutex_);
+        // The same "nothing more is coming" test fill() and rewindIfFinished() use.
+        const bool finished = complete_.load(std::memory_order_acquire) || !rendering_.load(std::memory_order_acquire);
+        return Extent{ static_cast<uint64_t>(samples_.size()), targetSamples_, !finished };
+    }
+
     size_t PcmCache::fill(int16_t* out, size_t requestedSamples, float volume,
                           std::atomic<bool>& playing, std::atomic<bool>& endOfStream)
     {
@@ -424,16 +448,20 @@ namespace sidfp::detail
 
         tune.selectSong(job.subtune);
 
-        if (!engine.load(&tune))
-        {
-            error = engine.error();
-            return -91;
-        }
-
+        // Configured before the tune is loaded, as the live engine is: Player::config
+        // powers a loaded tune up with the previous configuration's power-on delay,
+        // which in a fresh engine is libsidplayfp's random default, so every cache
+        // render ignored the delay it was given.
         if (!engine.config(makeSidConfig(job.settings, format_.sampleRate, builder.get())))
         {
             error = engine.error();
             return -92;
+        }
+
+        if (!engine.load(&tune))
+        {
+            error = engine.error();
+            return -91;
         }
 
         engine.initMixer(format_.channels == 2);

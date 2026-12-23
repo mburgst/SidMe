@@ -28,27 +28,13 @@ FetchContent_Declare(
 FetchContent_MakeAvailable(miniaudio)
 
 find_package(PkgConfig REQUIRED)
-pkg_check_modules(SIDPLAYFP REQUIRED IMPORTED_TARGET libsidplayfp)
-pkg_check_modules(LIBRESIDFP REQUIRED IMPORTED_TARGET libresidfp)
-
-# The dacLeakage/offset6581/dcbRes tunables need libsidplayfp >= 3.1, and that
-# libsidplayfp must itself have been built against libresidfp >= 1.2 or the
-# three setters link fine and do nothing. Say so at configure time rather than
-# leaving it to be discovered by ear.
-# libsidplayfp 3.2 adds the 330pF 6581 caps and the noise level, and the same
-# trap applies one step up: built against libresidfp < 1.3 it accepts both and
-# ignores them.
-if (SIDPLAYFP_VERSION VERSION_LESS 3.1)
-    message(WARNING "libsidplayfp ${SIDPLAYFP_VERSION} < 3.1: the ReSIDfp DAC leakage / 6581 offset / DC-blocker tunables will be compiled out.")
-elseif (LIBRESIDFP_VERSION VERSION_LESS 1.2)
-    message(WARNING "libresidfp ${LIBRESIDFP_VERSION} < 1.2: libsidplayfp accepts the new ReSIDfp tunables but silently ignores them. Rebuild libsidplayfp against libresidfp >= 1.2.")
-elseif (SIDPLAYFP_VERSION VERSION_LESS 3.2)
-    message(WARNING "libsidplayfp ${SIDPLAYFP_VERSION} < 3.2: the 330pF 6581 caps and the noise level will be compiled out.")
-elseif (LIBRESIDFP_VERSION VERSION_LESS 1.3)
-    message(WARNING "libresidfp ${LIBRESIDFP_VERSION} < 1.3: libsidplayfp accepts the 330pF 6581 caps and the noise level but silently ignores them. Rebuild libsidplayfp against libresidfp >= 1.3.")
-else()
-    message(STATUS "libsidplayfp ${SIDPLAYFP_VERSION} + libresidfp ${LIBRESIDFP_VERSION}: ReSIDfp 3.1 and 3.2 tunables enabled.")
-endif()
+# The newest of both is the minimum: libsidplayfp 3.2 for the 330pF 6581 caps and
+# the noise level, libresidfp 1.3 for libsidplayfp to forward them to. Built
+# against an older libresidfp, libsidplayfp accepts them and ignores them; the
+# bootstrap scripts guard that pairing, this guards the bridge's own build.
+pkg_check_modules(SIDPLAYFP REQUIRED IMPORTED_TARGET libsidplayfp>=3.2)
+pkg_check_modules(LIBRESIDFP REQUIRED IMPORTED_TARGET libresidfp>=1.3)
+message(STATUS "Building against libsidplayfp ${SIDPLAYFP_VERSION} + libresidfp ${LIBRESIDFP_VERSION}.")
 
 add_library(sidfpbridge SHARED
     src/exports.cpp            # the extern "C" surface, ABI asserts, exception guard

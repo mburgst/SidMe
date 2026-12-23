@@ -72,7 +72,15 @@ env.Describe();
 // buries the one line that says what to do about it.
 try
 {
-    using (new SidFpNet10Player.SidPlayer(env.Roms)) { }
+    using var probe = new SidFpNet10Player.SidPlayer(env.Roms);
+
+    // miniaudio's null backend plays silently in real time when there is no audio
+    // device at all, so timing checks against it say nothing about audio.
+    if (probe.AudioBackend == "Null" && env.RealtimeAudio)
+    {
+        env = env with { RealtimeAudio = false };
+        Console.WriteLine("Audio: no audio device (miniaudio's null backend), timing checks skipped");
+    }
 }
 // DllNotFoundException when the bridge is absent from this project's output,
 // EntryPointNotFound when it predates an export, InvalidOperationException for a

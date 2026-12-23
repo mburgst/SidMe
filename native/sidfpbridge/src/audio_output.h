@@ -39,6 +39,11 @@ namespace sidfp::detail
         /// Releases the device and its context. Idempotent.
         void uninit();
 
+        /// miniaudio's name for the backend the device was last opened on:
+        /// "WASAPI", "PulseAudio", "ALSA", ... "Null" when no real device could be
+        /// opened and playback is silent, "none" before the first open. Static.
+        const char* backendName() const;
+
     private:
         struct Device;
         std::unique_ptr<Device> device_;

@@ -8,21 +8,18 @@
 #include <mutex>
 #include <utility>
 
-#include "residfp_compat.h"
 #include "bridge_common.h"
 #include "engine_setup.h"
 #include "sid_player.h"
 
-#if !defined(SIDFP_HAVE_RESIDFP31_TUNABLES)
-#  error "include residfp_compat.h"
-#endif
 
 // The managed mirrors in src/SidFpNet10Player/Interop must change together with
 // these, and so must SIDFP_ABI_VERSION.
 static_assert(sizeof(SidFpSettings) == 104, "SidFpSettings ABI changed - update NativeSidSettings.cs and SIDFP_ABI_VERSION");
 static_assert(offsetof(SidFpSettings, dacLeakage) == 72, "SidFpSettings tail moved - update NativeSidSettings.cs");
 static_assert(offsetof(SidFpSettings, noiseLevel) == 96, "SidFpSettings tail moved - update NativeSidSettings.cs");
-static_assert(sizeof(SidFpTuneInfo) == 1684, "SidFpTuneInfo ABI changed - update NativeTuneInfo.cs and SIDFP_ABI_VERSION");
+static_assert(sizeof(SidFpTuneInfo) == 1688, "SidFpTuneInfo ABI changed - update NativeTuneInfo.cs and SIDFP_ABI_VERSION");
+static_assert(offsetof(SidFpTuneInfo, songLengthMs) == 1684, "SidFpTuneInfo tail moved - update NativeTuneInfo.cs");
 static_assert(sizeof(SidFpDebugInfo) == 312, "SidFpDebugInfo ABI changed - update NativeDebugInfo.cs and SIDFP_ABI_VERSION");
 static_assert(offsetof(SidFpDebugInfo, outputPeak) == 304, "SidFpDebugInfo tail moved - update NativeDebugInfo.cs");
 static_assert(sizeof(SidFpCacheInfo) == 824, "SidFpCacheInfo ABI changed - update NativeCacheInfo.cs and SIDFP_ABI_VERSION");
@@ -100,16 +97,6 @@ SIDFP_API int32_t sidfp_debug_info_size(void)
 SIDFP_API int32_t sidfp_cache_info_size(void)
 {
     return static_cast<int32_t>(sizeof(SidFpCacheInfo));
-}
-
-SIDFP_API int32_t sidfp_has_residfp31_tunables(void)
-{
-    return SIDFP_HAVE_RESIDFP31_TUNABLES;
-}
-
-SIDFP_API int32_t sidfp_has_residfp32_tunables(void)
-{
-    return SIDFP_HAVE_RESIDFP32_TUNABLES;
 }
 
 SIDFP_API SidFpHandle sidfp_create(
@@ -238,6 +225,17 @@ SIDFP_API int32_t sidfp_cache_seek_ms(SidFpHandle handle, uint32_t positionMs)
 SIDFP_API int32_t sidfp_cache_set_playback(SidFpHandle handle, int32_t enabled)
 {
     return callResult(handle, [&](SidFpPlayer& p) { return p.setCachePlayback(enabled); });
+}
+
+SIDFP_API int32_t sidfp_cache_take_over(SidFpHandle handle)
+{
+    return callResult(handle, [&](SidFpPlayer& p) { return p.takeOverCache(); });
+}
+
+SIDFP_API const char* sidfp_audio_backend(SidFpHandle handle)
+{
+    return call<const char*>(handle, "none", "none",
+        [](SidFpPlayer& p) { return p.audioBackend(); });
 }
 
 SIDFP_API const char* sidfp_last_error(SidFpHandle handle)

@@ -25,14 +25,18 @@ internal static class CacheFiles
         }
     }
 
-    /// <summary>The song length from HVSC when it has one, otherwise three minutes.</summary>
-    public static TimeSpan TargetLength(HvscTuneMetadata metadata, int currentSong)
-    {
-        TimeSpan? fromDatabase = metadata.GetCurrentSongLength(currentSong);
-        return fromDatabase is not null && fromDatabase.Value > TimeSpan.Zero
-            ? fromDatabase.Value
-            : DefaultTargetLength;
-    }
+    /// <summary>
+    /// The song length from HVSC when it has one, then the one a PSID v5 file
+    /// carries itself, otherwise three minutes.
+    /// </summary>
+    public static TimeSpan TargetLength(HvscTuneMetadata metadata, SidTuneInfo info) =>
+        SongLength(metadata, info) ?? DefaultTargetLength;
+
+    /// <summary>The length a song is known to have, HVSC's before the file's own, or null.</summary>
+    public static TimeSpan? SongLength(HvscTuneMetadata metadata, SidTuneInfo info) =>
+        metadata.GetCurrentSongLength(info.CurrentSong) is TimeSpan fromDatabase && fromDatabase > TimeSpan.Zero
+            ? fromDatabase
+            : info.FileSongLength;
 
     /// <summary>
     /// <c>&lt;tune&gt;_song&lt;n&gt;_&lt;first 8 MD5 digits&gt;.wav</c> in <paramref name="folder"/>,

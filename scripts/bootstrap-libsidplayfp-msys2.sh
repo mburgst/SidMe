@@ -4,33 +4,8 @@ set -euo pipefail
 # Run from MSYS2 UCRT64. Builds and installs libresidfp + libsidplayfp into /ucrt64.
 # You still need xa/xa65 available for libsidplayfp's generated 6502 code.
 #
-# The two refs are PINNED and must be upgraded together:
-#
-#   libresidfp is pinned to a commit on main, the 1.3 line, because no release
-#   carries it yet (v1.2.3 is the newest). It brings the adjusted 6581 combined
-#   waveforms, 330pF "Galway" caps for the 6581 and a background noise level in
-#   place of the dithering, and VICE has bundled this line since 2026-09. It
-#   replaced enableOld6581caps(bool) with set6581caps(CapsType), which no
-#   libsidplayfp release calls yet (v3.1.2 is the newest), so libsidplayfp is
-#   pinned to a commit on master, the 3.2 line. Move both to tags when
-#   libresidfp 1.3 and libsidplayfp 3.2 ship.
-#
-#   libsidplayfp only forwards the ReSIDfp tunables a libresidfp actually has,
-#   decided when libsidplayfp itself is built. Against libresidfp 1.2, master
-#   turns 330pF into 470pF and ignores the noise level, without a diagnostic.
-#   Hence libresidfp is built and installed FIRST, and this script checks its
-#   version before continuing.
-#
 # Override with:  LIBRESIDFP_REF=... LIBSIDPLAYFP_REF=... ./scripts/bootstrap-libsidplayfp-msys2.sh
 
-# libresidfp main, "Lower the default noise level" (2026-10-13)
-LIBRESIDFP_REF="${LIBRESIDFP_REF:-c1791383ca843a855e5d4366da6a7277e34e801d}"
-# libsidplayfp master, "Run workflows on stable branches" (2026-10-21). Not the
-# tip: its "Prepare for release" (6236cd9f) committed configure.ac with merge
-# conflict markers, so it labels itself 3.1.2 despite the 3.2 API, and the
-# bridge then compiles out the 330pF caps and the noise level. The two commits
-# after it touch only the authors file and the USBSID-Pico driver.
-LIBSIDPLAYFP_REF="${LIBSIDPLAYFP_REF:-6d1da4dce5ec2eea18f2b1a6a483e49a532f9b41}"
 PREFIX="${SIDFP_PREFIX:-/ucrt64}"
 WORK_DIR="${SIDFP_WORK:-${1:-$HOME}}"
 
@@ -39,7 +14,8 @@ if [ "${MSYSTEM:-}" != "UCRT64" ]; then
   echo "Warning: MSYSTEM is '${MSYSTEM:-unset}', expected UCRT64. Start the 'MSYS2 UCRT64' shell." >&2
 fi
 
-for tool in git autoreconf automake libtool make pkg-config; do
+# libtoolize, which autoreconf runs; configure writes its own ./libtool.
+for tool in git autoreconf automake libtoolize make pkg-config; do
   command -v "$tool" >/dev/null 2>&1 || { echo "Missing required command: $tool" >&2; exit 1; }
 done
 
@@ -49,7 +25,7 @@ if ! command -v xa >/dev/null 2>&1 && ! command -v xa65 >/dev/null 2>&1; then
 fi
 
 mkdir -p "$WORK_DIR" "$PREFIX"
-# Absolute from here on: prepare_checkout cd's into the first checkout, so a
+# Absolute from here on: sidfp_prepare_checkout cd's into each checkout, so a
 # relative work dir put the second clone inside it, and a relative prefix broke
 # configure --prefix and PKG_CONFIG_PATH.
 # CDPATH is cleared for the cd: with it exported, cd prints the directory it
@@ -58,74 +34,11 @@ WORK_DIR="$(CDPATH='' cd -- "$WORK_DIR" >/dev/null && pwd)"
 PREFIX="$(CDPATH='' cd -- "$PREFIX" >/dev/null && pwd)"
 export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
 
-# Prepare an existing or fresh checkout at a pinned ref.
-# 'make distclean' matters: autoreconf on a tree that still carries generated
-# Makefiles and .deps from a previous ref fails in confusing ways.
-prepare_checkout() {
-  local dir="$1" url="$2" ref="$3"
-
-  if [ ! -d "$dir/.git" ]; then
-    git clone "$url" "$dir"
-  fi
-
-  cd "$dir"
-  git fetch --tags --prune origin
-  make distclean >/dev/null 2>&1 || true
-  git checkout --detach "$ref"
-  git submodule sync --recursive >/dev/null
-  git submodule update --init --recursive --force
-  autoreconf -vfi
-}
-
-# Both sources first, nothing built yet: which libresidfp the chosen libsidplayfp
-# needs is known only from its sources, and the gate used to run after
-# libresidfp had been installed, so an abort left a libsidplayfp in the prefix
-# that no longer loaded against the libresidfp next to it.
-echo "==== sources: libresidfp $LIBRESIDFP_REF, libsidplayfp $LIBSIDPLAYFP_REF ===="
-prepare_checkout "$WORK_DIR/libsidplayfp" https://github.com/libsidplayfp/libsidplayfp.git "$LIBSIDPLAYFP_REF"
-prepare_checkout "$WORK_DIR/libresidfp" https://github.com/libsidplayfp/libresidfp.git "$LIBRESIDFP_REF"
-
-# The last m4_define of a part counts, as in m4 itself.
-version_part() {
-  sed -n "s/^m4_define(\[lib_$2\], \[\([0-9]*\)\]).*/\1/p" "$1/configure.ac" | tail -n 1
-}
-sidplayfp_major="$(version_part "$WORK_DIR/libsidplayfp" major)"
-sidplayfp_minor="$(version_part "$WORK_DIR/libsidplayfp" minor)"
-residfp_major="$(version_part "$WORK_DIR/libresidfp" major)"
-residfp_minor="$(version_part "$WORK_DIR/libresidfp" minor)"
-
-# libsidplayfp hands ReSIDfp only the tunables its build-time libresidfp has, and
-# takes the rest without a word: 3.1's DAC leakage, wave offset and DC blocker
-# need libresidfp 1.2, 3.2's 330pF caps and noise level need 1.3.
-needed_minor=2
-if [ "${sidplayfp_major:-0}" -gt 3 ] || { [ "${sidplayfp_major:-0}" -eq 3 ] && [ "${sidplayfp_minor:-0}" -ge 2 ]; }; then
-  needed_minor=3
-fi
-if [ "${residfp_major:-0}" -lt 1 ] || { [ "${residfp_major:-0}" -eq 1 ] && [ "${residfp_minor:-0}" -lt "$needed_minor" ]; }; then
-  echo "libsidplayfp ${sidplayfp_major:-?}.${sidplayfp_minor:-?} needs libresidfp 1.$needed_minor or newer, but $LIBRESIDFP_REF is ${residfp_major:-?}.${residfp_minor:-?}:" >&2
-  echo "its ReSIDfp tunables would be silently ignored. Nothing was built or installed. Aborting." >&2
-  exit 1
-fi
-
-echo "==== libresidfp $LIBRESIDFP_REF ===="
-cd "$WORK_DIR/libresidfp"
-./configure --prefix="$PREFIX"
-make -j"$(nproc)"
-make install
-
-residfp_version="$(pkg-config --modversion libresidfp)"
-echo "libresidfp installed: $residfp_version"
-if ! pkg-config --atleast-version=1.$needed_minor libresidfp; then
-  echo "libresidfp $residfp_version is older than 1.$needed_minor: libsidplayfp would accept its newer" >&2
-  echo "ReSIDfp tunables and silently ignore them. Aborting." >&2
-  exit 1
-fi
-
-echo "==== libsidplayfp $LIBSIDPLAYFP_REF ===="
-cd "$WORK_DIR/libsidplayfp"
-./configure --prefix="$PREFIX"
-make -j"$(nproc)"
-make install
+# The pins, the checkout, the version gate and the build are shared with the
+# other bootstrap script.
+. "$(dirname "${BASH_SOURCE[0]}")/lib/sidfp-deps.sh"
+sidfp_fetch_sources
+sidfp_build_libs "$(nproc)"
 
 echo
 echo "Installed into $PREFIX:"

@@ -53,59 +53,97 @@ the authors file and the USBSID-Pico driver. Move both pins to tags once
 libresidfp 1.3 and libsidplayfp 3.2 are released; the newest releases today are
 libresidfp v1.2.3 and libsidplayfp v3.1.2.
 
-The noise replaces dithering that was shared by every engine in the process.
-With 1.2 that shifted two renders of a tune, the PCM cache against live playback
-say, by up to a frame even with the same power-on delay; with 1.3 such renders
-came out identical sample for sample in testing.
+The noise replaces dithering that was shared by every engine in the process
+and shifted two renders of a tune against each other by up to a frame. With
+1.3, two engines with the same power-on delay render the same samples. The
+bridge draws one random delay per load for the live engine and every cache
+render, so the PCM cache holds exactly what live playback plays. It also
+configures each engine before loading the tune: libsidplayfp's `Player::config`
+powers a loaded tune up before it stores the configuration it was given, so an
+explicit power-on delay took effect one load late and a cache render, always a
+fresh engine, started from a random delay whatever was set.
 
 libsidplayfp only forwards the ReSIDfp tunables a libresidfp actually has, and
 that is decided when libsidplayfp itself is built. 3.1 added DAC leakage, 6581
 wave offset and DC-blocker resistance, which need libresidfp 1.2; 3.2 added the
 330pF caps and the noise level, which need libresidfp 1.3. Against an older
 libresidfp they link fine and silently do nothing. That is why libresidfp is
-always built and installed first, why the bootstrap scripts refuse to continue
-when it is too old for the libsidplayfp being built, and why CMake warns.
+always built and installed first, and why the bootstrap scripts check both
+versions before they build anything. The pins, that check and the build steps
+live once, in `scripts/lib/sidfp-deps.sh`, which both bootstrap scripts source;
+it also stops on a `configure.ac` with merge-conflict markers.
 
-The bridge also builds against the releases. Against libsidplayfp 3.1 the
-330pF caps play as the standard 470pF and the noise level has no effect, and
-the configuration screen marks both as needing libsidplayfp 3.2. The noise
-level runs from 1 to 8 (5 by default): libresidfp's 0, no noise, shifts by
-`level - 1` in `Noise::setLevel`, which is undefined for 0, so it is not offered.
+The bridge needs at least libsidplayfp 3.2 and libresidfp 1.3: CMake refuses
+older ones, as does the bridge's own source. It used to carry a fallback for
+the 3.1 releases that nothing built or checked, while this project follows the
+newest of both. The noise level runs from 1 to 8 (5 by default): libresidfp's
+0, no noise, shifts by `level - 1` in `Noise::setLevel`, which is undefined for
+0, so it is not offered.
 
 ## Runtime controls
 
 ```text
-B/O        browse and load a .sid file
-PgDn/PgUp  next / previous .sid file in the same folder
+B/O        browse and load a .sid file; starts on the tune playing, / filters the folder
+F or /     find a tune in HVSC by name, any words in any order
+PgDn/PgUp  next / previous .sid file (in the shuffle orders PgUp goes back)
 Space      play / pause
 S          stop and reset to tune start
-N/P        next / previous subtune
+N/P        next / previous subtune (a tune with one subtune is left playing)
+0-9        pick a subtune by number; two digits from subtune 10 on
 A          auto-advance on / off
-+/-        volume
+Z          play order: folder, loop folder, shuffle folder, shuffle all of HVSC
++/-        volume, saved with the settings a second after the last change
 K          write the tune to a WAV
 M          toggle playback source between live emulation and the PCM cache
-←/→        seek within the PCM cache
+←/→        seek 5 s within the PCM cache, rendering it again if it was cancelled
+↑/↓        seek 30 s within the PCM cache
 X          cancel a running cache render or WAV export
 I          HVSC info screen (STIL text, song lengths) for the loaded tune
 H          pick the HVSC root folder
 C          configuration screen for libsidplayfp/libresidfp options
 R          re-probe local roms folder
-Q/Esc      quit
+L          message log: everything the status line has shown
+F1 or ?    help: every key, and where the settings and WAVs are kept
+Q/Esc      quit (while a WAV export is being written, asks first: Y quits)
 ```
 
-The Time row shows the song's HVSC length after the clock when the database has
-one. With auto-advance on, which is the default, a song that reaches that length
-moves on to the next subtune, round past the last one to those before the song
-the file started on (its default, or the one picked with N or P), then to the
-next file in its folder that loads, and playback stops after the last one.
+The player reopens the last tune and subtune at startup, paused, so Space carries
+on where you left off; `--no-resume` skips that for one start, and
+`"ResumeLastTune": false` in `settings.json` for good. On the command line,
+
+```text
+SidFpNet10Player [--no-resume] [--subtune N] [file.sid | folder]
+```
+
+plays a tune at once (from subtune N) or opens the browser in a folder, which also
+makes it work with "Open with" and as a file association.
+
+The browser, the search, the configuration screen and the text screens leave the
+player running: a song that reaches its length moves on while one of them is open,
+the bottom row shows what is playing, and what happened meanwhile is in the status
+when it closes.
+
+The Time row shows the song's length after the clock when there is one: HVSC's,
+or the one a PSID v5 file carries itself. With auto-advance on, which is the
+default, a song that reaches that length moves on to the next subtune, round
+past the last one to those before the song the file started on (its default,
+or the one picked with N or P), then to the next file in its folder that loads,
+and playback stops after the last one.
 Songs without a known length play until they are stopped, and the State row
 says so. A WAV export still being written when its song ends is finished before
 moving on. `A` turns it off, and the choice is saved.
 
+`Z` changes what comes after the last subtune, for auto-advance and `PgDn` alike:
+the next file in the folder (stopping after the last), the folder in a loop, the
+folder shuffled (every tune once before any repeats), or all of HVSC shuffled. In
+the shuffle orders `PgUp` goes back through the tunes heard.
+
 Messages appear on the status line above the key hints. A window of 21 rows or
 more gives the status two lines, so a long message wraps instead of being cut off.
 
-`M` switches to the PCM cache at the position you are hearing. Going back to live
+`M` switches to the PCM cache at the very sample being played: the device
+callback makes the switch between two blocks, and the cache holds the same
+samples as the live stream, so nothing repeats or drops. Going back to live
 emulation resumes where the live engine was when the cache took over, because the
 emulator cannot seek; the status line says where that is.
 
@@ -140,6 +178,10 @@ Tunes that are C64 BASIC programs, about 400 in HVSC, need the real KERNAL and
 BASIC ROMs: without them the load is refused with a message naming the two
 files, and whatever was playing carries on.
 
+A PSID v5 tune that asks for an FM OPL chip (an SFX Sound Expander) is refused
+with a message saying so, before it touches the tune that is playing:
+libsidplayfp does not emulate the chip.
+
 Do not redistribute Commodore ROMs unless you have the rights to do so.
 
 ## Windows build prerequisites
@@ -173,10 +215,11 @@ there, and clones them if they are not. `make distclean` runs before switching
 refs, because `autoreconf` on a tree still carrying generated files from a
 previous ref fails in confusing ways.
 
-To try different versions, the newest releases for example:
+To try other commits (the bridge needs libsidplayfp 3.2 and libresidfp 1.3 or
+newer):
 
 ```bash
-LIBRESIDFP_REF=v1.2.3 LIBSIDPLAYFP_REF=v3.1.2 ./scripts/bootstrap-libsidplayfp-msys2.sh
+LIBRESIDFP_REF=<commit> LIBSIDPLAYFP_REF=<commit> ./scripts/bootstrap-libsidplayfp-msys2.sh
 ```
 
 ## Windows: build native bridge
@@ -357,11 +400,12 @@ only managed version to keep current is the .NET SDK itself.
 
 ## Notes
 
-- The realtime audio callback stays native. In live mode it does no locking, allocation or emulation: a render thread fills a lock-free ring buffer and the callback only copies out of it, so a UI frame can never stall the audio device. In PCM-cache mode it copies from the prerendered buffer under the cache's mutex, which the UI and the render worker only ever hold briefly. Underruns are counted in live mode and shown on the debug line. Once the device has about half a second in hand, the render thread pauses between chunks, so the clock and the debug line, which share its lock, keep updating while it refills the buffer after a load.
-- If no audio device can be opened, miniaudio's null backend plays silently in real time. Every start of playback tries the real backends again, and a device that fails to start, for example after the Windows Audio service or the PulseAudio or PipeWire server restarted, is reopened and started once more.
+- The realtime audio callback stays native. In live mode it does no locking, allocation or emulation: a render thread fills a lock-free ring buffer and the callback only copies out of it, so a UI frame can never stall the audio device. In PCM-cache mode it copies from the prerendered buffer under the cache's mutex, which the UI and the render worker only ever hold briefly. Underruns are counted in live mode and shown on the debug line. Once the device has about half a second in hand, the render thread pauses between chunks, so the debug line, which shares its lock, keeps updating while it refills the buffer after a load. The clock never takes the render thread's lock: in live mode it reads, with no lock at all, the count of samples the device has taken from the ring, and in cache mode it reads the cache's cursor under the cache's mutex, one of those brief holds.
+- If no audio device can be opened, miniaudio's null backend plays silently in real time, and the Audio row says so; otherwise it names the backend in use (WASAPI, PulseAudio, ALSA, ...). Every start of playback tries the real backends again, and a device that fails to start, for example after the Windows Audio service or the PulseAudio or PipeWire server restarted, is reopened and started once more.
 - When live emulation fails, for example on a tune that runs into an illegal opcode, the audio already rendered plays out first, and the status line then says what failed instead of showing a silent pause.
 - Loading a file libsidplayfp cannot read leaves the tune that is playing loaded and playing, with its PCM cache. Only a file that parses but then fails to start in the engine unloads it.
-- The main TUI uses fixed-position drawing to avoid scroll/flicker.
+- The main TUI uses fixed-position drawing to avoid scroll/flicker. Each row is written in one pass, padded to the window width rather than blanked first, and a row whose text and colours have not changed is not written again, so a key that changes the volume rewrites one row instead of the whole screen.
+- A tune starts playing before its HVSC song length and STIL text are looked up. Both database indexes are built in the background at startup and when the HVSC root changes, so the first load from a collection does not wait for them either.
 - The configuration screen exposes the current runtime libsidplayfp/ReSIDfp options wired through the native bridge.
 - Loading a tune prerenders it into memory so `M` and `←/→` work immediately. `K` additionally writes a WAV and tells you where; nothing is written to disk otherwise. WAVs go to `SidFpNet10Player/WAV` in the local application-data folder, named `<tune>_song<n>_<first 8 MD5 digits>.wav`. When the prerender is already complete, `K` writes it out as it is, without rendering again or interrupting cache playback; while it is still running, `K` has that render write the WAV when it finishes instead of starting over. A WAV is written beside its final name and only replaces an existing file once it is complete, and an export that is cancelled or cannot be written loses only the file: the rendered cache stays complete. Long file names are cut to 64 characters in the WAV name. Loading another tune, changing subtune or applying settings cancels an export in progress, and the status line says so.
 - The bridge and the managed app share a settings struct passed by raw pointer, so they must be rebuilt together. `sidfp_abi_version` plus a struct-size check make a mismatch fail at startup with a clear message instead of corrupting memory.

@@ -9,9 +9,6 @@
 
 #include "bridge_common.h"
 
-#if !defined(SIDFP_HAVE_RESIDFP31_TUNABLES)
-#  error "include residfp_compat.h"
-#endif
 
 namespace sidfp::detail
 {
@@ -89,7 +86,6 @@ namespace sidfp::detail
             }
         }
 
-#if SIDFP_HAVE_RESIDFP32_TUNABLES
         SidConfig::sid_caps_t toCaps6581(int value)
         {
             switch (value)
@@ -100,7 +96,6 @@ namespace sidfp::detail
                 default: return SidConfig::C470PF;
             }
         }
-#endif
 
         std::vector<uint8_t> romOrEmpty(const uint8_t* data, int32_t length, size_t expected)
         {
@@ -200,19 +195,12 @@ namespace sidfp::detail
         resid->filter6581Curve(settings.filter6581Curve);
         resid->filter6581Range(settings.filter6581Range);
         resid->filter8580Curve(settings.filter8580Curve);
-#if SIDFP_HAVE_RESIDFP32_TUNABLES
         resid->set6581caps(toCaps6581(settings.caps6581));
         resid->setNoiseLevel(settings.noiseLevel);
-#else
-        // Two caps before 3.2: the 330pF ones play as the standard 470pF.
-        resid->enableOld6581caps(settings.caps6581 == 1);
-#endif
         resid->combinedWaveformsStrength(toCombinedWaveformStrength(settings.combinedWaveformsStrength));
-#if SIDFP_HAVE_RESIDFP31_TUNABLES
         resid->dacLeakage(settings.dacLeakage);
         resid->offset6581(settings.offset6581);
         resid->dcbRes(settings.dcbRes);
-#endif
     }
 
     SidConfig makeSidConfig(const SidFpSettings& settings, int sampleRate, sidbuilder* builder)

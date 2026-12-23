@@ -8,6 +8,25 @@ namespace SidFpNet10Player.Tui;
 /// </summary>
 internal static class Screen
 {
+    private readonly record struct RowState(string Text, ConsoleColor Foreground, int KeyLength, ConsoleColor? Background, int Width);
+
+    // What each row shows, so a row painted again unchanged is skipped. Every key
+    // repainted all 22 to 32 rows of the main screen, about 14 console calls each
+    // on Windows, and the clock rows were rewritten five times a second while
+    // paused. Forgotten by Clear() and by anything else that writes to the
+    // console directly (ForgetRows), so the next paint draws every row again.
+    private static RowState?[] _rows = new RowState?[64];
+
+    /// <summary>Clears the window and forgets what every row showed.</summary>
+    public static void Clear()
+    {
+        Console.Clear();
+        ForgetRows();
+    }
+
+    /// <summary>For console output that does not go through <see cref="WriteAt"/>: the next paint draws every row.</summary>
+    public static void ForgetRows() => Array.Clear(_rows);
+
     /// <summary>Width of the key column in a <see cref="WritePairAt"/> row.</summary>
     public const int KeyWidth = 16;
 
@@ -29,17 +48,19 @@ internal static class Screen
         if (row < 0 || row >= Console.WindowHeight)
             return;
 
+        // Sanitise at the single point where text reaches the terminal. Tune metadata,
+        // STIL entries and file names all arrive from files and all pass through here.
+        int width = Console.WindowWidth;
+        string clipped = ClipToWidth(SidCharset.ForDisplay(text), width);
+        var state = new RowState(clipped, foreground, keyLength, background, width);
+        if (row < _rows.Length && _rows[row] == state)
+            return;
+
         // No save and restore of the cursor around the write. The cursor is hidden,
         // so restoring it achieved nothing visible, and on Unix reading
         // Console.CursorLeft/Top can cost a terminal round trip whose reply arrives
         // on the same input stream as the keys.
         Console.SetCursorPosition(0, row);
-        Console.Write(new string(' ', Math.Max(1, Console.WindowWidth - 1)));
-        Console.SetCursorPosition(0, row);
-
-        // Sanitise at the single point where text reaches the terminal. Tune metadata,
-        // STIL entries and file names all arrive from files and all pass through here.
-        string clipped = ClipToWidth(SidCharset.ForDisplay(text));
         if (keyLength <= 0)
         {
             Console.ForegroundColor = foreground;
@@ -47,17 +68,27 @@ internal static class Screen
                 Console.BackgroundColor = back;
             Console.Write(clipped);
             Console.ResetColor();
-            return;
+        }
+        else
+        {
+            string keyPart = clipped.Length <= keyLength ? clipped : clipped[..keyLength];
+            string valuePart = clipped.Length <= keyLength ? string.Empty : clipped[keyLength..];
+            Console.ForegroundColor = ConsoleTheme.Dim;
+            Console.Write(keyPart);
+            Console.ForegroundColor = foreground;
+            Console.Write(valuePart);
+            Console.ResetColor();
         }
 
-        string keyPart = clipped.Length <= keyLength ? clipped : clipped[..keyLength];
-        string valuePart = clipped.Length <= keyLength ? string.Empty : clipped[keyLength..];
-        Console.ForegroundColor = ConsoleTheme.Dim;
-        Console.Write(keyPart);
-        Console.ResetColor();
-        Console.ForegroundColor = foreground;
-        Console.Write(valuePart);
-        Console.ResetColor();
+        // The rest of the row in the default colours, after the text rather than
+        // before it: a row blanked first and then filled showed blank for a frame.
+        int pad = width - 1 - TextColumns.Width(clipped);
+        if (pad > 0)
+            Console.Write(new string(' ', pad));
+
+        if (row >= _rows.Length)
+            Array.Resize(ref _rows, row + 16);
+        _rows[row] = state;
     }
 
     /// <summary>A "Key            value" row, key column dark gray.</summary>
@@ -90,14 +121,10 @@ internal static class Screen
     /// wraps. Measured in terminal columns rather than chars, and never splits a
     /// character: see <see cref="TextColumns"/>.
     /// </summary>
-    public static string ClipToWidth(string text)
-    {
-        int width = Console.WindowWidth;
-        if (width <= 1)
-            return string.Empty;
+    public static string ClipToWidth(string text) => ClipToWidth(text, Console.WindowWidth);
 
-        return TextColumns.Clip(text, width - 1);
-    }
+    private static string ClipToWidth(string text, int width) =>
+        width <= 1 ? string.Empty : TextColumns.Clip(text, width - 1);
 
     /// <summary>Puts the terminal back the way the shell expects it.</summary>
     public static void TrySetup()
@@ -119,7 +146,7 @@ internal static class Screen
         try { Console.ResetColor(); } catch (IOException) { }
         if (clear)
         {
-            try { Console.Clear(); } catch (IOException) { }
+            try { Clear(); } catch (IOException) { }
         }
         try { Console.CursorVisible = true; } catch (IOException) { }
         try { Console.OutputEncoding = originalEncoding; } catch (IOException) { }
