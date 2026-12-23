@@ -20,6 +20,7 @@ internal static class Program
             return usage.Problem is null ? 0 : 3;
         }
 
+        LinuxFonts.BindHarfBuzz();
         return BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
     }
 

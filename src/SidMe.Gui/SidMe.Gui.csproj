@@ -4,6 +4,8 @@
     <OutputType>WinExe</OutputType>
     <AssemblyName>SidMe.Gui</AssemblyName>
     <RootNamespace>SidMe.Gui</RootNamespace>
+    <!-- The LibraryImport source generator emits unsafe code. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\sidme.ico</ApplicationIcon>
     <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
