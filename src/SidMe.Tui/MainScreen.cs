@@ -127,7 +127,7 @@ internal sealed class MainScreen
 
         Screen.WriteAt(TuneHeaderRow, "Tune information", ConsoleColor.Cyan);
         Screen.DrawLineAt(TuneHeaderRow + 1);
-        PaintTuneInfo(session.Player.CurrentInfo, session.Hvsc);
+        PaintTuneInfo(session.Player.CurrentInfo, session.Hvsc, session.Header);
 
         PaintStatus(status);
         Screen.WriteAt(KeysRow, KeyHints.FirstOrDefault(hint => hint.Length < Console.WindowWidth) ?? KeyHints[^1], ConsoleTheme.Dim);
@@ -185,7 +185,6 @@ internal sealed class MainScreen
         return cache;
     }
 
-    /// <summary>Repaints only the status row.</summary>
     private const string StatusLabel = "Status  ";
 
     /// <summary>
@@ -253,16 +252,20 @@ internal sealed class MainScreen
     internal static bool BottomRowFree(int height) =>
         height - 1 > Math.Max(KeysRowFor(height), LastInfoRowFor(height));
 
-    private static void PaintTuneInfo(SidTuneInfo info, HvscTuneMetadata hvsc)
+    private static void PaintTuneInfo(SidTuneInfo info, HvscTuneMetadata hvsc, SidHeader? header)
     {
         int row = FirstInfoRow;
         int lastInfoRow = LastInfoRowFor(Console.WindowHeight);
 
-        foreach ((string key, string value) in PlayerText.TuneRows(info, hvsc))
+        foreach ((string key, string value) in PlayerText.TuneRows(info, hvsc, header))
         {
             if (row > lastInfoRow)
                 break;
             Screen.WritePairAt(row++, key, value);
+
+            // The map under its numbers: 2 KB to a character, so 80 columns hold it.
+            if (key == "Memory" && row <= lastInfoRow && MemoryMap.For(info) is MemoryMap map)
+                Screen.WritePairAt(row++, string.Empty, $"$0000 {map.Draw(32)} $FFFF");
         }
 
         // A tall window has room left over below the list.

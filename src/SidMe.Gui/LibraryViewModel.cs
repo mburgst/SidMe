@@ -77,8 +77,28 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
         Mark();
     }
 
+    /// <summary>The tunes dropped together, in place of a folder's. Up leads to the playing tune's folder.</summary>
+    public void ShowPlaylist(IReadOnlyList<string> files)
+    {
+        _all = [.. files.Select(file => new LibraryEntry(Path.GetFileName(file), file, isFolder: false))];
+        Folder = PlaylistName;
+        if (Filter.Length > 0)
+            Filter = "";
+        else
+            ApplyFilter();
+        Mark();
+    }
+
+    private const string PlaylistName = "Playlist";
+
     public void Up()
     {
+        if (Folder == PlaylistName)
+        {
+            Open(player.Session.SidBrowserStart);
+            return;
+        }
+
         if (Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(Folder)) is { Length: > 0 } parent)
             Open(parent);
     }

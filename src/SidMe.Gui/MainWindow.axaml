@@ -190,7 +190,9 @@
           <Border Grid.Row="1" Classes="panel" Padding="8,4,8,8">
             <TabControl x:Name="DetailTabs" Padding="0">
               <TabItem Header="Tune">
-                <ScrollViewer Margin="8,10,0,0">
+                <DockPanel>
+                <gui:MemoryBar DockPanel.Dock="Top" Margin="8,10,12,0" Map="{Binding Memory}" ToolTip.Tip="{Binding MemoryTip}" />
+                <ScrollViewer Margin="8,8,0,0">
                   <ItemsControl ItemsSource="{Binding Info}">
                     <ItemsControl.ItemTemplate>
                       <DataTemplate DataType="gui:InfoRow">
@@ -202,6 +204,7 @@
                     </ItemsControl.ItemTemplate>
                   </ItemsControl>
                 </ScrollViewer>
+                </DockPanel>
               </TabItem>
               <TabItem Header="HVSC / STIL">
                 <ScrollViewer Margin="8,10,0,0">

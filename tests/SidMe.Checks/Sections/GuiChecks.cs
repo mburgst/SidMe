@@ -81,6 +81,24 @@ internal static class GuiChecks
             return filtered && played;
         }, "only B.sid left, auto-advance untouched, Enter goes to the list and plays it");
 
+        Check("dropped files play as a playlist, and the tune's memory range is worked out from its header", () =>
+        {
+            (PlayerViewModel player, MainWindow window) = Open(new StartRequest.Nothing());
+            using PlayerSession session = player.Session;
+            player.PlayDropped([tunes[1], tunes[0]]);
+            bool first = Path.GetFileName(session.CurrentFile) == "B.sid" && session.Playlist.Count == 2;
+            player.NextFile();
+            bool second = Path.GetFileName(session.CurrentFile) == "A.sid" && session.Playlist.Count == 2;
+            bool memory = player.Memory is { Start: 0x1000, End: 0x103F, Init: 0x1000, Play: 0x1003 }
+                && player.Memory.Draw(32) == "··█·················░░░░··░░░░░░";
+            Console.WriteLine($"          {player.Memory?.Describe()}  {player.Memory?.Draw(32)}");
+            player.PlayDropped([Path.GetDirectoryName(tunes[0])!]);
+            bool folder = session.Playlist.Count == 0 && Path.GetFileName(session.CurrentFile) == "A.sid";
+            string[] parsed = [.. DroppedPaths.Parse(@"'/a b/c.sid' /d\ e.sid", windows: false), .. DroppedPaths.Parse("\"C:\\a b\\c.sid\" D:\\d.sid", windows: true)];
+            window.Close();
+            return first && second && memory && folder && parsed.SequenceEqual(["/a b/c.sid", "/d e.sid", @"C:\a b\c.sid", @"D:\d.sid"]);
+        }, "B then A as dropped, $1000-$103F, one folder plays as a folder, quoted and escaped paths read");
+
         Check("the volume, play order and position controls reach the session, and its changes reach them", () =>
         {
             (PlayerViewModel player, MainWindow window) = Open(new StartRequest.PlayFile(tunes[0], 0));

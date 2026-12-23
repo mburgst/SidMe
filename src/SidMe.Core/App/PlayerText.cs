@@ -48,22 +48,25 @@ internal static class PlayerText
     public static string HexSidBase(ushort value) => value == 0 ? "-" : Hex16(value);
 
     /// <summary>The tune's details, what a tune is first: an 80x25 window has room for the first five.</summary>
-    public static IReadOnlyList<(string Key, string Value)> TuneRows(SidTuneInfo info, HvscTuneMetadata hvsc) =>
+    public static IReadOnlyList<(string Key, string Value)> TuneRows(SidTuneInfo info, HvscTuneMetadata hvsc, SidHeader? header = null) =>
     [
         ("Title", info.Title),
         ("Author", info.Author),
         ("Released", info.Released),
         ("Songs", info.Songs == 0 ? "-" : $"{info.CurrentSong}/{info.Songs} (default {info.StartSong})"),
         ("Song length", info.Songs == 0 ? "-" : hvsc.GetLengthSummary(info.CurrentSong)),
-        ("Format", info.Format),
+        ("Memory", MemoryMap.For(info)?.Describe() ?? "-"),
+        ("Free memory", header?.DescribeFree() ?? "-"),
+        ("Load/Init/Play", info.Songs == 0 ? "-" : $"{Hex16(info.LoadAddress)} / {Hex16(info.InitAddress)} / {(info.PlayAddress == 0 ? "none, init sets up an interrupt" : Hex16(info.PlayAddress))}"),
+        ("Format", header is null ? info.Format : $"{info.Format}, version {header.Version}"),
         ("Clock", info.Clock),
         ("Speed", info.Speed),
+        ("Play called by", header?.DescribeTiming(info.Songs) ?? "-"),
         ("Compatibility", info.Compatibility),
         ("SID chips", info.SidChips == 0 ? "-" : $"{info.SidChips} declared, {info.InstalledSids} installed"),
         ("SID model(s)", info.DescribeSidModels()),
         ("SID base(s)", $"{HexSidBase(info.SidBase1)}, {HexSidBase(info.SidBase2)}, {HexSidBase(info.SidBase3)}"),
-        ("Load/Init/Play", $"{Hex16(info.LoadAddress)} / {Hex16(info.InitAddress)} / {Hex16(info.PlayAddress)}"),
-        ("Data length", info.DataFileLength == 0 ? "-" : $"file {info.DataFileLength:N0} bytes, C64 payload {info.C64DataLength:N0} bytes"),
+        ("Data length", info.DataFileLength == 0 ? "-" : $"file {info.DataFileLength:N0} bytes, in memory {info.C64DataLength:N0} bytes"),
         ("MD5", info.Md5),
     ];
 }

@@ -201,18 +201,16 @@ internal sealed partial class MainWindow : Window
 
     private void OnDrop(object? sender, DragEventArgs e)
     {
-        string? path = e.DataTransfer.TryGetFiles()?.Select(item => item.TryGetLocalPath()).FirstOrDefault(p => p is not null);
-        if (path is null)
+        string[] paths = [.. (e.DataTransfer.TryGetFiles() ?? []).Select(item => item.TryGetLocalPath()).OfType<string>()];
+        if (paths.Length == 0)
             return;
 
-        if (Directory.Exists(path))
-        {
-            _player.Library.Open(path);
-            return;
-        }
-
-        _player.Play(path);
-        _player.Library.Open(_player.Session.SidBrowserStart);
+        _player.PlayDropped(paths);
+        LibraryTabs.SelectedIndex = 0;
+        if (_player.Session.Playlist.Count > 0)
+            _player.Library.ShowPlaylist(_player.Session.Playlist);
+        else
+            _player.Library.Open(paths.Length == 1 && Directory.Exists(paths[0]) ? paths[0] : _player.Session.SidBrowserStart);
     }
 
     // ---- buttons -----------------------------------------------------------

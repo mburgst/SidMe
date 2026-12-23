@@ -95,6 +95,9 @@ internal sealed class PlayerSession : IDisposable
 
     public string? CurrentFile { get; private set; }
     public HvscTuneMetadata Hvsc { get; private set; } = HvscTuneMetadata.Empty;
+
+    /// <summary>The loaded file's own header, null when its format has none.</summary>
+    public SidHeader? Header { get; private set; }
     public float Volume { get; private set; } = 1.0f;
     public bool HasTune => Player.HasTune;
 
@@ -247,6 +250,7 @@ internal sealed class PlayerSession : IDisposable
             {
                 CurrentFile = null;
                 Hvsc = HvscTuneMetadata.Empty;
+                Header = null;
                 RenderChanged();
             }
             throw;
@@ -257,6 +261,9 @@ internal sealed class PlayerSession : IDisposable
         _advancePending = false;
 
         CurrentFile = path;
+        Header = null;   // until it is read below: never the last tune's
+        if (Playlist.Count > 0 && Paths.IndexOf(Playlist, path) < 0)
+            SetPlaylist([]);
         Remember(path);
         _firstSubtune = Math.Max(1, Player.CurrentInfo.CurrentSong);
 
@@ -270,6 +277,7 @@ internal sealed class PlayerSession : IDisposable
         string? playFailure = play ? TryPlay() : null;
 
         Hvsc = HvscTuneMetadata.Load(path, Player.CurrentInfo, Config.HvscRootFolder);
+        Header = SidHeader.Read(path);
         _lastDirectory = Path.GetDirectoryName(path) ?? _lastDirectory;
         Config.LastSidFile = path;
         Config.LastSubtune = Player.CurrentInfo.CurrentSong;
@@ -455,10 +463,10 @@ internal sealed class PlayerSession : IDisposable
         if (PlayOrders.IsShuffle(Config.PlayOrder))
             return delta > 0 ? StepShuffled(anchor) : StepBack();
 
-        IReadOnlyList<string> files = TunesBeside(anchor);
+        IReadOnlyList<string> files = Neighbours(anchor);
         (int index, bool present) = Locate(files, anchor);
         if (files.Count == 0 || (files.Count == 1 && present))
-            return "There is no other .sid file in this folder.";
+            return Playlist.Count > 0 ? "There is no other tune in the playlist." : "There is no other .sid file in this folder.";
 
         // A file that has gone from the folder sits between its old neighbours:
         // index is where it would sort, so +1 goes to index and -1 to the one
@@ -506,6 +514,86 @@ internal sealed class PlayerSession : IDisposable
         }
     }
 
+    /// <summary>
+    /// The tunes dropped together, in order; empty while the folder is what plays.
+    /// The play orders treat it as they do a folder. Loading any other tune ends it.
+    /// </summary>
+    public IReadOnlyList<string> Playlist { get; private set; } = [];
+
+    /// <summary>A drop of more than this is cut: it is a collection, which the shuffle over HVSC is for.</summary>
+    internal const int PlaylistLimit = 10_000;
+
+    /// <summary>What comes before and after <paramref name="file"/>: the playlist it is in, or its folder.</summary>
+    private IReadOnlyList<string> Neighbours(string file) =>
+        Paths.IndexOf(Playlist, file) >= 0 ? Playlist : TunesBeside(file);
+
+    private void SetPlaylist(IReadOnlyList<string> files)
+    {
+        Playlist = files;
+        _shuffleRound.Clear();
+        _shuffleFolder = null;
+    }
+
+    /// <summary>
+    /// Plays files and folders dropped on the player. One file or one folder plays
+    /// on through its folder, as if picked there; anything more becomes a playlist,
+    /// folders with all their subfolders.
+    /// </summary>
+    public string PlayDropped(IReadOnlyList<string> paths)
+    {
+        if (paths.Count == 1)
+        {
+            string? single = Directory.Exists(paths[0]) ? TunesIn(paths[0], recurse: false).FirstOrDefault() : paths[0];
+            if (single is not null)
+            {
+                string loaded = LoadTune(single);
+                SetPlaylist([]);   // also when the tune was in it
+                return loaded;
+            }
+        }
+
+        List<string> files = [.. paths
+            .SelectMany(path => Directory.Exists(path) ? TunesIn(path, recurse: true) : [path])
+            .Distinct().Take(PlaylistLimit)];
+        if (files.Count == 0)
+            return "There is no .sid file in there.";
+
+        IReadOnlyList<string> before = Playlist;
+        SetPlaylist(files);
+        int skipped = 0;
+        foreach (string file in files)
+        {
+            try
+            {
+                string loaded = LoadTune(file);
+                return Compose($"Playlist of {files.Count:N0} {(files.Count == 1 ? "tune" : "tunes")}.", SkippedNote(skipped), loaded);
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or InvalidDataException or IOException or UnauthorizedAccessException)
+            {
+                skipped++;
+                if (skipped == MaxShuffleAttempts)
+                    break;
+            }
+        }
+
+        // Whatever plays still plays, with what it had around it.
+        SetPlaylist(before);
+        throw new InvalidOperationException("None of the dropped files would load.");
+    }
+
+    private static IEnumerable<string> TunesIn(string folder, bool recurse)
+    {
+        var options = new EnumerationOptions
+        {
+            MatchCasing = MatchCasing.CaseInsensitive,
+            AttributesToSkip = 0,
+            IgnoreInaccessible = true,
+            RecurseSubdirectories = recurse,
+        };
+        return Directory.EnumerateFiles(folder, "*.sid", options).Take(PlaylistLimit)
+            .OrderBy(Path.GetDirectoryName, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase);
+    }
 
     public string ToggleAutoAdvance()
     {
@@ -661,7 +749,7 @@ internal sealed class PlayerSession : IDisposable
         if (HasTune)
             Player.Stop();
         return Compose(ended, SkippedNote(skipped), Config.PlayOrder == PlayOrders.Folder
-            ? "That was the last tune in the folder; stopped."
+            ? $"That was the last tune in the {(Playlist.Count > 0 ? "playlist" : "folder")}; stopped."
             : "No other tune would load; stopped.");
     }
 
@@ -693,10 +781,11 @@ internal sealed class PlayerSession : IDisposable
             case PlayOrders.ShuffleFolder:
                 while (true)
                 {
-                    string folder = Path.GetDirectoryName(Path.GetFullPath(current)) ?? string.Empty;
+                    // A playlist's round is one round wherever its files are; SetPlaylist starts it anew.
+                    string folder = Playlist.Count > 0 ? "playlist" : Path.GetDirectoryName(Path.GetFullPath(current)) ?? string.Empty;
                     if (_shuffleRound.Count == 0 || !string.Equals(_shuffleFolder, folder, StringComparison.OrdinalIgnoreCase))
                     {
-                        IReadOnlyList<string> tunes = TunesBeside(current);
+                        IReadOnlyList<string> tunes = Neighbours(current);
                         int self = Paths.IndexOf(tunes, current);
                         List<string> round = tunes.Where((_, i) => i != self).ToList();
                         if (round.Count == 0)
@@ -727,7 +816,7 @@ internal sealed class PlayerSession : IDisposable
                 break;
 
             default:
-                IReadOnlyList<string> files = TunesBeside(current);
+                IReadOnlyList<string> files = Neighbours(current);
                 (int index, bool present) = Locate(files, current);
                 for (int i = present ? index + 1 : index; i < files.Count; i++)
                     yield return files[i];

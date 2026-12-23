@@ -201,8 +201,75 @@ internal sealed class PlayerApp : IDialogHost
                 continue;
             }
 
-            Dispatch(Console.ReadKey(intercept: true));
+            ConsoleKeyInfo key = Console.ReadKey(intercept: true);
+            if (_quitQuestion is not null || !TakeDrop(key))
+                Dispatch(key);
         }
+    }
+
+    /// <summary>
+    /// Files dropped on a terminal window arrive as their typed paths, all at once,
+    /// and used to run as single keys: S stopped, Q quit. A key that can start a
+    /// path and has more waiting right behind it is read on to its end. Returns
+    /// whether the key was taken.
+    /// </summary>
+    private bool TakeDrop(ConsoleKeyInfo first)
+    {
+        bool windows = OperatingSystem.IsWindows();
+        bool drive = windows && char.IsAsciiLetter(first.KeyChar);
+        if (!(drive || first.KeyChar is '"' or '\\' || (!windows && first.KeyChar is '/' or '\'')) || !Console.KeyAvailable)
+            return false;
+
+        var typed = new System.Text.StringBuilder().Append(first.KeyChar);
+        if (drive)
+        {
+            ConsoleKeyInfo second = Console.ReadKey(intercept: true);
+            if (second.KeyChar != ':')
+            {
+                // Two keys in quick succession, or a held one.
+                Dispatch(first);
+                if (!_quit)
+                    Dispatch(second);
+                return true;
+            }
+            typed.Append(':');
+        }
+
+        // The terminal may deliver a long drop in pieces.
+        for (int waited = 0; waited < 3;)
+        {
+            if (!Console.KeyAvailable)
+            {
+                waited++;
+                Thread.Sleep(10);
+                continue;
+            }
+            waited = 0;
+            if (Console.ReadKey(intercept: true).KeyChar is var c and not '\0')
+                typed.Append(c);
+        }
+
+        Drop(typed.ToString());
+        return true;
+    }
+
+    /// <summary>Plays what was dropped, as the text the terminal typed for it.</summary>
+    internal void Drop(string typed)
+    {
+        long renderGeneration = _session.RenderGeneration;
+        try
+        {
+            IReadOnlyList<string> paths = DroppedPaths.Parse(typed, OperatingSystem.IsWindows());
+            string? missing = paths.FirstOrDefault(path => !File.Exists(path) && !Directory.Exists(path));
+            _status.Set(paths.Count == 0 ? null : missing is not null ? $"There is no file {missing}." : _session.PlayDropped(paths));
+        }
+        catch (Exception ex)
+        {
+            _status.Fail(ex);
+        }
+
+        _driver.CommandDone(renderGeneration);
+        _screen.Invalidate(clear: false);
     }
 
     /// <summary>Whether the loop ends after this pass.</summary>
@@ -586,6 +653,7 @@ internal sealed class PlayerApp : IDialogHost
         var lines = new List<string> { "Main screen", string.Empty };
         foreach (Command command in _commandList)
             lines.Add($"  {command.Label,-10} {command.Help}");
+        lines.Add("  Drop       files or folders dropped on the window play, several as a playlist");
 
         lines.AddRange(
         [
