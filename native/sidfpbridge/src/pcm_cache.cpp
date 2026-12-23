@@ -64,7 +64,8 @@ namespace sidfp::detail
                 && a.dacLeakage == b.dacLeakage
                 && a.offset6581 == b.offset6581
                 && a.dcbRes == b.dcbRes
-                && a.noiseLevel == b.noiseLevel;
+                && a.noiseLevel == b.noiseLevel
+                && a.strongPulseSaw == b.strongPulseSaw;
         }
 
         // Every field is listed above. A new one has to be added there as well.

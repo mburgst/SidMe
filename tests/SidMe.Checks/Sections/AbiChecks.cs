@@ -27,8 +27,9 @@ internal static class AbiChecks
 
         r.Check("the new tunables sit at the end of the struct",
             () => (int)Marshal.OffsetOf<NativeSidSettings>(nameof(NativeSidSettings.DacLeakage)) == 72
-                && (int)Marshal.OffsetOf<NativeSidSettings>(nameof(NativeSidSettings.NoiseLevel)) == 96,
-            "DacLeakage at offset 72 and NoiseLevel at 96, so every pre-existing field keeps its offset");
+                && (int)Marshal.OffsetOf<NativeSidSettings>(nameof(NativeSidSettings.NoiseLevel)) == 96
+                && (int)Marshal.OffsetOf<NativeSidSettings>(nameof(NativeSidSettings.StrongPulseSaw)) == 100,
+            "DacLeakage at offset 72 and NoiseLevel at 96 and StrongPulseSaw at 100, so every pre-existing field keeps its offset");
 
         r.Check("every managed import binds to an export of the loaded bridge", () =>
         {

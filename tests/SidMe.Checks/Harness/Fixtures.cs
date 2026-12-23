@@ -84,6 +84,25 @@ internal static class Fixtures
         return tune;
     }
 
+    /// <summary>A held note of pulse and sawtooth combined, at half pulse width; play is an RTS.</summary>
+    public static byte[] PulseSawPsid()
+    {
+        byte[] tune = Psid(songs: 1, startSong: 1, load: 0x1000, payload: 64);
+        byte[] code =
+        [
+            0x4C, 0x06, 0x10,               // $1000 init: JMP $1006
+            0x60, 0x00, 0x00,               // $1003 play: RTS
+            0xA9, 0x0F, 0x8D, 0x18, 0xD4,   // $1006 LDA #$0F  STA $D418   volume 15, no filter
+            0xA9, 0x20, 0x8D, 0x01, 0xD4,   //       LDA #$20  STA $D401   frequency high byte
+            0xA9, 0x08, 0x8D, 0x03, 0xD4,   //       LDA #$08  STA $D403   pulse width $800
+            0xA9, 0xF0, 0x8D, 0x06, 0xD4,   //       LDA #$F0  STA $D406   sustain 15, release 0
+            0xA9, 0x61, 0x8D, 0x04, 0xD4,   //       LDA #$61  STA $D404   pulse and sawtooth, gate on
+            0x60,                           //       RTS
+        ];
+        code.CopyTo(tune, 0x7c);
+        return tune;
+    }
+
     /// <summary>
     /// A PSID v5 (libsidplayfp 3.2) with two silent subtunes whose own lengths,
     /// 0:07.5 and 1:02, end the file: four BCD bytes each, MM SS 0M MM.
@@ -96,10 +115,30 @@ internal static class Fixtures
         return [.. tune, 0x00, 0x07, 0x05, 0x00, 0x01, 0x02, 0x00, 0x00];
     }
 
-    /// <summary>A PSID v5 that asks for an FM OPL chip, which libsidplayfp does not emulate.</summary>
+    /// <summary>
+    /// A PSID v5 that plays one held note on a Sound Expander's FM OPL chip, through
+    /// $DF40 (register) and $DF50 (data), and leaves the SID silent.
+    /// </summary>
     public static byte[] PsidV5WithFmOpl()
     {
-        byte[] tune = SilentPsid(songs: 1);
+        byte[] tune = Psid(songs: 1, startSong: 1, load: 0x1000, payload: 64);
+        byte[] code =
+        [
+            0x4C, 0x06, 0x10,               // $1000 init: JMP $1006
+            0x60, 0x00, 0x00,               // $1003 play: RTS
+            0xA2, 0x0A,                     // $1006 LDX #10
+            0xBD, 0x18, 0x10,               // $1008 LDA $1018,X   register
+            0x8D, 0x40, 0xDF,               //       STA $DF40
+            0xBD, 0x23, 0x10,               //       LDA $1023,X   value
+            0x8D, 0x50, 0xDF,               //       STA $DF50
+            0xCA,                           //       DEX
+            0x10, 0xF1,                     //       BPL $1008
+            0x60,                           // $1017 RTS
+            // Written last to first, so the key-on in $B0 comes at the end.
+            0xB0, 0xA0, 0x83, 0x63, 0x43, 0x23, 0x80, 0x60, 0x40, 0x20, 0xC0,
+            0x31, 0x98, 0x00, 0xF0, 0x00, 0x21, 0x00, 0xF0, 0x10, 0x21, 0x00,
+        ];
+        code.CopyTo(tune, 0x7c);
         BinaryPrimitives.WriteUInt16BigEndian(tune.AsSpan(4), 5);              // version 5
         BinaryPrimitives.WriteUInt16BigEndian(tune.AsSpan(0x76), 1 << 11);     // flags: FM OPL
         return tune;

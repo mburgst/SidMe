@@ -6,14 +6,11 @@
 #
 # The two refs are PINNED and must be upgraded together:
 #
-#   libresidfp is pinned to a commit on main, the 1.3 line, because no release
-#   carries it yet (v1.2.3 is the newest). It brings the adjusted 6581 combined
-#   waveforms, 330pF "Galway" caps for the 6581 and a background noise level in
-#   place of the dithering, and VICE has bundled this line since 2026-09. It
-#   replaced enableOld6581caps(bool) with set6581caps(CapsType), which no
-#   libsidplayfp release calls yet (v3.1.2 is the newest), so libsidplayfp is
-#   pinned to a commit on master, the 3.2 line. Move both to tags when
-#   libresidfp 1.3 and libsidplayfp 3.2 ship. The bridge needs at least those.
+#   Both are release tags. libresidfp 1.3 has the adjusted 6581 combined
+#   waveforms, the 330pF "Galway" caps for the 6581 and a background noise level
+#   in place of the dithering; libsidplayfp 3.2 is the first release that sets
+#   them, and the first that emulates the FM OPL chip of a Sound Expander. The
+#   bridge needs at least those two.
 #
 #   libsidplayfp only forwards the ReSIDfp tunables a libresidfp actually has,
 #   decided when libsidplayfp itself is built: against libresidfp 1.2, 3.2 turns
@@ -21,13 +18,8 @@
 #   libresidfp is built and installed first, and both versions are checked
 #   before anything is built.
 
-# libresidfp main, "Lower the default noise level" (2026-10-13)
-LIBRESIDFP_REF="${LIBRESIDFP_REF:-c1791383ca843a855e5d4366da6a7277e34e801d}"
-# libsidplayfp master, "Run workflows on stable branches" (2026-10-21). Not the
-# tip: its "Prepare for release" (6236cd9f) committed configure.ac with merge
-# conflict markers, so it labels itself 3.1.2 despite the 3.2 API. The two
-# commits after it touch only the authors file and the USBSID-Pico driver.
-LIBSIDPLAYFP_REF="${LIBSIDPLAYFP_REF:-6d1da4dce5ec2eea18f2b1a6a483e49a532f9b41}"
+LIBRESIDFP_REF="${LIBRESIDFP_REF:-v1.3.0}"
+LIBSIDPLAYFP_REF="${LIBSIDPLAYFP_REF:-v3.2.0}"
 
 # Prepare an existing or fresh checkout at a pinned ref.
 # 'make distclean' matters: autoreconf on a tree that still carries generated
@@ -99,7 +91,7 @@ sidfp_build_libs() {
   cd "$WORK_DIR/libresidfp"
   ./configure --prefix="$PREFIX"
   make -j"$jobs"
-  make install
+  make install-strip   # without the debug info, which is most of the size
 
   residfp_version="$(pkg-config --modversion libresidfp)"
   echo "libresidfp installed: $residfp_version"
@@ -113,5 +105,5 @@ sidfp_build_libs() {
   cd "$WORK_DIR/libsidplayfp"
   ./configure --prefix="$PREFIX"
   make -j"$jobs"
-  make install
+  make install-strip   # without the debug info, which is most of the size
 }

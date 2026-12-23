@@ -99,12 +99,13 @@ internal static class SettingsChecks
                 s.Filter6581Curve = 0.25;
                 s.Caps6581 = 2;
                 s.NoiseLevel = 7;
+                s.StrongPulseSaw = true;
                 player.ApplySettings(s);
 
                 SidPlaybackSettings back = player.Settings;
                 return back.DacLeakage == 0.35 && back.Offset6581 == 0.70
                     && back.DcbRes == 0.90 && back.Filter6581Curve == 0.25
-                    && back.Caps6581 == 2 && back.NoiseLevel == 7;
+                    && back.Caps6581 == 2 && back.NoiseLevel == 7 && back.StrongPulseSaw;
             }, "every value read back exactly as written");
 
             r.Check("out-of-range values are clamped, not passed through", () =>
@@ -145,6 +146,23 @@ internal static class SettingsChecks
                 static bool Apart(double a, double b) => Math.Abs(a - b) > 0.02 * Math.Max(a, b);
                 return level.All(v => v > 100) && Apart(level[0], level[1]) && Apart(level[0], level[2]) && Apart(level[1], level[2]);
             }, "the spread differs by more than 2% between each pair of 470pF, 2200pF and 330pF");
+
+            r.Check("strong pulse+saw reaches ReSIDfp", () =>
+            {
+                // Both waveform bits on a forced 6581, at half pulse width.
+                double[] level = [.. new[] { false, true }.Select(strong => RenderSpread(env, Fixtures.PulseSawPsid(),
+                    s => s with { DefaultSidModel = 0, ForceSidModel = true, StrongPulseSaw = strong }, $"strong-{strong}").Spread)];
+                Console.WriteLine($"          spread of a 6581 pulse+saw note: {level[0]:0} normal, {level[1]:0} strong");
+                return level[1] > level[0] * 1.02;
+            }, "a pulse+saw note is louder with it on");
+
+            r.Check("a tune for the FM OPL chip is heard", () =>
+            {
+                // libsidplayfp 3.2 emulates the Sound Expander; before, such a tune was refused.
+                double level = RenderSpread(env, Fixtures.PsidV5WithFmOpl(), s => s, "fm-opl").Spread;
+                Console.WriteLine($"          spread of an OPL note over a silent SID: {level:0}");
+                return level > 100;
+            }, "a note played only on the OPL chip renders well above the SID's noise floor");
 
             r.Check("an unsupported extra-SID address is rejected", () =>
                 SidPlaybackSettings.NormalizeExtraSidAddress(0xd410) == 0
@@ -240,6 +258,7 @@ internal static class SettingsChecks
                 d with { SecondSidAddress = 0xd420 }, d with { ThirdSidAddress = 0xd420 },
                 d with { Filter6581Curve = 0.55 }, d with { Filter6581Range = 0.55 }, d with { Filter8580Curve = 0.55 },
                 d with { Caps6581 = 1 }, d with { CombinedWaveformsStrength = 1 },
+                d with { StrongPulseSaw = true },
                 d with { DacLeakage = 1.0 }, d with { Offset6581 = 1.0 }, d with { DcbRes = 0.05 },
                 d with { NoiseLevel = 6 },
             ];
@@ -251,6 +270,7 @@ internal static class SettingsChecks
                 d with { SecondSidAddress = 0xdfe0 }, d with { ThirdSidAddress = 0xdfe0 },
                 d with { Filter6581Curve = 0.45 }, d with { Filter6581Range = 0.45 }, d with { Filter8580Curve = 0.45 },
                 d with { Caps6581 = 2 }, d with { CombinedWaveformsStrength = 2 },
+                d with { StrongPulseSaw = true },
                 d with { DacLeakage = 0.95 }, d with { Offset6581 = 0.95 }, d with { DcbRes = 0.0 },
                 d with { NoiseLevel = 4 },
             ];
@@ -266,7 +286,7 @@ internal static class SettingsChecks
                 }
             }
             return true;
-        }, "the same result as the replaced switch for +1 and -1 on all 20 rows, the caps cycling 470/2200/330pF and the noise level stepping by one");
+        }, "the same result as the replaced switch for +1 and -1 on all 21 rows, the caps cycling 470/2200/330pF and the noise level stepping by one");
 
         r.Check("the 0.0 to 1.0 tunables stay exactly on the 0.05 grid", () =>
         {

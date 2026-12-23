@@ -1,6 +1,6 @@
 # SidMe
 
-A .NET 10 console/TUI SID player prototype using:
+A Commodore 64 SID player for the terminal, on Windows, Linux and macOS, using:
 
 - C#/.NET 10 for the UI and app control
 - a native C ABI bridge for interop
@@ -32,26 +32,18 @@ scripts/                       Windows/MSYS2 + Unix helper scripts
 
 ## Library versions
 
-The two native libraries are pinned, and they have to move together:
+The two native libraries are pinned to release tags, and they have to move together:
 
 ```text
-libresidfp    main    c179138  "Lower the default noise level"     (2026-10-13), 1.3.0a
-libsidplayfp  master  6d1da4d  "Run workflows on stable branches"  (2026-10-21), 3.2.0a
+libresidfp    v1.3.0   (2026-11-13)
+libsidplayfp  v3.2.0   (2026-12-06)
 miniaudio     0.11.26
 ```
 
-Both libraries are pinned to commits because the newest reSIDfp has no release
-yet. libresidfp `main`, the 1.3 line, has the adjusted 6581 combined waveforms,
-330pF "Galway" caps for the 6581 and a background noise level in place of the
-dithering, and VICE has bundled it since 2026-09. It replaced
-`enableOld6581caps(bool)` with `set6581caps(CapsType)`, which no libsidplayfp
-release calls yet, so libsidplayfp comes from `master`, the 3.2 line, too. Its
-tip is not used: "Prepare for release" (6236cd9f) committed `configure.ac` with
-merge-conflict markers, so it calls itself 3.1.2 despite the 3.2 API, and the
-bridge would compile the new settings out. The two commits after it touch only
-the authors file and the USBSID-Pico driver. Move both pins to tags once
-libresidfp 1.3 and libsidplayfp 3.2 are released; the newest releases today are
-libresidfp v1.2.3 and libsidplayfp v3.1.2.
+libresidfp 1.3 has the adjusted 6581 combined waveforms, 330pF "Galway" caps for
+the 6581 and a background noise level in place of the dithering. libsidplayfp 3.2
+is the first release that sets them, adds the "strong pulse+saw" tunable for 6581
+chips, and emulates the FM OPL chip of an SFX Sound Expander.
 
 The noise replaces dithering that was shared by every engine in the process
 and shifted two renders of a tune against each other by up to a frame. With
@@ -178,9 +170,8 @@ Tunes that are C64 BASIC programs, about 400 in HVSC, need the real KERNAL and
 BASIC ROMs: without them the load is refused with a message naming the two
 files, and whatever was playing carries on.
 
-A PSID v5 tune that asks for an FM OPL chip (an SFX Sound Expander) is refused
-with a message saying so, before it touches the tune that is playing:
-libsidplayfp does not emulate the chip.
+A PSID v5 tune that asks for an FM OPL chip (an SFX Sound Expander) is played with
+libsidplayfp's emulation of one.
 
 Do not redistribute Commodore ROMs unless you have the rights to do so.
 
@@ -209,17 +200,17 @@ From an MSYS2 UCRT64 shell:
 ./scripts/bootstrap-libsidplayfp-msys2.sh
 ```
 
-This checks out the pinned commits and installs `libresidfp` and `libsidplayfp`
+This checks out the pinned releases and installs `libresidfp` and `libsidplayfp`
 into `/ucrt64`. It reuses existing checkouts under your MSYS2 home if they are
 there, and clones them if they are not. `make distclean` runs before switching
 refs, because `autoreconf` on a tree still carrying generated files from a
 previous ref fails in confusing ways.
 
-To try other commits (the bridge needs libsidplayfp 3.2 and libresidfp 1.3 or
+To try other versions (the bridge needs libsidplayfp 3.2 and libresidfp 1.3 or
 newer):
 
 ```bash
-LIBRESIDFP_REF=<commit> LIBSIDPLAYFP_REF=<commit> ./scripts/bootstrap-libsidplayfp-msys2.sh
+LIBRESIDFP_REF=<ref> LIBSIDPLAYFP_REF=<ref> ./scripts/bootstrap-libsidplayfp-msys2.sh
 ```
 
 ## Windows: build native bridge
@@ -279,7 +270,7 @@ dotnet build src/SidMe/SidMe.csproj
 dotnet run --project src/SidMe/SidMe.csproj
 ```
 
-The Unix bootstrap pins the same two commits and takes the same
+The Unix bootstrap pins the same two releases and takes the same
 `LIBRESIDFP_REF` / `LIBSIDPLAYFP_REF` overrides as the MSYS2 one.
 
 Default Unix prefix:
@@ -418,4 +409,11 @@ only managed version to keep current is the .NET SDK itself.
 - The default release package is framework-dependent and needs the .NET 10 runtime installed. Use `-SelfContained` for one that does not.
 - The bridge builds with `-Wall -Wextra` and is warning-clean. miniaudio is compiled with its decoders, encoders, resource manager, node graph and engine excluded, since the bridge only opens a playback device.
 - Pressing `R` re-probes the ROM folder for display only. The emulator receives its ROMs once, when the player is created, so a changed set needs a restart.
-- libsidplayfp/libresidfp are GPL-licensed. If you distribute this player linked against them, your distribution needs to comply with GPL terms.
+
+## License
+
+SidMe is free software under the GNU General Public License, version 2 or (at
+your option) any later version: [LICENSE](LICENSE), `GPL-2.0-or-later`. It links
+libsidplayfp and libresidfp, which are under the same terms; miniaudio is public
+domain or MIT-0. The Commodore ROMs are not part of this repository or its
+packages.

@@ -24,9 +24,11 @@ internal struct NativeSidSettings
     // ReSIDfp tunables added in libsidplayfp 3.1, then 3.2. Must stay at the end
     // and in this order: they mirror SidFpSettings in
     // native/sidfpbridge/include/sidfp_bridge.h, which the bridge asserts is 104
-    // bytes with dacLeakage at offset 72 and noiseLevel at 96.
+    // bytes with dacLeakage at offset 72 and noiseLevel at 96 and
+    // strongPulseSaw at 100.
     public double DacLeakage;
     public double Offset6581;
     public double DcbRes;
     public int NoiseLevel;
+    public int StrongPulseSaw;
 }

@@ -127,13 +127,16 @@ typedef struct SidFpSettings
     // noise that replaced libresidfp's dithering, 1 .. 8 (default 5). libresidfp's
     // 0, no noise, is not accepted: Noise::setLevel shifts by level - 1.
     int32_t noiseLevel;
+    // Appended in ABI 9, in what was padding: non-zero for the stronger 6581 pulse
+    // and sawtooth combination of libresidfp 1.3 (default 0).
+    int32_t strongPulseSaw;
 } SidFpSettings;
 
 // Result codes. Every int32_t-returning entry point returns 0 on success and a
 // negative value on failure; sidfp_last_error describes the most recent one.
 //   -1         invalid handle
-//   -10..-19   tune load and engine configuration (-18: a BASIC tune without
-//              the KERNAL and BASIC ROMs it needs; -19: an FM OPL tune)
+//   -10..-18   tune load and engine configuration (-18: a BASIC tune without
+//              the KERNAL and BASIC ROMs it needs)
 //   -20, -21   tune info
 //   -30..-33   playback start
 //   -40        stop and reset
@@ -156,7 +159,7 @@ typedef struct SidFpSettings
 // ABI handshake. Bumped whenever a struct passed across this boundary changes
 // shape. The managed side checks it once at startup so a stale bridge DLL next
 // to the executable fails loudly instead of reading past the end of a struct.
-#define SIDFP_ABI_VERSION 8
+#define SIDFP_ABI_VERSION 9
 
 SIDFP_API int32_t sidfp_abi_version(void);
 

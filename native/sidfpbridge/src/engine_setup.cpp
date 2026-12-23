@@ -138,6 +138,7 @@ namespace sidfp::detail
         settings.dcbRes = 0.0;
         // libresidfp's own default, Noise::defLevel.
         settings.noiseLevel = 5;
+        settings.strongPulseSaw = 0;
         return settings;
     }
 
@@ -171,6 +172,7 @@ namespace sidfp::detail
         // Never 0: libresidfp's Noise::setLevel computes 1 << (level - 1), a
         // negative shift for 0, and its own clamp lets 0 through.
         settings.noiseLevel = std::clamp(settings.noiseLevel, 1, 8);
+        settings.strongPulseSaw = settings.strongPulseSaw != 0 ? 1 : 0;
         return settings;
     }
 
@@ -197,6 +199,7 @@ namespace sidfp::detail
         resid->filter8580Curve(settings.filter8580Curve);
         resid->set6581caps(toCaps6581(settings.caps6581));
         resid->setNoiseLevel(settings.noiseLevel);
+        resid->enableStrongPS(settings.strongPulseSaw != 0);
         resid->combinedWaveformsStrength(toCombinedWaveformStrength(settings.combinedWaveformsStrength));
         resid->dacLeakage(settings.dacLeakage);
         resid->offset6581(settings.offset6581);

@@ -112,11 +112,6 @@ namespace sidfp::detail
         if (info->compatibility() == SidTuneInfo::COMPATIBILITY_BASIC && (roms_.basic.empty() || roms_.kernal.empty()))
             return fail("This tune is a C64 BASIC program and needs the KERNAL and BASIC ROMs (kernal-901227-03.bin, basic-901226-01.bin) in the roms folder.", -18);
 
-        // A PSID v5 flag. libsidplayfp refuses such a tune only in Player::config,
-        // after the tune that was playing had been let go of.
-        if (info->fmOpl())
-            return fail("This tune needs an FM OPL chip (an SFX Sound Expander), which libsidplayfp does not emulate.", -19);
-
         // From here on the old tune is replaced, and a failure leaves none loaded.
         // The device stops first: clearing the cache switches the source back to
         // the live ring, and a callback in between played its stale audio.

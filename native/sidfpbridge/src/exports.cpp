@@ -18,6 +18,7 @@
 static_assert(sizeof(SidFpSettings) == 104, "SidFpSettings ABI changed - update NativeSidSettings.cs and SIDFP_ABI_VERSION");
 static_assert(offsetof(SidFpSettings, dacLeakage) == 72, "SidFpSettings tail moved - update NativeSidSettings.cs");
 static_assert(offsetof(SidFpSettings, noiseLevel) == 96, "SidFpSettings tail moved - update NativeSidSettings.cs");
+static_assert(offsetof(SidFpSettings, strongPulseSaw) == 100, "SidFpSettings tail moved - update NativeSidSettings.cs");
 static_assert(sizeof(SidFpTuneInfo) == 1688, "SidFpTuneInfo ABI changed - update NativeTuneInfo.cs and SIDFP_ABI_VERSION");
 static_assert(offsetof(SidFpTuneInfo, songLengthMs) == 1684, "SidFpTuneInfo tail moved - update NativeTuneInfo.cs");
 static_assert(sizeof(SidFpDebugInfo) == 312, "SidFpDebugInfo ABI changed - update NativeDebugInfo.cs and SIDFP_ABI_VERSION");

@@ -83,6 +83,9 @@ public sealed record SidPlaybackSettings
     // libresidfp's dithering. The initializer is libresidfp's own default.
     public int NoiseLevel { get; set; } = DefaultNoiseLevel;
 
+    /// <summary>The stronger 6581 pulse and sawtooth combination of libresidfp 1.3.</summary>
+    public bool StrongPulseSaw { get; set; }
+
     /// <summary>
     /// A clamped copy. The index bounds come from <see cref="SettingsLabels"/>, so the
     /// config screen and this cannot disagree about how many choices exist.
@@ -154,7 +157,8 @@ public sealed record SidPlaybackSettings
         DacLeakage = native.DacLeakage,
         Offset6581 = native.Offset6581,
         DcbRes = native.DcbRes,
-        NoiseLevel = native.NoiseLevel
+        NoiseLevel = native.NoiseLevel,
+        StrongPulseSaw = native.StrongPulseSaw != 0
     };
 
     internal NativeSidSettings ToNative()
@@ -181,7 +185,8 @@ public sealed record SidPlaybackSettings
             DacLeakage = s.DacLeakage,
             Offset6581 = s.Offset6581,
             DcbRes = s.DcbRes,
-            NoiseLevel = s.NoiseLevel
+            NoiseLevel = s.NoiseLevel,
+            StrongPulseSaw = s.StrongPulseSaw ? 1 : 0
         };
     }
 
