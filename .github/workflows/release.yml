@@ -47,6 +47,7 @@ jobs:
   release:
     if: github.ref_type == 'tag'
     needs: package
+    timeout-minutes: 10
     runs-on: ubuntu-latest
     permissions:
       contents: write
