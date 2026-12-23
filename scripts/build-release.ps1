@@ -29,16 +29,16 @@ function Invoke-Checked([string]$what) {
 }
 
 $root = Split-Path -Parent $PSScriptRoot
-$project = Join-Path $root "src/SidFpNet10Player/SidFpNet10Player.csproj"
+$project = Join-Path $root "src/SidMe/SidMe.csproj"
 $configuration = "Release"
 
 $publishRoot = Join-Path $root "artifacts/publish"
 $releaseRoot = Join-Path $root "artifacts/release"
 $stageRoot = Join-Path $root "artifacts/package"
 
-$publishDir = Join-Path $publishRoot "SidFpNet10Player-$Runtime"
+$publishDir = Join-Path $publishRoot "SidMe-$Runtime"
 $timestamp = Get-Date -Format "yyyyMMdd-HHmmss"
-$packageName = "SidFpNet10Player-$Runtime-Release-$timestamp"
+$packageName = "SidMe-$Runtime-Release-$timestamp"
 $stageDir = Join-Path $stageRoot $packageName
 
 function Assert-FileExists([string]$path, [string]$message) {
@@ -187,7 +187,7 @@ Write-Host "dotnet $($publishArgs -join ' ')"
 & dotnet @publishArgs
 Invoke-Checked 'dotnet publish'
 
-Assert-FileExists (Join-Path $publishDir "SidFpNet10Player.exe") "The publish produced no application host."
+Assert-FileExists (Join-Path $publishDir "SidMe.exe") "The publish produced no application host."
 
 $nativeOut = Join-Path $publishDir "native"
 New-Item -ItemType Directory -Force $nativeOut | Out-Null
@@ -205,11 +205,11 @@ if (-not $IncludeRoms) {
 
 # Add a small release note next to the executable.
 $releaseNotes = @"
-SidFpNet10Player $Runtime Release
+SidMe $Runtime Release
 =================================
 
 Run:
-  SidFpNet10Player.exe
+  SidMe.exe
 
 Requirements:
   $(if ($SelfContained) { "None. This package carries its own .NET runtime." } else { "The .NET 10 runtime must be installed: https://dotnet.microsoft.com/download/dotnet/10.0`n  Rebuild with -SelfContained for a package that needs no installed runtime." })
@@ -234,7 +234,7 @@ Set-Content -Path (Join-Path $publishDir "README_RELEASE.txt") -Value $releaseNo
 
 # Prove the shipped bridge and the managed build still agree before packaging.
 # This is exactly the failure the ABI handshake turns into a startup abort.
-$checks = Join-Path $root "tests/SidFpNet10Player.Checks/SidFpNet10Player.Checks.csproj"
+$checks = Join-Path $root "tests/SidMe.Checks/SidMe.Checks.csproj"
 if (Test-Path $checks -PathType Leaf) {
     Write-Host "Running interop checks against the release bridge..."
 
@@ -246,7 +246,7 @@ if (Test-Path $checks -PathType Leaf) {
     # Copy-Item into an existing folder nests the copy inside it, so a second
     # release run tested the first run's bridge from native\ and shipped the new
     # one untested.
-    $checksOut = Join-Path $root "tests/SidFpNet10Player.Checks/bin/$configuration/net10.0"
+    $checksOut = Join-Path $root "tests/SidMe.Checks/bin/$configuration/net10.0"
     $checksNative = Join-Path $checksOut "native"
     if (Test-Path $checksNative) {
         Remove-Item $checksNative -Recurse -Force
@@ -254,7 +254,7 @@ if (Test-Path $checks -PathType Leaf) {
     Copy-Item $nativeOut $checksNative -Recurse -Force
     $checksRoms = Join-Path $checksOut "roms"
     if (-not (Test-Path $checksRoms)) {
-        $sourceRoms = Join-Path $root "src/SidFpNet10Player/roms"
+        $sourceRoms = Join-Path $root "src/SidMe/roms"
         if (Test-Path $sourceRoms) {
             Copy-Item $sourceRoms $checksRoms -Recurse -Force
         }

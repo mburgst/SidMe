@@ -15,7 +15,7 @@
 # seconds without sending anything, for steps that block the UI (a tune load
 # reads the HVSC databases, which is slow over a WSL /mnt mount).
 set -u
-APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/src/SidFpNet10Player/bin/Debug/net10.0"
+APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/src/SidMe/bin/Debug/net10.0"
 COLS=${1:-80}
 ROWS=${2:-25}
 if [ $# -ge 2 ]; then shift 2; else shift $#; fi
@@ -33,14 +33,14 @@ T="=$S:"
 # goes on the command line rather than through export, because a tmux server
 # that is already running gives a new session its own environment, not ours.
 CFG="$(mktemp -d)"
-REAL_CFG="${XDG_CONFIG_HOME:-$HOME/.config}/SidFpNet10Player/settings.json"
+REAL_CFG="${XDG_CONFIG_HOME:-$HOME/.config}/SidMe/settings.json"
 [ -f "$REAL_CFG" ] && cp "$REAL_CFG" "$CFG/"
 trap 'tmux kill-session -t "=$S" 2>/dev/null; rm -rf "$CFG"' EXIT
 
 # --no-resume unless SIDFP_DRIVE_ARGS says otherwise: the copied settings name the
 # user's last tune, which the player reopens at startup, and a drive should start
 # from the same screen every time. SIDFP_DRIVE_ARGS="" starts it plain.
-tmux new-session -d -s "$S" -x "$COLS" -y "$ROWS" "cd '$APP_DIR' && SIDFP_CONFIG_DIR='$CFG' ./SidFpNet10Player ${SIDFP_DRIVE_ARGS---no-resume}"
+tmux new-session -d -s "$S" -x "$COLS" -y "$ROWS" "cd '$APP_DIR' && SIDFP_CONFIG_DIR='$CFG' ./SidMe ${SIDFP_DRIVE_ARGS---no-resume}"
 
 # Wait for the first paint rather than a fixed time: a cold start right after a
 # build, reading everything over a WSL /mnt mount, can take well over 4 s, and a

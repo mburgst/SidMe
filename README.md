@@ -1,4 +1,4 @@
-# SidFpNet10Player
+# SidMe
 
 A .NET 10 console/TUI SID player prototype using:
 
@@ -14,7 +14,7 @@ The C# side never talks to C++ classes directly. It calls `sidfpbridge` through 
 ## Layout
 
 ```text
-src/SidFpNet10Player/          .NET 10 TUI app
+src/SidMe/                     .NET 10 TUI app
   App/                           PlayerSession (every command, no console), the main loop
   Tui/                           main, config, file-browser and text screens
   Interop/                       LibraryImport stubs, SafeHandle, struct mirrors
@@ -26,7 +26,7 @@ native/sidfpbridge/            C++ bridge using libsidplayfp + miniaudio
   src/pcm_cache.cpp              prerendered PCM cache and its worker
   src/engine_setup.cpp           settings, builders, SidConfig, chunk rendering
   src/audio_output.cpp           the miniaudio device; miniaudio_impl.c compiles miniaudio
-tests/SidFpNet10Player.Checks/ console check runner, one class per section
+tests/SidMe.Checks/            console check runner, one class per section
 scripts/                       Windows/MSYS2 + Unix helper scripts
 ```
 
@@ -112,7 +112,7 @@ on where you left off; `--no-resume` skips that for one start, and
 `"ResumeLastTune": false` in `settings.json` for good. On the command line,
 
 ```text
-SidFpNet10Player [--no-resume] [--subtune N] [file.sid | folder]
+SidMe [--no-resume] [--subtune N] [file.sid | folder]
 ```
 
 plays a tune at once (from subtune N) or opens the browser in a folder, which also
@@ -158,7 +158,7 @@ bin/Debug/net10.0/roms/
 For development, place the ROMs in the project source folder:
 
 ```text
-src/SidFpNet10Player/roms/
+src/SidMe/roms/
 ```
 
 The `.csproj` copies them to the output folder on build.
@@ -233,7 +233,7 @@ From an MSYS2 UCRT64 shell:
 The script copies `sidfpbridge.dll` and common MinGW/libsidplayfp runtime DLLs to:
 
 ```text
-src/SidFpNet10Player/bin/Debug/net10.0/native
+src/SidMe/bin/Debug/net10.0/native
 ```
 
 ## Windows: build and run C# app
@@ -249,7 +249,7 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 Or directly:
 
 ```powershell
-dotnet run --project src/SidFpNet10Player/SidFpNet10Player.csproj
+dotnet run --project src/SidMe/SidMe.csproj
 ```
 
 ## Linux/macOS build
@@ -260,10 +260,10 @@ This is tested under WSL. From an Ubuntu shell, with the project on the Windows
 drive, the same three scripts work unchanged:
 
 ```bash
-cd /mnt/c/Projects/SidFpNet10Player
+cd /mnt/c/path/to/SidMe
 ./scripts/bootstrap-libsidplayfp-unix.sh
 ./scripts/build-native-unix.sh
-dotnet run --project tests/SidFpNet10Player.Checks -- /mnt/c/C64/C64Music/<some>.sid
+dotnet run --project tests/SidMe.Checks -- /mnt/c/C64/C64Music/<some>.sid
 ```
 
 You need `build-essential cmake git autoconf automake libtool pkg-config xa65 ninja-build`
@@ -275,8 +275,8 @@ A practical local source-build flow is:
 ```bash
 ./scripts/bootstrap-libsidplayfp-unix.sh
 ./scripts/build-native-unix.sh
-dotnet build src/SidFpNet10Player/SidFpNet10Player.csproj
-dotnet run --project src/SidFpNet10Player/SidFpNet10Player.csproj
+dotnet build src/SidMe/SidMe.csproj
+dotnet run --project src/SidMe/SidMe.csproj
 ```
 
 The Unix bootstrap pins the same two commits and takes the same
@@ -299,8 +299,8 @@ export SIDFP_PREFIX=/opt/sidfp
 For local development, if the dynamic loader cannot find copied dependencies, run with:
 
 ```bash
-LD_LIBRARY_PATH="src/SidFpNet10Player/bin/Debug/net10.0/native:${LD_LIBRARY_PATH:-}" \
-  dotnet run --project src/SidFpNet10Player/SidFpNet10Player.csproj
+LD_LIBRARY_PATH="src/SidMe/bin/Debug/net10.0/native:${LD_LIBRARY_PATH:-}" \
+  dotnet run --project src/SidMe/SidMe.csproj
 ```
 
 On macOS use `DYLD_LIBRARY_PATH` similarly if needed. A polished macOS app bundle would additionally need install-name/RPATH cleanup for copied `.dylib` dependencies.
@@ -346,7 +346,7 @@ one-sided rebuild used to corrupt memory silently. That contract, plus the piece
 that fail quietly rather than loudly, is covered by a console check runner:
 
 ```bash
-dotnet run --project tests/SidFpNet10Player.Checks
+dotnet run --project tests/SidMe.Checks
 ```
 
 Run it after building the native bridge. It picks up the bridge and ROMs from the
@@ -407,7 +407,7 @@ only managed version to keep current is the .NET SDK itself.
 - The main TUI uses fixed-position drawing to avoid scroll/flicker. Each row is written in one pass, padded to the window width rather than blanked first, and a row whose text and colours have not changed is not written again, so a key that changes the volume rewrites one row instead of the whole screen.
 - A tune starts playing before its HVSC song length and STIL text are looked up. Both database indexes are built in the background at startup and when the HVSC root changes, so the first load from a collection does not wait for them either.
 - The configuration screen exposes the current runtime libsidplayfp/ReSIDfp options wired through the native bridge.
-- Loading a tune prerenders it into memory so `M` and `←/→` work immediately. `K` additionally writes a WAV and tells you where; nothing is written to disk otherwise. WAVs go to `SidFpNet10Player/WAV` in the local application-data folder, named `<tune>_song<n>_<first 8 MD5 digits>.wav`. When the prerender is already complete, `K` writes it out as it is, without rendering again or interrupting cache playback; while it is still running, `K` has that render write the WAV when it finishes instead of starting over. A WAV is written beside its final name and only replaces an existing file once it is complete, and an export that is cancelled or cannot be written loses only the file: the rendered cache stays complete. Long file names are cut to 64 characters in the WAV name. Loading another tune, changing subtune or applying settings cancels an export in progress, and the status line says so.
+- Loading a tune prerenders it into memory so `M` and `←/→` work immediately. `K` additionally writes a WAV and tells you where; nothing is written to disk otherwise. WAVs go to `SidMe/WAV` in the local application-data folder, named `<tune>_song<n>_<first 8 MD5 digits>.wav`. When the prerender is already complete, `K` writes it out as it is, without rendering again or interrupting cache playback; while it is still running, `K` has that render write the WAV when it finishes instead of starting over. A WAV is written beside its final name and only replaces an existing file once it is complete, and an export that is cancelled or cannot be written loses only the file: the rendered cache stays complete. Long file names are cut to 64 characters in the WAV name. Loading another tune, changing subtune or applying settings cancels an export in progress, and the status line says so.
 - The bridge and the managed app share a settings struct passed by raw pointer, so they must be rebuilt together. `sidfp_abi_version` plus a struct-size check make a mismatch fail at startup with a clear message instead of corrupting memory.
 - miniaudio is pinned to tag `0.11.26`. A branch ref made every CMake configure hit the network and fail when offline.
 - A `.sid` file is untrusted input. Its header strings reach the screen, so every control character is replaced before anything is drawn; otherwise a crafted tune could clear the terminal, recolour it or rewrite its title. Files larger than 1 MB are refused by length without being read, since libsidplayfp caps a tune at 65662 bytes.

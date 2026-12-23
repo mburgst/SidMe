@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="src/SidMe/SidMe.csproj" />
+  <Project Path="tests/SidMe.Checks/SidMe.Checks.csproj" />
+</Solution>

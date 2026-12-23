@@ -2,12 +2,12 @@
 set -euo pipefail
 
 # Run this from an MSYS2 UCRT64 shell, not from plain cmd.exe:
-#   cd /c/path/to/SidFpNet10Player
+#   cd /c/path/to/SidMe
 #   ./scripts/build-native-msys2.sh
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUILD_DIR="$ROOT_DIR/native/build-ucrt64"
-PUBLISH_NATIVE_DIR="$ROOT_DIR/src/SidFpNet10Player/bin/Debug/net10.0/native"
+PUBLISH_NATIVE_DIR="$ROOT_DIR/src/SidMe/bin/Debug/net10.0/native"
 PREFIX="${SIDFP_PREFIX:-/ucrt64}"
 
 export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig:${PKG_CONFIG_PATH:-}"

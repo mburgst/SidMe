@@ -61,7 +61,7 @@ jobs:
 
       # TreatWarningsAsErrors is on, so a new warning fails here.
       - name: Build
-        run: dotnet build SidFpNet10Player.slnx -c Debug
+        run: dotnet build SidMe.slnx -c Debug
 
       # A runner has no ROMs, no HVSC and no sound card. The check runner then
       # plays a synthetic PSID, a held triangle note, on libsidplayfp's built-in
@@ -72,4 +72,4 @@ jobs:
       # whenever the ROMs were missing, so it never checked anything.)
       - name: Checks
         timeout-minutes: 15
-        run: dotnet run --project tests/SidFpNet10Player.Checks -c Debug --no-build
+        run: dotnet run --project tests/SidMe.Checks -c Debug --no-build

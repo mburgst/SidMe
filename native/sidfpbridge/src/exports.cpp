@@ -13,7 +13,7 @@
 #include "sid_player.h"
 
 
-// The managed mirrors in src/SidFpNet10Player/Interop must change together with
+// The managed mirrors in src/SidMe/Interop must change together with
 // these, and so must SIDFP_ABI_VERSION.
 static_assert(sizeof(SidFpSettings) == 104, "SidFpSettings ABI changed - update NativeSidSettings.cs and SIDFP_ABI_VERSION");
 static_assert(offsetof(SidFpSettings, dacLeakage) == 72, "SidFpSettings tail moved - update NativeSidSettings.cs");

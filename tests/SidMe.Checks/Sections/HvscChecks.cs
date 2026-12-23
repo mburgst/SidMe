@@ -1,0 +1,312 @@
+using System.Runtime.InteropServices;
+using System.Text.Json;
+using SidMe.App;
+using SidMe.Checks.Harness;
+using SidMe.Config;
+using SidMe.Hvsc;
+using SidMe.Interop;
+using SidMe.Model;
+using SidMe.Text;
+using SidMe.Tui;
+
+namespace SidMe.Checks.Sections;
+
+/// <summary>HVSC song lengths and STIL: a synthetic collection everywhere, the real one where present.</summary>
+internal static class HvscChecks
+{
+    public static void RunHvscLookupSyntheticCollection(CheckRunner r, TestEnv env)
+    {
+        if (!r.Section("HVSC lookup (synthetic collection)", Needs.None))
+            return;
+
+        // A miniature HVSC in a temp folder, so the lookup rules are checked without a
+        // real collection: C64/C64Music with DOCUMENTS, and a second collection in Other.
+        string fixture = Directory.CreateTempSubdirectory("sidfp-hvsc-").FullName;
+        string mainRoot = Path.Combine(fixture, "C64", "C64Music");
+        string otherRoot = Path.Combine(fixture, "Other", "C64Music");
+        string mainTune = Path.Combine(mainRoot, "MUSICIANS", "X", "Tune.sid");
+        string otherTune = Path.Combine(otherRoot, "MUSICIANS", "X", "Tune.sid");
+        foreach ((string root, string tune, string comment) in new[] { (mainRoot, mainTune, "main collection"), (otherRoot, otherTune, "other collection") })
+        {
+            Directory.CreateDirectory(Path.Combine(root, "DOCUMENTS"));
+            Directory.CreateDirectory(Path.GetDirectoryName(tune)!);
+            byte[] data = Fixtures.Psid(4, 1, 0x1000, payload: 64);
+            data[0x7c] = (byte)comment.Length;   // make the two tunes' MD5s differ
+            File.WriteAllBytes(tune, data);
+            string md5 = Convert.ToHexString(System.Security.Cryptography.MD5.HashData(data)).ToLowerInvariant();
+            File.WriteAllText(Path.Combine(root, "DOCUMENTS", "Songlengths.md5"),
+                $"[Database]\n; /MUSICIANS/X/Tune.sid\n{md5}=1:23 0:45 9:9x 0:10.5\n", SidCharset.HvscDocuments);
+            // The section banner after the tune's entry is how the real STIL.txt
+            // continues with the next folder.
+            File.WriteAllText(Path.Combine(root, "DOCUMENTS", "STIL.txt"),
+                $"/MUSICIANS/X/\nCOMMENT: folder comment\n\n/MUSICIANS/X/Tune.sid\nCOMMENT: {comment}\n\n### /MUSICIANS/Y ####\n\n/MUSICIANS/Y/Other.sid\nCOMMENT: another folder\n",
+                SidCharset.HvscDocuments);
+        }
+
+        HvscTuneMetadata MetadataFor(string tune, string? configuredRoot) =>
+            HvscTuneMetadata.Load(tune, SidTuneInfo.Empty with { CurrentSong = 1 }, configuredRoot);
+
+        bool FindsOwnEntry(HvscTuneMetadata m, string comment) =>
+            m.Stil is { HvscPath: "/MUSICIANS/X/Tune.sid" } stil
+            && stil.EntryLines.Any(l => l.Contains(comment, StringComparison.Ordinal))
+            && stil.DirectoryLines.Any(l => l.Contains("folder comment", StringComparison.Ordinal))
+            && m.SongLengths is not null;
+
+        r.Check("a tune is found whether the root is the collection, its parent, or unset", () =>
+            FindsOwnEntry(MetadataFor(mainTune, mainRoot), "main collection")
+            && FindsOwnEntry(MetadataFor(mainTune, Path.Combine(fixture, "C64")), "main collection")
+            && FindsOwnEntry(MetadataFor(mainTune, null), "main collection"),
+            "the STIL entry and song lengths match in all three cases; a root above C64Music used to lose every STIL entry");
+
+        r.Check("a tune from another collection is looked up in its own collection's databases", () =>
+        {
+            // The databases used to come from the configured root while the STIL key came
+            // from the tune's own tree, so entries that differ between collections went
+            // missing or were taken from the wrong one.
+            HvscTuneMetadata m = MetadataFor(otherTune, mainRoot);
+            return FindsOwnEntry(m, "other collection")
+                && m.StilDatabasePath == Path.Combine(otherRoot, "DOCUMENTS", "STIL.txt");
+        }, "the other collection's STIL.txt and Songlengths.md5 are used, not the configured root's");
+
+        r.Check("an unparsable song length keeps the later subtunes in place", () =>
+        {
+            SongLengthInfo? lengths = MetadataFor(mainTune, mainRoot).SongLengths;
+            return lengths is not null
+                && lengths.GetLengthForSubtune(1) == TimeSpan.FromSeconds(83)
+                && lengths.GetLengthForSubtune(2) == TimeSpan.FromSeconds(45)
+                && lengths.GetLengthForSubtune(3) is null
+                && lengths.GetLengthForSubtune(4) == TimeSpan.FromSeconds(10.5);
+        }, "subtune 3's bad token reads as unknown and subtune 4 is still 0:10.5, not shifted onto 3");
+
+        r.Check("a STIL entry ends at the next section banner, and one without subtune blocks is shown once", () =>
+        {
+            // The last entry of every folder used to run on into the next folder's
+            // "### /DIR ###" banner, and an entry without (#n) blocks was printed
+            // twice on the info screen, as the current subtune and as the full entry.
+            StilInfo? stil = MetadataFor(mainTune, mainRoot).Stil;
+            return stil is not null
+                && stil.EntryLines.SequenceEqual(["/MUSICIANS/X/Tune.sid", "COMMENT: main collection"])
+                && stil.DirectoryLines.SequenceEqual(["/MUSICIANS/X/", "COMMENT: folder comment"])
+                && stil.CurrentSubtuneLines.Count == 0;
+        }, "entry and folder comment without the banner or the blank lines, and no separate current-subtune text");
+
+        r.Check("a tune copied out of the collection still gets its STIL text, through the path Songlengths.md5 records", () =>
+        {
+            // Its MD5 found the song lengths and their HVSC path, but STIL was only
+            // ever looked up by the tune's position inside a collection.
+            string loose = Path.Combine(fixture, "Loose", "Tune.sid");
+            Directory.CreateDirectory(Path.GetDirectoryName(loose)!);
+            File.Copy(mainTune, loose, overwrite: true);
+            HvscTuneMetadata m = MetadataFor(loose, mainRoot);
+            return m.SongLengths?.HvscPath == "/MUSICIANS/X/Tune.sid"
+                && m.Stil is { HvscPath: "/MUSICIANS/X/Tune.sid" } stil
+                && stil.EntryLines.Any(l => l.Contains("main collection", StringComparison.Ordinal));
+        }, "the copy's STIL entry is the original's, found under /MUSICIANS/X/Tune.sid");
+
+        r.Check("an unreadable database is reported as unreadable, not as a missing entry", () =>
+        {
+            string stil = Path.Combine(mainRoot, "DOCUMENTS", "STIL.txt");
+            HvscTuneMetadata m;
+            if (OperatingSystem.IsWindows())
+            {
+                using var lockIt = new FileStream(stil, FileMode.Open, FileAccess.Read, FileShare.None);
+                m = MetadataFor(mainTune, mainRoot);
+            }
+            else
+            {
+                UnixFileMode mode = File.GetUnixFileMode(stil);
+                File.SetUnixFileMode(stil, UnixFileMode.None);
+                try { m = MetadataFor(mainTune, mainRoot); }
+                finally { File.SetUnixFileMode(stil, mode); }
+            }
+
+            return m.Stil is null && m.StilError is not null
+                && m.GetDatabaseSummary().Contains("STIL=unreadable", StringComparison.Ordinal)
+                && m.DescribeFor(SidTuneInfo.Empty).Any(l => l.Contains("could not be read", StringComparison.Ordinal));
+        }, "StilError is set, the summary says STIL=unreadable and the info screen says it could not be read");
+
+        r.Check("a folder above the root with an empty DOCUMENTS folder does not become the collection", () =>
+        {
+            // A user profile has a Documents folder. Counting any DOCUMENTS folder as
+            // a collection made the home folder the root on Windows and macOS, so a
+            // root of ~/Music/HVSC keyed every tune as "/Music/HVSC/MUSICIANS/...".
+            // Named exactly DOCUMENTS here, so the rule is checked on Linux as well.
+            string home = Path.Combine(fixture, "Home");
+            Directory.CreateDirectory(Path.Combine(home, "DOCUMENTS"));
+            File.WriteAllText(Path.Combine(home, "DOCUMENTS", "letter.txt"), "not a database");
+            string hvsc = Path.Combine(home, "Music", "HVSC");
+            string tune = Path.Combine(hvsc, "MUSICIANS", "X", "Tune.sid");
+            Directory.CreateDirectory(Path.GetDirectoryName(tune)!);
+            File.Copy(mainTune, tune);
+            // The databases directly in the root, which the locator has always accepted.
+            File.Copy(Path.Combine(mainRoot, "DOCUMENTS", "STIL.txt"), Path.Combine(hvsc, "STIL.txt"));
+            File.Copy(Path.Combine(mainRoot, "DOCUMENTS", "Songlengths.md5"), Path.Combine(hvsc, "Songlengths.md5"));
+
+            HvscCollection collection = HvscCollection.Resolve(tune, hvsc);
+            return collection.Root == hvsc
+                && collection.RelativePath == "/MUSICIANS/X/Tune.sid"
+                && FindsOwnEntry(MetadataFor(tune, hvsc), "main collection");
+        }, "the configured root stays the root, the key is /MUSICIANS/X/Tune.sid and the STIL entry matches");
+
+        r.Check("a tune whose file has gone still shows the databases of the configured root", () =>
+        {
+            string gone = Path.Combine(mainRoot, "MUSICIANS", "X", "Moved-away.sid");
+            HvscCollection collection = HvscCollection.Resolve(gone, mainRoot);
+            HvscTuneMetadata m = HvscTuneMetadata.Load(gone, SidTuneInfo.Empty, mainRoot);
+            return collection.SongLengthsPath is not null && collection.StilPath is not null
+                && m.SongLengthError is null
+                && m.GetDatabaseSummary() == "songlengths=db only, STIL=db only";
+        }, "both database paths are found and reported as present, not as missing or unreadable");
+
+        r.Check("a tune that cannot be read is still matched by libsidplayfp's MD5, and the database is not blamed", () =>
+        {
+            // The whole-file hash failing (a locked file, or FIPS mode refusing MD5)
+            // used to be reported as Songlengths.md5 being unreadable.
+            string md5 = Convert.ToHexString(System.Security.Cryptography.MD5.HashData(File.ReadAllBytes(mainTune))).ToLowerInvariant();
+            SidTuneInfo info = SidTuneInfo.Empty with { Md5 = md5, CurrentSong = 1 };
+            HvscTuneMetadata m;
+            if (OperatingSystem.IsWindows())
+            {
+                using var lockIt = new FileStream(mainTune, FileMode.Open, FileAccess.Read, FileShare.None);
+                m = HvscTuneMetadata.Load(mainTune, info, mainRoot);
+            }
+            else
+            {
+                UnixFileMode mode = File.GetUnixFileMode(mainTune);
+                File.SetUnixFileMode(mainTune, UnixFileMode.None);
+                try { m = HvscTuneMetadata.Load(mainTune, info, mainRoot); }
+                finally { File.SetUnixFileMode(mainTune, mode); }
+            }
+            return m.SongLengths is not null && m.SongLengthError is null;
+        }, "song lengths matched through the tune's own MD5, no database error recorded");
+
+        try { Directory.Delete(fixture, recursive: true); } catch { /* best effort */ }
+    }
+
+    public static void RunHvscDatabases(CheckRunner r, TestEnv env)
+    {
+        if (!r.Section("HVSC databases", Needs.Hvsc))
+            return;
+
+        string hvscRoot = env.HvscRoot!;
+        string stilPath = Path.Combine(hvscRoot, "DOCUMENTS", "STIL.txt");
+
+        r.Check("the indexed lookups return exactly what the old full scans returned", () =>
+        {
+            // The index replaced a top-down scan of both databases per tune load.
+            // Tunes spread across the whole collection, so early, middle and late
+            // entries, tunes with and without STIL text, and folder comments are all
+            // compared against the old scan, kept as the reference.
+            string songLengthsPath = Path.Combine(hvscRoot, "DOCUMENTS", "Songlengths.md5");
+            List<string> sample = Fixtures.SpreadSample(hvscRoot).ToList();
+
+            int stilMatches = 0, directoryMatches = 0;
+            foreach (string tune in sample)
+            {
+                HvscCollection collection = HvscCollection.Resolve(tune, hvscRoot);
+                string md5 = Convert.ToHexString(System.Security.Cryptography.MD5.HashData(File.ReadAllBytes(tune))).ToLowerInvariant();
+
+                SongLengthInfo? indexed = SongLengthDatabase.Lookup(songLengthsPath, tune, SidTuneInfo.Empty);
+                var linear = LinearHvscScan.FindSongLengths(songLengthsPath, new HashSet<string>(StringComparer.OrdinalIgnoreCase) { md5 });
+                bool lengthsAgree = (indexed, linear) switch
+                {
+                    (null, null) => true,
+                    ({ } i, { } l) => i.MatchedMd5 == l.Md5 && i.HvscPath == l.HvscPath
+                        && i.Lengths.SequenceEqual(SongLengthDatabase.ParseLengthList(l.Values)),
+                    _ => false,
+                };
+
+                string relative = collection.RelativePath!;
+                string directoryPath = relative[..(relative.LastIndexOf('/') + 1)];
+                (List<string> entry, List<string> directory) = LinearHvscScan.FindStil(stilPath, relative, directoryPath);
+                StilInfo? stil = StilDatabase.Lookup(stilPath, relative, SidTuneInfo.Empty with { CurrentSong = 1 });
+                bool stilAgrees = stil is null
+                    ? entry.Count == 0 && directory.Count == 0
+                    : stil.EntryLines.SequenceEqual(entry) && stil.DirectoryLines.SequenceEqual(directory);
+
+                if (!lengthsAgree || !stilAgrees)
+                {
+                    Console.WriteLine($"          differs for {relative}: lengths {(lengthsAgree ? "agree" : "DIFFER")}, STIL {(stilAgrees ? "agrees" : "DIFFERS")}");
+                    return false;
+                }
+
+                if (entry.Count > 0) stilMatches++;
+                if (directory.Count > 0) directoryMatches++;
+            }
+
+            Console.WriteLine($"          {sample.Count} tunes agree; {stilMatches} with a STIL entry, {directoryMatches} with a folder comment");
+            return true;
+        }, "song lengths, HVSC path, STIL entry and folder comment identical for every sampled tune");
+
+        r.Check("a tune load reads the databases once, not on every load", () =>
+        {
+            // The last tune in the collection is the worst case for a top-down scan.
+            // Compared with a scan in the same run, not an absolute time: over a WSL
+            // /mnt mount or a network share even a seek and a stat are slow.
+            string tune = Fixtures.LastTune(hvscRoot)!;
+            string songLengthsPath = Path.Combine(hvscRoot, "DOCUMENTS", "Songlengths.md5");
+            string relative = HvscCollection.Resolve(tune, hvscRoot).RelativePath!;
+            string md5 = Convert.ToHexString(System.Security.Cryptography.MD5.HashData(File.ReadAllBytes(tune))).ToLowerInvariant();
+
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            LinearHvscScan.FindSongLengths(songLengthsPath, new HashSet<string>(StringComparer.OrdinalIgnoreCase) { md5 });
+            LinearHvscScan.FindStil(stilPath, relative, relative[..(relative.LastIndexOf('/') + 1)]);
+            double scan = clock.Elapsed.TotalMilliseconds;
+
+            HvscTuneMetadata.Load(tune, SidTuneInfo.Empty, hvscRoot);   // builds the index if no check has yet
+            clock.Restart();
+            for (int i = 0; i < 10; i++)
+                HvscTuneMetadata.Load(tune, SidTuneInfo.Empty, hvscRoot);
+            double indexed = clock.Elapsed.TotalMilliseconds / 10;
+
+            Console.WriteLine($"          last tune: {indexed:0.0} ms per indexed load, {scan:0} ms for one scan of both databases");
+            return indexed * 5 < scan;
+        }, "an indexed load at least five times faster than one scan of both databases");
+
+        r.Check("STIL.txt is read as ISO-8859-1, not UTF-8", () =>
+        {
+            // The real STIL.txt is not valid UTF-8. Read as UTF-8 every accented
+            // character becomes U+FFFD, which is how it used to reach the screen.
+            string accented = File.ReadLines(stilPath, SidCharset.HvscDocuments)
+                .FirstOrDefault(l => l.Contains("Ein Fall f", StringComparison.Ordinal)) ?? string.Empty;
+            return accented.Contains('ü') && !accented.Contains('�');
+        }, "the title reads \"Ein Fall für Zwei\" with no replacement characters");
+
+        r.Check("a tune with only a folder-level STIL comment still reports one", () =>
+        {
+            string folder = Path.Combine(hvscRoot, "DEMOS", "Commodore");
+            if (!Directory.Exists(folder))
+                CheckRunner.Skip("this HVSC has no DEMOS/Commodore folder");
+
+            using var player = new SidPlayer(env.Roms);
+            string? tune = FirstThatLoads(player, Directory.EnumerateFiles(folder, "*.sid"));
+            if (tune is null)
+                CheckRunner.Skip("DEMOS/Commodore holds no .sid file that loads with these ROMs");
+
+            var metadata = HvscTuneMetadata.Load(tune, player.CurrentInfo, hvscRoot);
+
+            // /DEMOS/Commodore/ carries a directory comment that applies to every tune
+            // in it; tunes with no entry of their own used to report "no STIL entry".
+            return metadata.Stil is not null && metadata.Stil.DirectoryLines.Count > 0;
+        }, "StilInfo.DirectoryLines carries the folder comment");
+    }
+
+    /// <summary>
+    /// Loads the first of <paramref name="files"/> that <paramref name="player"/>
+    /// accepts. Without the ROMs a BASIC program is refused, and DEMOS/Commodore
+    /// starts with one.
+    /// </summary>
+    private static string? FirstThatLoads(SidPlayer player, IEnumerable<string> files) =>
+        files.FirstOrDefault(path =>
+        {
+            try
+            {
+                player.LoadSidFile(path);
+                return true;
+            }
+            catch (InvalidOperationException)
+            {
+                return false;
+            }
+        });
+}

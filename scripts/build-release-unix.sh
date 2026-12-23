@@ -58,8 +58,8 @@ if [ -n "$newest_source" ]; then
 fi
 
 STAMP=$(date +%Y%m%d-%H%M%S)
-NAME="SidFpNet10Player-$RUNTIME-Release-$STAMP"
-PUBLISH_DIR="$ROOT_DIR/artifacts/publish/SidFpNet10Player-$RUNTIME"
+NAME="SidMe-$RUNTIME-Release-$STAMP"
+PUBLISH_DIR="$ROOT_DIR/artifacts/publish/SidMe-$RUNTIME"
 STAGE_DIR="$ROOT_DIR/artifacts/package/$NAME"
 RELEASE_DIR="$ROOT_DIR/artifacts/release"
 
@@ -68,16 +68,16 @@ mkdir -p "$PUBLISH_DIR" "$STAGE_DIR" "$RELEASE_DIR"
 
 echo "==== publishing $RUNTIME ===="
 if [ "$SELF_CONTAINED" = 1 ]; then
-  dotnet publish "$ROOT_DIR/src/SidFpNet10Player/SidFpNet10Player.csproj" \
+  dotnet publish "$ROOT_DIR/src/SidMe/SidMe.csproj" \
     -c Release -r "$RUNTIME" --self-contained -o "$PUBLISH_DIR" \
     -p:DebugType=None -p:DebugSymbols=false
 else
-  dotnet publish "$ROOT_DIR/src/SidFpNet10Player/SidFpNet10Player.csproj" \
+  dotnet publish "$ROOT_DIR/src/SidMe/SidMe.csproj" \
     -c Release -r "$RUNTIME" --no-self-contained -o "$PUBLISH_DIR" \
     -p:DebugType=None -p:DebugSymbols=false
 fi
 
-[ -f "$PUBLISH_DIR/SidFpNet10Player" ] || { echo "The publish produced no application host." >&2; exit 1; }
+[ -f "$PUBLISH_DIR/SidMe" ] || { echo "The publish produced no application host." >&2; exit 1; }
 
 echo "==== native payload ===="
 NATIVE_OUT="$PUBLISH_DIR/native"
@@ -104,7 +104,7 @@ if [ "$LIB_EXT" = so ] && command -v readelf >/dev/null 2>&1; then
 fi
 # Data files stay 0644; only the app host and the loadable objects are executable.
 find "$PUBLISH_DIR" -type f -exec chmod 0644 {} +
-chmod 0755 "$NATIVE_OUT"/* "$PUBLISH_DIR/SidFpNet10Player"
+chmod 0755 "$NATIVE_OUT"/* "$PUBLISH_DIR/SidMe"
 ls -1 "$NATIVE_OUT"
 
 if [ "$INCLUDE_ROMS" = 0 ]; then
@@ -115,11 +115,11 @@ else
 fi
 
 cat > "$PUBLISH_DIR/README_RELEASE.txt" <<NOTES
-SidFpNet10Player $RUNTIME Release
+SidMe $RUNTIME Release
 =================================
 
 Run:
-  ./SidFpNet10Player
+  ./SidMe
 
 Requirements:
 $(if [ "$SELF_CONTAINED" = 1 ]; then
@@ -145,16 +145,16 @@ NOTES
 
 # Prove the shipped bridge and the managed build agree before packaging. This is
 # exactly the failure the ABI handshake turns into a startup abort.
-CHECKS="$ROOT_DIR/tests/SidFpNet10Player.Checks/SidFpNet10Player.Checks.csproj"
+CHECKS="$ROOT_DIR/tests/SidMe.Checks/SidMe.Checks.csproj"
 if [ -f "$CHECKS" ]; then
   echo "==== interop checks against the release bridge ===="
   # Quiet, not silenced: under set -e a failing build used to stop the script
   # with no compiler error shown.
   dotnet build "$CHECKS" -c Release -v quiet -nologo
-  CHECKS_OUT="$ROOT_DIR/tests/SidFpNet10Player.Checks/bin/Release/net10.0"
+  CHECKS_OUT="$ROOT_DIR/tests/SidMe.Checks/bin/Release/net10.0"
   rm -rf "$CHECKS_OUT/native"
   cp -r "$NATIVE_OUT" "$CHECKS_OUT/native"
-  [ -d "$CHECKS_OUT/roms" ] || cp -r "$ROOT_DIR/src/SidFpNet10Player/roms" "$CHECKS_OUT/roms" 2>/dev/null || true
+  [ -d "$CHECKS_OUT/roms" ] || cp -r "$ROOT_DIR/src/SidMe/roms" "$CHECKS_OUT/roms" 2>/dev/null || true
 
   # No ROMs or tune are needed any more, so every non-zero exit is a failure;
   # 2 means the shipped bridge could not even be loaded.

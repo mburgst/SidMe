@@ -1,0 +1,40 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <!-- The LibraryImport source generator emits unsafe code. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <AssemblyName>SidMe</AssemblyName>
+    <RootNamespace>SidMe</RootNamespace>
+
+    <!-- Framework and warning settings: Directory.Build.props. -->
+
+    <!-- Deliberately NOT set:
+         InvariantGlobalization - the TUI formats times and numbers for a human and
+           the HVSC text is ISO-8859-1, so the real culture is wanted.
+         PublishTrimmed / PublishAot - Config/AppConfigStore.cs uses reflection-based
+           System.Text.Json, which would need a JsonSerializerContext first, and the
+           app is dominated by a native bridge that neither would shrink. -->
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- The check runner drives the interop layer directly to prove the managed
+         and native settings structs still agree. -->
+    <InternalsVisibleTo Include="SidMe.Checks" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- SDK-style projects implicitly include files as None items.
+         Remove the ROM files from the default None group, then re-add
+         them as Content so they are copied to build and publish output. -->
+    <None Remove="roms\**\*.*" />
+    <Content Include="roms\**\*.*"
+             CopyToOutputDirectory="PreserveNewest"
+             CopyToPublishDirectory="PreserveNewest" />
+
+    <!-- Optional local HVSC databases. Put Songlengths.md5 and STIL.txt here. -->
+    <None Remove="databases\**\*.*" />
+    <Content Include="databases\**\*.*"
+             CopyToOutputDirectory="PreserveNewest"
+             CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

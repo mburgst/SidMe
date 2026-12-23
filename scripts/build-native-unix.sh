@@ -7,7 +7,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUILD_DIR="$ROOT_DIR/native/build-unix"
-PUBLISH_NATIVE_DIR="$ROOT_DIR/src/SidFpNet10Player/bin/Debug/net10.0/native"
+PUBLISH_NATIVE_DIR="$ROOT_DIR/src/SidMe/bin/Debug/net10.0/native"
 SIDFP_PREFIX="${SIDFP_PREFIX:-$HOME/.local/sidfp}"
 
 if [ -d "$SIDFP_PREFIX/lib/pkgconfig" ]; then
@@ -52,5 +52,5 @@ sidfp_copy_library "$SIDFP_PREFIX/lib" libsidplayfp "$LIB_EXT" "$PUBLISH_NATIVE_
 
 echo "Native bridge copied to: $PUBLISH_NATIVE_DIR"
 echo "If the app cannot load libsidplayfp/libresidfp, run it with:"
-echo "  LD_LIBRARY_PATH=\"$PUBLISH_NATIVE_DIR:\${LD_LIBRARY_PATH:-}\" dotnet run --project src/SidFpNet10Player/SidFpNet10Player.csproj"
+echo "  LD_LIBRARY_PATH=\"$PUBLISH_NATIVE_DIR:\${LD_LIBRARY_PATH:-}\" dotnet run --project src/SidMe/SidMe.csproj"
 echo "On macOS, use DYLD_LIBRARY_PATH similarly for local development if needed."

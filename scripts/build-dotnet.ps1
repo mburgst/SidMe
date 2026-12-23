@@ -16,10 +16,10 @@ function Invoke-Checked([string]$what) {
 }
 
 $root = Split-Path -Parent $PSScriptRoot
-$project = Join-Path $root 'src/SidFpNet10Player/SidFpNet10Player.csproj'
+$project = Join-Path $root 'src/SidMe/SidMe.csproj'
 $configuration = 'Debug'
 $framework = 'net10.0'
-$outputDir = Join-Path $root "src/SidFpNet10Player/bin/$configuration/$framework"
+$outputDir = Join-Path $root "src/SidMe/bin/$configuration/$framework"
 $outputNative = Join-Path $outputDir 'native'
 $nativeBuild = Join-Path $root 'native/build-ucrt64'
 
@@ -29,8 +29,8 @@ Write-Host "Output  : $outputDir"
 if ($Clean) {
     # For sources whose timestamps went backwards, for example files copied out
     # of an archive, where an incremental build can keep a stale DLL.
-    Remove-Item (Join-Path $root 'src/SidFpNet10Player/bin') -Recurse -Force -ErrorAction SilentlyContinue
-    Remove-Item (Join-Path $root 'src/SidFpNet10Player/obj') -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item (Join-Path $root 'src/SidMe/bin') -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item (Join-Path $root 'src/SidMe/obj') -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 dotnet restore $project
@@ -84,8 +84,8 @@ foreach ($required in @('libsidplayfp', 'libresidfp')) {
     }
 }
 
-$managedDll = Join-Path $outputDir 'SidFpNet10Player.dll'
-$appExe = Join-Path $outputDir 'SidFpNet10Player.exe'
+$managedDll = Join-Path $outputDir 'SidMe.dll'
+$appExe = Join-Path $outputDir 'SidMe.exe'
 
 Write-Host ""
 Write-Host "Managed DLL : $managedDll"
@@ -95,7 +95,7 @@ if (Test-Path $managedDll) {
 
 if (Test-Path $appExe) {
     Write-Host "App host    : $appExe"
-    Write-Host "Note        : the .exe is only the .NET apphost. Its timestamp may stay older; the real app code is in SidFpNet10Player.dll."
+    Write-Host "Note        : the .exe is only the .NET apphost. Its timestamp may stay older; the real app code is in SidMe.dll."
 }
 
 Write-Host "Native DLLs : $outputNative"

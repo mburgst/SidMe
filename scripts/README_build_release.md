@@ -22,7 +22,7 @@ The C64 ROMs are left out of the archive. Pass `-IncludeRoms` only if you have t
 right to redistribute them.
 
 Before packaging, the script checks that the native bridge is newer than its
-sources and runs `tests/SidFpNet10Player.Checks` against the real payload, so an
+sources and runs `tests/SidMe.Checks` against the real payload, so an
 ABI mismatch fails the release instead of shipping.
 
 Output is written to:

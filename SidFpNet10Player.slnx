@@ -1,4 +1,0 @@
-<Solution>
-  <Project Path="src/SidFpNet10Player/SidFpNet10Player.csproj" />
-  <Project Path="tests/SidFpNet10Player.Checks/SidFpNet10Player.Checks.csproj" />
-</Solution>
