@@ -31,6 +31,11 @@ namespace sidfp::detail
     /// Re-applies the ReSIDfp tunables to an existing builder. No-op for SIDLite.
     void applyReSidBuilderSettings(sidbuilder* builder, const SidFpSettings& settings);
 
+    /// Sets again what a SID reset clears. libresidfp 1.3.0 forgets the strong
+    /// pulse+saw flag in WaveformGenerator::reset, and every load and reset of a
+    /// tune resets the chips after the builder has configured them. Call after each.
+    void applyAfterSidReset(sidbuilder* builder, const SidFpSettings& settings);
+
     /// The SidConfig both engines are configured with.
     SidConfig makeSidConfig(const SidFpSettings& settings, int sampleRate, sidbuilder* builder);
 

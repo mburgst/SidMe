@@ -465,6 +465,7 @@ namespace sidfp::detail
             return -91;
         }
 
+        applyAfterSidReset(builder.get(), job.settings);
         engine.initMixer(format_.channels == 2);
         if (engine.installedSIDs() == 0)
         {

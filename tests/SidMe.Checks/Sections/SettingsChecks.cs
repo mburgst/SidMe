@@ -153,7 +153,7 @@ internal static class SettingsChecks
                 double[] level = [.. new[] { false, true }.Select(strong => RenderSpread(env, Fixtures.PulseSawPsid(),
                     s => s with { DefaultSidModel = 0, ForceSidModel = true, StrongPulseSaw = strong }, $"strong-{strong}").Spread)];
                 Console.WriteLine($"          spread of a 6581 pulse+saw note: {level[0]:0} normal, {level[1]:0} strong");
-                return level[1] > level[0] * 1.02;
+                return level[1] > level[0] * 2;
             }, "a pulse+saw note is louder with it on");
 
             r.Check("a tune for the FM OPL chip is heard", () =>
@@ -275,7 +275,7 @@ internal static class SettingsChecks
                 d with { NoiseLevel = 4 },
             ];
 
-            var options = SidMe.Tui.ConfigOptions.All;
+            var options = SidMe.Config.ConfigOptions.All;
             if (options.Count != right.Length) return false;
             for (int i = 0; i < options.Count; i++)
             {
@@ -293,15 +293,15 @@ internal static class SettingsChecks
             // Repeated double additions used to drift: ten steps down from 0.5 stored
             // 6.9e-17, which the screen showed as 0.00 while the bridge got non-zero.
             double v = 0.5;
-            for (int i = 0; i < 10; i++) v = SidMe.Tui.ConfigOptions.StepUnit(v, -1);
+            for (int i = 0; i < 10; i++) v = SidMe.Config.ConfigOptions.StepUnit(v, -1);
             if (v != 0.0) return false;
-            for (int i = 0; i < 7; i++) v = SidMe.Tui.ConfigOptions.StepUnit(v, +1);
-            return v == 0.35 && SidMe.Tui.ConfigOptions.StepUnit(1.0, +1) == 1.0;
+            for (int i = 0; i < 7; i++) v = SidMe.Config.ConfigOptions.StepUnit(v, +1);
+            return v == 0.35 && SidMe.Config.ConfigOptions.StepUnit(1.0, +1) == 1.0;
         }, "0.5 down ten times is exactly 0.0, up seven times is exactly 0.35, and 1.0 stays 1.0");
 
         r.Check("the power-on delay steps through 0 and stays on the 256 grid", () =>
         {
-            static int Step(int v, int d) => SidMe.Tui.ConfigOptions.StepPowerOnDelay(v, d);
+            static int Step(int v, int d) => SidMe.Config.ConfigOptions.StepPowerOnDelay(v, d);
             return Step(-1, +1) == 0 && Step(0, +1) == 256 && Step(256, -1) == 0 && Step(0, -1) == -1
                 && Step(-1, -1) == -1 && Step(0x1f00, +1) == 0x1fff && Step(0x1fff, +1) == 0x1fff
                 && Step(0x1fff, -1) == 0x1f00;

@@ -206,6 +206,12 @@ namespace sidfp::detail
         resid->dcbRes(settings.dcbRes);
     }
 
+    void applyAfterSidReset(sidbuilder* builder, const SidFpSettings& settings)
+    {
+        if (auto* resid = dynamic_cast<ReSIDfpBuilder*>(builder))
+            resid->enableStrongPS(settings.strongPulseSaw != 0);
+    }
+
     SidConfig makeSidConfig(const SidFpSettings& settings, int sampleRate, sidbuilder* builder)
     {
         // Start with libsidplayfp's defaults, then override only what the user

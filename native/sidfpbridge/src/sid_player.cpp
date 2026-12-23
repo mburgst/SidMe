@@ -271,6 +271,7 @@ namespace sidfp::detail
         if (tune_ && tuneLoaded_ && !engine_.reset())
             return fail(engine_.error(), -40);
 
+        applyAfterSidReset(builder_.get(), settings_);
         return 0;
     }
 
@@ -877,6 +878,7 @@ namespace sidfp::detail
             return fail(engine_.error(), loadFailCode);
         }
 
+        applyAfterSidReset(builder_.get(), settings_);
         return configureEngineForLoadedTune();
     }
 
