@@ -39,7 +39,7 @@ internal static class Screen
     /// scrolled.
     /// </summary>
     /// <param name="keyLength">
-    /// When positive, the first keyLength characters are drawn dark gray as a key
+    /// When positive, the first keyLength characters are drawn dim as a key
     /// column and the rest in <paramref name="foreground"/>.
     /// </param>
     /// <param name="background">Behind the text only, for a highlighted row; the rest of the row stays default.</param>
@@ -63,21 +63,19 @@ internal static class Screen
         Console.SetCursorPosition(0, row);
         if (keyLength <= 0)
         {
-            Console.ForegroundColor = foreground;
-            if (background is ConsoleColor back)
-                Console.BackgroundColor = back;
+            ConsoleTheme.Set(foreground, background);
             Console.Write(clipped);
-            Console.ResetColor();
+            ConsoleTheme.Reset();
         }
         else
         {
             string keyPart = clipped.Length <= keyLength ? clipped : clipped[..keyLength];
             string valuePart = clipped.Length <= keyLength ? string.Empty : clipped[keyLength..];
-            Console.ForegroundColor = ConsoleTheme.Dim;
+            ConsoleTheme.Set(ConsoleTheme.Dim);
             Console.Write(keyPart);
-            Console.ForegroundColor = foreground;
+            ConsoleTheme.Set(foreground);
             Console.Write(valuePart);
-            Console.ResetColor();
+            ConsoleTheme.Reset();
         }
 
         // The rest of the row in the default colours, after the text rather than
@@ -91,7 +89,7 @@ internal static class Screen
         _rows[row] = state;
     }
 
-    /// <summary>A "Key            value" row, key column dark gray.</summary>
+    /// <summary>A "Key            value" row, key column dim.</summary>
     public static void WritePairAt(int row, string key, string value) =>
         WriteAt(row, $"{key.PadRight(KeyWidth)}{value}", ConsoleColor.Gray, keyLength: KeyWidth);
 
@@ -133,6 +131,7 @@ internal static class Screen
         // the player; the box-drawing characters just render as replacements.
         try { Console.OutputEncoding = System.Text.Encoding.UTF8; } catch (IOException) { }
         try { Console.CursorVisible = false; } catch (IOException) { }
+        ConsoleTheme.Setup();
     }
 
     /// <summary>
@@ -143,7 +142,7 @@ internal static class Screen
     /// </summary>
     public static void Restore(System.Text.Encoding originalEncoding, bool clear)
     {
-        try { Console.ResetColor(); } catch (IOException) { }
+        try { ConsoleTheme.Restore(); } catch (IOException) { }
         if (clear)
         {
             try { Clear(); } catch (IOException) { }

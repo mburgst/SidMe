@@ -11,7 +11,9 @@ or in the terminal. Both are thin front ends to the same core.
 - Cycle-exact emulation by [libsidplayfp](https://github.com/libsidplayfp/libsidplayfp)
   with [libresidfp](https://github.com/libsidplayfp/libresidfp), or the lighter SIDLite/cRSID
 - PSID and RSID up to version 5, several SID chips, FM OPL tunes
-- [HVSC](https://www.hvsc.c64.org/): song lengths, STIL texts, search over the whole collection
+- [HVSC](https://www.hvsc.c64.org/): song lengths, STIL texts, and a search over title, author, year and STIL
+- Everything the SID file says, the memory its data occupies, and the music routine it was written with
+- Favourites, recently played tunes, and drag and drop
 - Auto-advance, folder and HVSC shuffle, seeking, export to WAV
 - Every emulation option adjustable: C64 and SID model, filter curves, combined waveforms, DAC, noise
 
@@ -66,6 +68,7 @@ native/sidfpbridge/            C++ bridge using libsidplayfp + miniaudio
   src/pcm_cache.cpp              prerendered PCM cache and its worker
   src/engine_setup.cpp           settings, builders, SidConfig, chunk rendering
   src/audio_output.cpp           the miniaudio device; miniaudio_impl.c compiles miniaudio
+third-party/sidid/             signature data for recognising music routines
 native/out/<os>/               the built bridge and its libraries; every executable gets a copy
 tests/SidMe.Checks/            console check runner, one class per section
 scripts/                       build, packaging and test helpers
@@ -125,7 +128,9 @@ and the digits are the terminal's only.
 
 ```text
 B/O        browse and load a .sid file; starts on the tune playing, / filters the folder
-F or /     find a tune in HVSC by name, any words in any order
+F or /     find a tune in HVSC by title, author, year or STIL text
+V          make the tune a favourite, or no longer
+T          favourites, and the tunes played last
 PgDn/PgUp  next / previous .sid file (in the shuffle orders PgUp goes back)
 Space      play / pause
 S          stop and reset to tune start
@@ -153,6 +158,13 @@ on where you left off; `--no-resume` skips that for one start, and
 `"ResumeLastTune": false` in `settings.json` for good. A file on the command line
 plays at once and a folder opens in the browser, which also makes both players
 work with "Open with" and as a file association.
+
+The search takes any words in any order: `hubbard 1985-1986`, `turrican 2` (which
+also finds "Turrican II"), `stil:jarre`. `title:`, `author:` and `stil:` look in
+that field alone, `year:1987` and a range at the year; words with one typing error
+are found when nothing else matches. The first search of a collection reads the
+header of every tune in the background, which can take some minutes. Until then
+file and folder names are searched.
 
 The browser, the search, the configuration screen and the text screens leave the
 player running: a song that reaches its length moves on while one of them is open,
@@ -368,5 +380,8 @@ checks `Avalonia.Headless`.
 SidMe is free software under the GNU General Public License, version 2 or (at
 your option) any later version: [LICENSE](LICENSE), `GPL-2.0-or-later`. It links
 libsidplayfp and libresidfp, which are under the same terms; miniaudio is public
-domain or MIT-0, and Avalonia MIT. The Commodore ROMs are not part of this repository or its
+domain or MIT-0, and Avalonia MIT. The names of the
+music routines come from the signature list of
+[SIDId](https://github.com/cadaver/sidid) by Cadaver and its contributors,
+used as data under its [licence](third-party/sidid/readme.txt). The Commodore ROMs are not part of this repository or its
 packages.

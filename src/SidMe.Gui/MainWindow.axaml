@@ -8,10 +8,10 @@
         DragDrop.AllowDrop="True">
 
   <Window.Resources>
-    <SolidColorBrush x:Key="Panel" Color="#1F1C3A" />
-    <SolidColorBrush x:Key="PanelLine" Color="#332E5C" />
-    <SolidColorBrush x:Key="Soft" Color="#A9A3CF" />
-    <SolidColorBrush x:Key="AccentText" Color="#B3A9FF" />
+    <SolidColorBrush x:Key="Panel" Color="#1A1104" />
+    <SolidColorBrush x:Key="PanelLine" Color="#4A340E" />
+    <SolidColorBrush x:Key="Soft" Color="#C99A45" />
+    <SolidColorBrush x:Key="AccentText" Color="#FFB000" />
 
     <StreamGeometry x:Key="PlayIcon">M6,4 L20,12 L6,20 Z</StreamGeometry>
     <StreamGeometry x:Key="PauseIcon">M6,4 H10 V20 H6 Z M14,4 H18 V20 H14 Z</StreamGeometry>
@@ -22,6 +22,7 @@
     <StreamGeometry x:Key="RightIcon">M8,4 L18,12 L8,20 Z</StreamGeometry>
     <StreamGeometry x:Key="FolderIcon">M2,5 H9 L11,8 H22 V20 H2 Z</StreamGeometry>
     <StreamGeometry x:Key="NoteIcon">M9,4 L20,2 V16 A3.5,3 0 1 1 18,13.3 V6.5 L11,7.8 V18 A3.5,3 0 1 1 9,15.3 Z</StreamGeometry>
+    <StreamGeometry x:Key="StarIcon">M12,2 L15,9 L22,9.5 L16.7,14.2 L18.4,21.5 L12,17.6 L5.6,21.5 L7.3,14.2 L2,9.5 L9,9 Z</StreamGeometry>
     <StreamGeometry x:Key="VolumeIcon">M3,9 H7 L13,4 V20 L7,15 H3 Z M16,8 A6,6 0 0 1 16,16 L15,15 A4,4 0 0 0 15,9 Z</StreamGeometry>
   </Window.Resources>
 
@@ -64,7 +65,7 @@
       <Setter Property="FontWeight" Value="SemiBold" />
     </Style>
     <Style Selector="SelectableTextBlock.error">
-      <Setter Property="Foreground" Value="#FF8A80" />
+      <Setter Property="Foreground" Value="#FF7A5C" />
     </Style>
   </Window.Styles>
 
@@ -93,6 +94,12 @@
         <!-- Library -->
         <Border Classes="panel" Padding="8,4,8,8">
           <TabControl x:Name="LibraryTabs" Padding="0">
+            <TabControl.Styles>
+              <Style Selector="TabItem">
+                <Setter Property="FontSize" Value="13" />
+                <Setter Property="Padding" Value="7,0" />
+              </Style>
+            </TabControl.Styles>
             <TabItem Header="Folder">
               <Grid RowDefinitions="Auto,Auto,*" RowSpacing="8" Margin="0,8,0,0">
                 <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="6">
@@ -106,16 +113,29 @@
                          DoubleTapped="OnEntryActivated" />
               </Grid>
             </TabItem>
-            <TabItem Header="HVSC search">
+            <TabItem Header="Search">
               <Grid RowDefinitions="Auto,Auto,*" RowSpacing="8" Margin="0,8,0,0">
                 <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
-                  <TextBox x:Name="SearchBox" Text="{Binding Library.Query}" PlaceholderText="Tune, composer, any words" />
+                  <TextBox x:Name="SearchBox" Text="{Binding Library.Query}" PlaceholderText="Title, author, 1985-1989, stil:…"
+                           ToolTip.Tip="Words from title, author, folder or STIL. title:, author: and stil: look in one of them, year:1987 or 1985-1989 at the year." />
                   <Button Grid.Column="1" Content="HVSC…" Click="OnHvscRoot" ToolTip.Tip="Choose the folder of the High Voltage SID Collection (H)" />
                 </Grid>
                 <TextBlock Grid.Row="1" Text="{Binding Library.Hits}" Classes="soft" TextWrapping="Wrap" />
                 <ListBox x:Name="SearchList" Grid.Row="2" ItemsSource="{Binding Library.Found}" Background="Transparent"
                          DoubleTapped="OnEntryActivated" />
               </Grid>
+            </TabItem>
+            <TabItem Header="Favourites">
+              <Panel Margin="0,8,0,0">
+                <TextBlock Text="The star beside a tune's title, or V, puts it here." Classes="soft" TextWrapping="Wrap" Margin="4" IsVisible="{Binding !Library.Favourites.Count}" />
+                <ListBox ItemsSource="{Binding Library.Favourites}" Background="Transparent" DoubleTapped="OnEntryActivated" />
+              </Panel>
+            </TabItem>
+            <TabItem Header="Recent">
+              <Panel Margin="0,8,0,0">
+                <TextBlock Text="Tunes appear here once they have played." Classes="soft" TextWrapping="Wrap" Margin="4" IsVisible="{Binding !Library.Recent.Count}" />
+                <ListBox ItemsSource="{Binding Library.Recent}" Background="Transparent" DoubleTapped="OnEntryActivated" />
+              </Panel>
             </TabItem>
           </TabControl>
         </Border>
@@ -132,12 +152,21 @@
                   <TextBlock Text="{Binding Subtitle}" Foreground="{StaticResource Soft}" TextTrimming="CharacterEllipsis" />
                   <TextBlock Text="{Binding FileName}" Classes="soft" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding FileName}" />
                 </StackPanel>
-                <TextBlock Grid.Column="1" Text="{Binding Time}" FontSize="20" FontFeatures="tnum" VerticalAlignment="Top" />
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="10" VerticalAlignment="Top">
+                  <Button Click="OnToggleFavourite" Focusable="False" Padding="6" Background="Transparent" IsVisible="{Binding HasTune}"
+                          ToolTip.Tip="Favourite (V)" AutomationProperties.Name="Favourite">
+                    <Panel>
+                      <PathIcon Data="{StaticResource StarIcon}" Foreground="#6B4A14" IsVisible="{Binding !IsFavourite}" />
+                      <PathIcon Data="{StaticResource StarIcon}" Foreground="#FFC020" IsVisible="{Binding IsFavourite}" />
+                    </Panel>
+                  </Button>
+                  <TextBlock Text="{Binding Time}" FontSize="20" FontFeatures="tnum" VerticalAlignment="Center" />
+                </StackPanel>
               </Grid>
 
               <Panel>
                 <ProgressBar Maximum="{Binding Length}" Value="{Binding Rendered}" Height="3" MinHeight="3" MinWidth="0"
-                             Foreground="#6C60B8" Background="#2A264C" VerticalAlignment="Bottom"
+                             Foreground="#A87410" Background="#33230A" VerticalAlignment="Bottom"
                              IsVisible="{Binding HasTune}" ToolTip.Tip="How far the PCM cache is rendered" />
                 <Slider x:Name="PositionSlider" Maximum="{Binding Length}" Value="{Binding Position}" Focusable="False"
                         IsEnabled="{Binding HasTune}" ToolTip.Tip="Seek (arrow keys: 5 and 30 seconds)" />

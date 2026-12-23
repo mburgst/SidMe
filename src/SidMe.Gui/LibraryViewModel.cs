@@ -1,5 +1,6 @@
 using SidMe.App;
 using SidMe.Hvsc;
+using Avalonia.Threading;
 
 namespace SidMe.Gui;
 
@@ -91,6 +92,26 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
 
     private const string PlaylistName = "Playlist";
 
+    private IReadOnlyList<LibraryEntry> _favourites = [], _recent = [];
+    private int _listsVersion = -1;
+
+    public IReadOnlyList<LibraryEntry> Favourites { get => _favourites; private set => Set(ref _favourites, value); }
+    public IReadOnlyList<LibraryEntry> Recent { get => _recent; private set => Set(ref _recent, value); }
+
+    public void RefreshLists()
+    {
+        UserLibrary library = player.Session.Library;
+        if (_listsVersion == library.Version)
+            return;
+        _listsVersion = library.Version;
+        Favourites = Entries(library.Favourites);
+        Recent = Entries(library.Recent);
+        Mark();
+
+        static IReadOnlyList<LibraryEntry> Entries(IReadOnlyList<LibraryTune> tunes) =>
+            [.. tunes.Select(tune => new LibraryEntry(tune.Title.Length > 0 ? tune.Title : Path.GetFileName(tune.Path), tune.Path, isFolder: false, tune.Author))];
+    }
+
     public void Up()
     {
         if (Folder == PlaylistName)
@@ -108,10 +129,12 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
     {
         if (entry.IsFolder)
             Open(entry.Path);
-        else if (File.Exists(entry.Path))
-            player.Play(entry.Path);
+        else if (!File.Exists(entry.Path))
+            player.Run(() => $"There is no file {entry.Path}.");
+        else if (Favourites.Contains(entry))
+            player.PlayFromList([.. Favourites.Select(tune => tune.Path)], entry.Path);
         else
-            player.Run(() => $"{entry.Path} is listed in Songlengths.md5 but is not in this collection.");
+            player.Play(entry.Path);
     }
 
     public void MarkPlaying(string? file)
@@ -126,7 +149,7 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
 
     private void Mark()
     {
-        foreach (LibraryEntry entry in _all.Concat(Found))
+        foreach (LibraryEntry entry in _all.Concat(Found).Concat(Favourites).Concat(Recent))
             entry.IsCurrent = !entry.IsFolder && string.Equals(entry.Path, _playing, StringComparison.OrdinalIgnoreCase);
     }
 
@@ -149,7 +172,7 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
             return;
         }
 
-        if (player.Session.HvscSongLengthsPath is not string songLengths)
+        if (player.Session.Search is not HvscSearch hvsc)
         {
             Found = [];
             Hits = "Set the HVSC folder first.";
@@ -158,20 +181,25 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
 
         try
         {
-            // The list is built once, from one read of Songlengths.md5, which takes
-            // a moment on a slow drive.
-            Hits = "Searching…";
-            (List<string> shown, int total) = await Task.Run(() => HvscDatabaseIndex.GetPathList(songLengths).Find(query, MaxHits));
+            (List<FoundTune> shown, int total) = await Task.Run(() => hvsc.Find(query, MaxHits));
             if (search != _search)
                 return;
 
-            Found = [.. shown.Select(path =>
+            Found = [.. shown.Select(tune =>
             {
-                int slash = path.LastIndexOf('/');
-                return new LibraryEntry(path[(slash + 1)..], player.Session.HvscFilePath(path), isFolder: false, path[..Math.Max(slash, 0)].TrimStart('/'));
+                int slash = tune.Path.LastIndexOf('/');
+                string folder = tune.Path[..Math.Max(slash, 0)].TrimStart('/');
+                return new LibraryEntry(tune.Title.Length > 0 ? tune.Title : tune.Path[(slash + 1)..], player.Session.HvscFilePath(tune.Path), isFolder: false,
+                    tune.Credits.Length > 0 ? tune.Credits : folder);
             })];
-            Hits = total > shown.Count ? $"{shown.Count} of {total:N0} tunes" : $"{total:N0} {(total == 1 ? "tune" : "tunes")}";
+            Hits = (total > shown.Count ? $"{shown.Count} of {total:N0} tunes" : $"{total:N0} {(total == 1 ? "tune" : "tunes")}")
+                + (hvsc.IsComplete ? "" : $", {hvsc.Note}");
             Mark();
+
+            // The first search of a collection answers from the names; ask again
+            // while the titles are being read, and once more when they are there.
+            if (!hvsc.IsComplete && !hvsc.Failed)
+                DispatcherTimer.RunOnce(() => { if (search == _search) _ = SearchAsync(); }, TimeSpan.FromSeconds(1));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
         {

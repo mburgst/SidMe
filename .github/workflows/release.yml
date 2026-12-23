@@ -29,6 +29,11 @@ jobs:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/native
 
+      - name: Take the version from the tag
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: echo "VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+
       # Both scripts run every check against the package before creating it. They
       # leave the ROMs out; a runner has none anyway.
       - name: Package
@@ -47,7 +52,9 @@ jobs:
           if-no-files-found: error
 
   release:
-    if: github.ref_type == 'tag'
+    # Macs are at times not to be had on GitHub. The release does not wait for them:
+    # running the failed jobs again adds their packages.
+    if: ${{ always() && github.ref_type == 'tag' }}
     needs: package
     timeout-minutes: 10
     runs-on: ubuntu-latest
@@ -62,4 +69,12 @@ jobs:
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" packages/* --repo "$GITHUB_REPOSITORY" --title "SidMe $GITHUB_REF_NAME" --generate-notes
+          GH_REPO: ${{ github.repository }}
+        run: |
+          ls -l packages
+          ls packages/*win-x64* packages/*linux-x64* > /dev/null
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" packages/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" packages/* --title "SidMe $GITHUB_REF_NAME" --generate-notes
+          fi

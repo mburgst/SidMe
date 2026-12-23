@@ -1,0 +1,1 @@
+Signatures and player notes of SIDId (https://github.com/cadaver/sidid), commit 9f0cb6895a84232c59b1fa761424f4a42115e855, unchanged. Licence: at the end of readme.txt.

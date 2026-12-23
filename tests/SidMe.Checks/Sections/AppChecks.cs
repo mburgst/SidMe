@@ -6,6 +6,7 @@ using SidMe.Config;
 using SidMe.Hvsc;
 using SidMe.Interop;
 using SidMe.Model;
+using SidMe.Players;
 using SidMe.Text;
 using SidMe.Tui;
 
@@ -263,8 +264,9 @@ internal static class AppChecks
             File.SetLastWriteTimeUtc(database, DateTime.UtcNow.AddSeconds(5));
             HvscPathList second = HvscDatabaseIndex.GetPathList(database);
             (List<string> c, _) = second.Find("/C.sid", 10);
-            (List<FileBrowser.Entry> entries, string count) = SearchScreen.Search(first, "T/B");
-            (List<FileBrowser.Entry> noEntries, string noCount) = SearchScreen.Search(first, "zzz");
+            using var search = new HvscSearch(root, database, stilPath: null);
+            (List<FileBrowser.Entry> entries, string count) = SearchScreen.Search(search, "T/B");
+            (List<FileBrowser.Entry> noEntries, string noCount) = SearchScreen.Search(search, "zzz");
 
             Console.WriteLine($"          {string.Join(", ", commando)}");
             Console.WriteLine($"          {count} / {noCount}");
@@ -272,9 +274,86 @@ internal static class AppChecks
                 && commando.SequenceEqual([paths[0], paths[1], paths[3]]) && commandoTotal == 3
                 && capped.Count == 2 && cappedTotal == 4 && none.Count == 0
                 && same && first.Count == 2 && second.Count == 3 && c.SequenceEqual(["/MUSICIANS/T/C.sid"])
-                && entries.Count == 1 && entries[0].Path == "/MUSICIANS/T/B.sid" && count == "1 tune matches"
-                && noEntries.Count == 1 && noEntries[0].Kind == FileBrowser.EntryKind.Notice && noCount == "0 tunes match";
+                && entries.Count == 1 && entries[0].Path == "/MUSICIANS/T/B.sid" && count == "1 tune matches (names only so far, reading titles: " + 0.0.ToString("P0") + ")"
+                && noEntries.Count == 1 && noEntries[0].Kind == FileBrowser.EntryKind.Notice && noCount.StartsWith("0 tunes match (");
         }, "\"DELTA hubbard\" finds Delta.sid; name matches come before folder matches; the count is capped; a changed database is read again");
+
+        r.Check("the full search finds title, author, year and STIL text, Roman numbers and a typing error, and comes back from its cache", () =>
+        {
+            static byte[] Tune(string title, string author, string released)
+            {
+                byte[] tune = Fixtures.SilentPsid(1);
+                System.Text.Encoding.Latin1.GetBytes(title).CopyTo(tune, 0x16);
+                System.Text.Encoding.Latin1.GetBytes(author).CopyTo(tune, 0x36);
+                System.Text.Encoding.Latin1.GetBytes(released).CopyTo(tune, 0x56);
+                return tune;
+            }
+            (string root, string[] tunes) = Fixtures.ShortTuneCollection(env.Scratch, "index", ["Aa.sid", "Bb.sid", "Cc.sid"], songs: 1, length: "0:30", i => i switch
+            {
+                0 => Tune("Turrican II", "Markus Siebold", "1991 Rainbow Arts"),
+                1 => Tune("Commando", "Rob Hubbard", "1985 Elite"),
+                _ => Tune("F\u00FCr Elise", "Someone", "198? Nobody"),
+            });
+            string database = Path.Combine(root, "DOCUMENTS", "Songlengths.md5"), stil = Path.Combine(root, "DOCUMENTS", "STIL.txt"), cache = Path.Combine(root, "index.bin");
+            File.WriteAllText(stil, "### /MUSICIANS ###\n\n/MUSICIANS/T/Cc.sid\n ARTIST: Ludwig van Beethoven\n\n/MUSICIANS/T/\nCOMMENT: folderword\n");
+            TuneIndex Load() => TuneIndex.Load(root, database, stil, null, CancellationToken.None, cache);
+
+            string Found(TuneIndex index, string query) => string.Concat(index.Find(query, 10).Shown.Select(tune => tune.Path[^5]));
+            (string Query, string Expected)[] cases =
+            [
+                ("turrican 2", "a"), ("turrican ii", "a"), ("hubbard commando", "b"), ("author:hubbard", "b"), ("title:hubbard", ""),
+                ("year:1985", "b"), ("1984-1989", "b"), ("1985", "b"), ("1985-1995", "ab"), ("stil:beethoven", "c"), ("beethoven", "c"), ("fur elise", "c"), ("F\u00DCR", "c"),
+                ("comando", "b"), ("hubbrad", "b"), ("folderword", ""), ("zzzz", ""), ("musicians", "abc"),
+            ];
+            bool ok = true;
+            for (int round = 0; round < 2; round++)
+            {
+                TuneIndex index = Load();
+                foreach ((string query, string expected) in cases)
+                {
+                    string found = Found(index, query);
+                    if (found == expected)
+                        continue;
+                    ok = false;
+                    Console.WriteLine($"          round {round}, \"{query}\": found \"{found}\", not \"{expected}\"");
+                }
+                if (round == 0)
+                    File.Delete(tunes[1]);   // the second round knows its title from the cache alone
+            }
+            return ok && File.Exists(cache);
+        }, "every query finds its tunes, read from the files and again from the cache");
+
+        r.Check("favourites and recent tunes are kept, shared between two players, and a damaged file is set aside", () =>
+        {
+            string file = Path.Combine(env.Scratch, "library", "library.json");
+            var one = new UserLibrary(file);
+            var two = new UserLibrary(file);
+            LibraryTune a = new(Path.Combine(env.Scratch, "a.sid"), "A", "X"), b = new(Path.Combine(env.Scratch, "b.sid"), "B", "Y");
+            bool added = one.ToggleFavourite(a) && two.ToggleFavourite(b);
+            one.Played(a);
+            two.Played(b);
+            two.Played(a);
+            var three = new UserLibrary(file);
+            bool shared = three.Favourites.SequenceEqual([a, b]) && three.Recent.SequenceEqual([a, b]) && three.IsFavourite(a.Path);
+            bool removed = !three.ToggleFavourite(a) && three.Favourites.SequenceEqual([b]);
+            File.WriteAllText(file, "{ broken");
+            var four = new UserLibrary(file);
+            bool aside = four.Favourites.Count == 0 && File.Exists(file + ".bad") && four.ToggleFavourite(a);
+            return added && shared && removed && aside;
+        }, "both marked and both heard, the latest first; one unmarked; the damaged file renamed to .bad");
+
+        r.Check("the music routine is recognised by signature, in the list's order, and the built-in list is there", () =>
+        {
+            var routines = new MusicRoutines("First_One 01 ?? 03 AND 05 06 END\n 77 88 END\nSecond 01 02 END\nCut 0A 0B\nBroken zz END",
+                "First_One\n     NAME: Number One\n   AUTHOR: Someone\n  COMMENT: goes on\n           below\n\nSecond\n RELEASED: 1987\n");
+            string? Id(params byte[] file) => routines.Identify(file)?.Id;
+            MusicRoutine? one = routines.Identify([0, 0x77, 0x88]);
+            return Id(1, 9, 3, 5, 5, 6) == "First_One" && Id(1, 2, 3, 5, 6) == "First_One" && Id(5, 6, 1, 2, 3) == "Second"
+                && Id(1, 2) == "Second" && Id(0x0A, 0x0B) is null && Id() is null
+                && one?.Describe() == "Number One - Someone" && one.About == "goes on below"
+                && routines.Identify([1, 2])!.Describe() == "Second - 1987"
+                && MusicRoutines.Default.Count > 700;
+        }, "wildcard, gap, order, end of file; name, author and comment from the notes; over 700 routines built in");
 
         r.Check("the State row shows the subtune, once a tune has more than one", () =>
         {
@@ -459,13 +538,12 @@ internal static class AppChecks
         r.Check("dim text stays visible on 8-colour terminals", () =>
             // .NET maps DarkGray to colour 8 modulo the terminal's colour count, so
             // where that is 8 it came out black on black.
-            ConsoleTheme.ResolveDim("xterm", isWindows: false) == ConsoleColor.Gray
-            && ConsoleTheme.ResolveDim("screen", isWindows: false) == ConsoleColor.Gray
-            && ConsoleTheme.ResolveDim(null, isWindows: false) == ConsoleColor.Gray
-            && ConsoleTheme.ResolveDim("xterm-256color", isWindows: false) == ConsoleColor.DarkGray
-            && ConsoleTheme.ResolveDim("tmux-256color", isWindows: false) == ConsoleColor.DarkGray
-            && ConsoleTheme.ResolveDim("xterm", isWindows: true) == ConsoleColor.DarkGray,
-            "Gray for xterm, screen and an unset TERM; DarkGray for 256-colour terminals and on Windows");
+            ConsoleTheme.Plain(ConsoleTheme.Dim) == ConsoleColor.DarkYellow
+            && Enum.GetValues<ConsoleColor>().All(colour => ConsoleTheme.Plain(colour) is ConsoleColor.Black == (colour == ConsoleColor.Black)
+                && ConsoleTheme.Plain(colour) != ConsoleColor.DarkGray)
+            && !ConsoleTheme.HasShades("xterm", null) && !ConsoleTheme.HasShades("screen", null) && !ConsoleTheme.HasShades(null, null)
+            && ConsoleTheme.HasShades("xterm-256color", null) && ConsoleTheme.HasShades("tmux-256color", null) && ConsoleTheme.HasShades("xterm", "truecolor"),
+            "plain amber for xterm, screen and an unset TERM; shades of it where there are 256 colours");
 
         r.Check("a path pasted with shell quoting can be unquoted", () =>
             FileBrowser.ShellUnquote("'/home/u/My Music/x.sid'", isWindows: false) == "/home/u/My Music/x.sid"

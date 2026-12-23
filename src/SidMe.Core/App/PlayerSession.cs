@@ -1,6 +1,7 @@
 using SidMe.Config;
 using SidMe.Hvsc;
 using SidMe.Model;
+using SidMe.Players;
 using SidMe.Text;
 
 namespace SidMe.App;
@@ -98,6 +99,12 @@ internal sealed class PlayerSession : IDisposable
 
     /// <summary>The loaded file's own header, null when its format has none.</summary>
     public SidHeader? Header { get; private set; }
+
+    /// <summary>The play routine the loaded tune uses, null when it is not a known one.</summary>
+    public MusicRoutine? Routine { get; private set; }
+
+    /// <summary>The favourites and the tunes played last.</summary>
+    public UserLibrary Library { get; } = new();
     public float Volume { get; private set; } = 1.0f;
     public bool HasTune => Player.HasTune;
 
@@ -251,6 +258,7 @@ internal sealed class PlayerSession : IDisposable
                 CurrentFile = null;
                 Hvsc = HvscTuneMetadata.Empty;
                 Header = null;
+                Routine = null;
                 RenderChanged();
             }
             throw;
@@ -262,6 +270,7 @@ internal sealed class PlayerSession : IDisposable
 
         CurrentFile = path;
         Header = null;   // until it is read below: never the last tune's
+        Routine = null;
         if (Playlist.Count > 0 && Paths.IndexOf(Playlist, path) < 0)
             SetPlaylist([]);
         Remember(path);
@@ -278,6 +287,9 @@ internal sealed class PlayerSession : IDisposable
 
         Hvsc = HvscTuneMetadata.Load(path, Player.CurrentInfo, Config.HvscRootFolder);
         Header = SidHeader.Read(path);
+        Routine = MusicRoutines.IdentifyFile(path);
+        if (play)
+            Library.Played(CurrentTune(path));
         _lastDirectory = Path.GetDirectoryName(path) ?? _lastDirectory;
         Config.LastSidFile = path;
         Config.LastSubtune = Player.CurrentInfo.CurrentSong;
@@ -579,6 +591,53 @@ internal sealed class PlayerSession : IDisposable
         // Whatever plays still plays, with what it had around it.
         SetPlaylist(before);
         throw new InvalidOperationException("None of the dropped files would load.");
+    }
+
+    /// <summary>Plays a tune out of a list, which is what plays on after it.</summary>
+    public string PlayFromList(IReadOnlyList<string> files, string file)
+    {
+        IReadOnlyList<string> before = Playlist;
+        SetPlaylist([.. files]);
+        try
+        {
+            return LoadTune(file);
+        }
+        catch
+        {
+            SetPlaylist(before);
+            throw;
+        }
+    }
+
+    private LibraryTune CurrentTune(string path) => new(Path.GetFullPath(path), Player.CurrentInfo.Title, Player.CurrentInfo.Author);
+
+    public string ToggleFavourite()
+    {
+        if (CurrentFile is not string file)
+            return "Load a SID first.";
+        return Library.ToggleFavourite(CurrentTune(file))
+            ? $"{Path.GetFileName(file)} is a favourite now."
+            : $"{Path.GetFileName(file)} is no longer a favourite.";
+    }
+
+    private HvscSearch? _search;
+
+    /// <summary>The search over the configured collection, null without one. Its index is read from the first use on.</summary>
+    public HvscSearch? Search
+    {
+        get
+        {
+            (string? songLengths, string? stil) = HvscCollection.ConfiguredDatabases(Config.HvscRootFolder);
+            if (songLengths is null || Config.HvscRootFolder is not string root)
+                return null;
+            if (_search?.Root != root)
+            {
+                _search?.Dispose();
+                _search = new HvscSearch(root, songLengths, stil);
+            }
+            _ = _search.Prepare();
+            return _search;
+        }
     }
 
     private static IEnumerable<string> TunesIn(string folder, bool recurse)
@@ -1178,5 +1237,9 @@ internal sealed class PlayerSession : IDisposable
             : $"ROM probe: {probed.Summary} from {probed.SourceDirectory} (unchanged)";
     }
 
-    public void Dispose() => Player.Dispose();
+    public void Dispose()
+    {
+        _search?.Dispose();
+        Player.Dispose();
+    }
 }

@@ -57,6 +57,8 @@ internal sealed class PlayerViewModel : ViewModel
 
     public void Play(string file, int subtune = 0) => Run(() => Session.LoadTune(file, subtune));
     public void PlayDropped(IReadOnlyList<string> paths) => Run(() => Session.PlayDropped(paths));
+    public void PlayFromList(IReadOnlyList<string> files, string file) => Run(() => Session.PlayFromList(files, file));
+    public void ToggleFavourite() => Run(Session.ToggleFavourite, needsTune: true);
     public void TogglePlay() => Run(Session.TogglePlay, needsTune: true);
     public void Stop() => Run(Session.Stop, needsTune: true);
     public void NextSubtune() => Run(() => Session.StepSubtune(+1), needsTune: true);
@@ -126,6 +128,8 @@ internal sealed class PlayerViewModel : ViewModel
     private string _hvscText = "", _messages = "";
 
     private MemoryMap? _memory;
+    private bool _isFavourite;
+    public bool IsFavourite { get => _isFavourite; private set => Set(ref _isFavourite, value); }
     private string _memoryTip = "";
 
     public MemoryMap? Memory { get => _memory; private set => Set(ref _memory, value); }
@@ -279,13 +283,15 @@ internal sealed class PlayerViewModel : ViewModel
         string backend = player.AudioBackend == "Null" ? "no audio device, playing silently" : player.AudioBackend;
         Audio = $"{player.SampleRate / 1000} kHz {(player.Stereo ? "stereo" : "mono")}, {backend}  ·  ROMs {Session.Roms.Summary}";
 
-        InfoRow[] rows = [.. PlayerText.TuneRows(info, Session.Hvsc, Session.Header).Select(row => new InfoRow(row.Key, row.Value))];
+        InfoRow[] rows = [.. PlayerText.TuneRows(info, Session.Hvsc, Session.Header, Session.Routine).Select(row => new InfoRow(row.Key, row.Value))];
         if (!rows.SequenceEqual(Info))
             Info = rows;
         Memory = HasTune ? MemoryMap.For(info) : null;
-        MemoryTip = Memory is null ? "The C64's memory" : $"The tune's data: {Memory.Describe()}. White lines: init and play address.";
+        MemoryTip = MemoryBar.Tip(Memory);
         HvscText = HasTune ? string.Join('\n', Session.Hvsc.DescribeFor(info)) : "Load a tune to see its HVSC song lengths and STIL text.";
 
+        IsFavourite = HasTune && Session.Library.IsFavourite(Session.CurrentFile);
+        Library.RefreshLists();
         Library.MarkPlaying(HasTune ? Session.CurrentFile : null);
         Settings.SessionChanged();
     }

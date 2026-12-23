@@ -43,7 +43,8 @@ $stageRoot = Join-Path $root "artifacts/package"
 
 $publishDir = Join-Path $publishRoot "SidMe-$Runtime"
 $timestamp = Get-Date -Format "yyyyMMdd-HHmmss"
-$packageName = "SidMe-$Runtime-Release-$timestamp"
+# A release is named after its version, anything else after the time.
+$packageName = if ($env:VERSION) { "SidMe-$env:VERSION-$Runtime" } else { "SidMe-$Runtime-Release-$timestamp" }
 $stageDir = Join-Path $stageRoot $packageName
 
 function Assert-FileExists([string]$path, [string]$message) {

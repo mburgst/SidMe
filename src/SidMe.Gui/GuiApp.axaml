@@ -3,11 +3,24 @@
              x:Class="SidMe.Gui.GuiApp"
              Name="SidMe"
              RequestedThemeVariant="Dark">
+  <Application.Resources>
+    <!-- Dark on amber: white, the theme's own choice, cannot be read there. -->
+    <SolidColorBrush x:Key="AccentButtonForeground" Color="#1A1104" />
+    <SolidColorBrush x:Key="AccentButtonForegroundPointerOver" Color="#1A1104" />
+    <SolidColorBrush x:Key="AccentButtonForegroundPressed" Color="#1A1104" />
+    <SolidColorBrush x:Key="CheckBoxCheckGlyphForegroundChecked" Color="#1A1104" />
+    <SolidColorBrush x:Key="CheckBoxCheckGlyphForegroundCheckedPointerOver" Color="#1A1104" />
+    <SolidColorBrush x:Key="CheckBoxCheckGlyphForegroundCheckedPressed" Color="#1A1104" />
+  </Application.Resources>
+
   <Application.Styles>
     <FluentTheme>
       <FluentTheme.Palettes>
-        <!-- The C64's own blues, darkened for a full window. -->
-        <ColorPaletteResources x:Key="Dark" Accent="#8C80E6" RegionColor="#17152B" ErrorText="#FF8A80" />
+        <!-- The amber of an old monochrome monitor. Base is what text and outlines are drawn in. -->
+        <ColorPaletteResources x:Key="Dark" Accent="#FFB000" RegionColor="#0F0A02" ErrorText="#FF7A5C"
+                               BaseHigh="#FFCB66" BaseMediumHigh="#E8AE45" BaseMedium="#C48F33" BaseMediumLow="#8C6420" BaseLow="#4A340E"
+                               ChromeHigh="#6B4A14" ChromeMedium="#2A1C07" ChromeMediumLow="#241805" ChromeLow="#1A1104"
+                               ListLow="#2E1F08" ListMedium="#453010" />
       </FluentTheme.Palettes>
     </FluentTheme>
   </Application.Styles>

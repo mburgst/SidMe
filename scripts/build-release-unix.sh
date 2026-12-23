@@ -12,6 +12,7 @@ set -euo pipefail
 #
 # Environment:
 #   RUNTIME        RID override, e.g. linux-arm64 or osx-arm64
+#   VERSION        names the package, e.g. 1.0.0; the release workflow sets it
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SELF_CONTAINED=0
@@ -58,8 +59,8 @@ if [ -n "$newest_source" ]; then
   exit 1
 fi
 
-STAMP=$(date +%Y%m%d-%H%M%S)
-NAME="SidMe-$RUNTIME-Release-$STAMP"
+# A release is named after its version, anything else after the time.
+if [ -n "${VERSION:-}" ]; then NAME="SidMe-$VERSION-$RUNTIME"; else NAME="SidMe-$RUNTIME-Release-$(date +%Y%m%d-%H%M%S)"; fi
 PUBLISH_DIR="$ROOT_DIR/artifacts/publish/SidMe-$RUNTIME"
 STAGE_DIR="$ROOT_DIR/artifacts/package/$NAME"
 RELEASE_DIR="$ROOT_DIR/artifacts/release"

@@ -16,6 +16,14 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- Signature data for naming a tune's play routine, from SIDId. Its licence goes with every package. -->
+    <EmbeddedResource Include="..\..\third-party\sidid\sidid.cfg" LogicalName="sidid.cfg" />
+    <EmbeddedResource Include="..\..\third-party\sidid\sidid.nfo" LogicalName="sidid.nfo" />
+    <Content Include="..\..\third-party\sidid\readme.txt" Link="licenses\sidid.txt"
+             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- Content of a referenced project reaches the output and the publish folder
          of every executable, so both user interfaces and the checks get these. -->
     <Content Include="..\..\roms\**\*.*" Link="roms\%(RecursiveDir)%(Filename)%(Extension)"

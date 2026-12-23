@@ -90,7 +90,8 @@ internal static class GuiChecks
             player.NextFile();
             bool second = Path.GetFileName(session.CurrentFile) == "A.sid" && session.Playlist.Count == 2;
             bool memory = player.Memory is { Start: 0x1000, End: 0x103F, Init: 0x1000, Play: 0x1003 }
-                && player.Memory.Draw(32) == "··█·················░░░░··░░░░░░";
+                && player.Memory.Draw(32) == "..#............................."
+                && player.Memory.DrawLabelled() == "...#..........................BASIC.....IO.KERNAL" && SidMe.Model.MemoryMap.Scale.IndexOf("$A000") == 30;
             Console.WriteLine($"          {player.Memory?.Describe()}  {player.Memory?.Draw(32)}");
             player.PlayDropped([Path.GetDirectoryName(tunes[0])!]);
             bool folder = session.Playlist.Count == 0 && Path.GetFileName(session.CurrentFile) == "A.sid";
@@ -98,6 +99,22 @@ internal static class GuiChecks
             window.Close();
             return first && second && memory && folder && parsed.SequenceEqual(["/a b/c.sid", "/d e.sid", @"C:\a b\c.sid", @"D:\d.sid"]);
         }, "B then A as dropped, $1000-$103F, one folder plays as a folder, quoted and escaped paths read");
+
+        Check("V marks a favourite, and one played from the list goes on through the list", () =>
+        {
+            (PlayerViewModel player, MainWindow window) = Open(new StartRequest.PlayFile(tunes[0], 0));
+            using PlayerSession session = player.Session;
+            foreach (LibraryTune tune in session.Library.Favourites.ToList())
+                session.Library.ToggleFavourite(tune);
+            Press(window, PhysicalKey.V);
+            bool marked = player.IsFavourite && player.Library.Favourites.Count == 1 && player.Library.Recent[0].Path == Path.GetFullPath(tunes[0]);
+            player.Library.Activate(player.Library.Favourites[0]);
+            bool list = session.Playlist.Count == 1;
+            Press(window, PhysicalKey.V);
+            bool unmarked = !player.IsFavourite && player.Library.Favourites.Count == 0;
+            window.Close();
+            return marked && list && unmarked;
+        }, "the star on and off again, the tune on top of the recent ones, the favourites as the playlist");
 
         Check("the volume, play order and position controls reach the session, and its changes reach them", () =>
         {
@@ -140,8 +157,8 @@ internal static class GuiChecks
                 player.Library.Query = "b";
                 for (int i = 0; i < 100 && player.Library.Found.Count == 0; i++)
                     await Task.Delay(50);
-                Console.WriteLine($"          {player.Library.Hits}: {string.Join(", ", player.Library.Found.Select(entry => entry.Name))}");
-                LibraryEntry? hit = player.Library.Found.FirstOrDefault(entry => entry.Name == "B.sid");
+                Console.WriteLine($"          {player.Library.Hits}: {string.Join(", ", player.Library.Found.Select(entry => entry.Name + " " + Path.GetFileName(entry.Path)))}");
+                LibraryEntry? hit = player.Library.Found.FirstOrDefault(entry => Path.GetFileName(entry.Path) == "B.sid");
                 if (hit is not null)
                     player.Library.Activate(hit);
                 window.Close();

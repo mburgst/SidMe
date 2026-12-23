@@ -1,59 +1,107 @@
+using System.Globalization;
+
 namespace SidMe.Model;
 
-/// <summary>A named part of the C64's address space, End included.</summary>
-public readonly record struct MemoryZone(string Name, int Start, int End)
-{
-    public bool Overlaps(int start, int end) => start <= End && end >= Start;
-}
-
 /// <summary>
-/// Where a tune's data lies in the C64's 64 KB. That is what the file loads; what a
-/// tune writes beyond it while it plays is not known.
+/// Where a tune's data sits in the C64's 64 KB. Only the loaded data is known;
+/// what the tune writes elsewhere while playing is not, so nothing here claims it.
 /// </summary>
-public sealed record MemoryMap(int Start, int End, int Init, int Play)
+public sealed record MemoryMap
 {
     public const int Size = 0x10000;
 
-    /// <summary>
-    /// What the C64 itself has in its address space: the pages of the 6510 and the
-    /// system, and the parts where the PLA can put ROM or the chips over the RAM.
-    /// </summary>
-    public static IReadOnlyList<MemoryZone> Zones { get; } =
+    /// <summary>The parts of the address space where ROM or I/O chips normally hide the RAM.</summary>
+    public static IReadOnlyList<(int Start, int End, string Name)> Overlays { get; } =
     [
-        new("System", 0x0000, 0x03FF),
-        new("BASIC", 0xA000, 0xBFFF),
-        new("I/O", 0xD000, 0xDFFF),
-        new("KERNAL", 0xE000, 0xFFFF),
+        (0xA000, 0xBFFF, "BASIC"),
+        (0xD000, 0xDFFF, "I/O"),
+        (0xE000, 0xFFFF, "KERNAL"),
     ];
+
+    // Private, so that every map has passed the checks in Create.
+    private MemoryMap(int start, int end, int init, int play) =>
+        (Start, End, Init, Play) = (start, end, init, play);
+
+    public int Start { get; }
+
+    /// <summary>The last occupied address, inclusive.</summary>
+    public int End { get; }
+
+    /// <summary>The init routine as given; 0 means it is not known.</summary>
+    public int Init { get; }
+
+    /// <summary>The play routine; 0 when init installs its own interrupt.</summary>
+    public int Play { get; }
 
     public int Length => End - Start + 1;
 
-    /// <summary>Null without a tune.</summary>
-    public static MemoryMap? For(SidTuneInfo info) => info.C64DataLength == 0 ? null
-        : new MemoryMap(info.LoadAddress, (int)Math.Min(Size - 1, info.LoadAddress + (long)info.C64DataLength - 1), info.InitAddress, info.PlayAddress);
-
-    /// <summary>"$5000-$5FFF, 4,096 bytes in 16 pages, under BASIC".</summary>
-    public string Describe()
+    public static MemoryMap? Create(int loadAddress, long length, int initAddress, int playAddress)
     {
-        int pages = (End >> 8) - (Start >> 8) + 1;
-        string[] shared = [.. Zones.Where(zone => zone.Overlaps(Start, End)).Select(zone => zone.Name)];
-        return $"${Start:X4}-${End:X4}, {Length:N0} bytes in {pages} {(pages == 1 ? "page" : "pages")}"
-            + (shared.Length > 0 ? $", shared with {string.Join(", ", shared)}" : string.Empty);
+        if (length <= 0 || loadAddress is < 0 or >= Size)
+            return null;
+
+        // Compare with the room left rather than adding: a huge length must not overflow.
+        int room = Size - loadAddress;
+        int end = loadAddress + (int)Math.Min(length, room) - 1;
+        return new MemoryMap(loadAddress, end, Address(initAddress), Address(playAddress));
+
+        static int Address(int value) => value is > 0 and < Size ? value : 0;
     }
 
-    /// <summary>
-    /// The address space in <paramref name="cells"/> characters: a full block where
-    /// the tune is, a light one for ROM and I/O, a dot for plain RAM.
-    /// </summary>
-    public string Draw(int cells) => string.Create(cells, this, static (row, map) =>
+    /// <summary>The map of a loaded tune, null without one.</summary>
+    public static MemoryMap? For(SidTuneInfo info) => Create(info.LoadAddress, info.C64DataLength, info.InitAddress, info.PlayAddress);
+
+    /// <summary>One line for a details list.</summary>
+    public string Describe()
     {
-        for (int i = 0; i < row.Length; i++)
+        string text = Range();
+        string[] hidden = [.. Overlays.Where(o => Start <= o.End && End >= o.Start).Select(o => o.Name)];
+        if (hidden.Length > 0)
+            text += ", reaches under " + string.Join(" + ", hidden);
+        if (Init != 0)
+            text += ", init " + Hex(Init);
+        return text + (Play != 0 ? ", play " + Hex(Play) : ", plays by its own interrupt");
+    }
+
+    /// <summary>Range and size only, e.g. "$1000-$1FFF, 4,096 bytes".</summary>
+    public string Range() => string.Create(CultureInfo.InvariantCulture,
+        $"{Hex(Start)}-{Hex(End)}, {Length:N0} {(Length == 1 ? "byte" : "bytes")}");
+
+    /// <summary>
+    /// The 64 KB as <paramref name="cells"/> characters: '#' holds tune data, '.' does not.
+    /// Plain ASCII, because block characters are missing or double width in some terminals.
+    /// </summary>
+    public string Draw(int cells)
+    {
+        if (cells <= 0)
+            return "";
+
+        // A cell counts as soon as one byte falls into it, so a tiny tune still shows.
+        int first = (int)((long)Start * cells / Size);
+        int last = (int)((long)End * cells / Size);
+        return string.Create(cells, (first, last), static (span, range) =>
         {
-            int start = (int)((long)i * Size / row.Length);
-            int end = (int)((long)(i + 1) * Size / row.Length) - 1;
-            row[i] = start <= map.End && end >= map.Start ? '█'
-                : Zones.Any(zone => zone.Start >= 0xA000 && zone.Overlaps(start, end)) ? '░'
-                : '·';
-        }
-    });
+            span.Fill('.');
+            span[range.first..(range.last + 1)].Fill('#');
+        });
+    }
+
+    // 48 characters: three to 4 KB, so that every area starts on one.
+    private const string Areas = "..............................BASIC.....IO.KERNAL";
+
+    /// <summary>The addresses under <see cref="DrawLabelled"/>, each below the character it belongs to.</summary>
+    public const string Scale = "$0000 $2000 $4000 $6000 $8000 $A000 $C000 $E000";
+
+    /// <summary>The map with BASIC, I/O and KERNAL written where they lie, as far as the tune leaves them free.</summary>
+    public string DrawLabelled()
+    {
+        string map = Draw(Areas.Length);
+        return string.Create(Areas.Length, map, static (span, map) =>
+        {
+            for (int i = 0; i < span.Length; i++)
+                span[i] = map[i] == '#' ? '#' : Areas[i];
+        });
+    }
+
+    private static string Hex(int address) => "$" + address.ToString("X4", CultureInfo.InvariantCulture);
 }

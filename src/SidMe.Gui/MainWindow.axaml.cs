@@ -45,6 +45,8 @@ internal sealed partial class MainWindow : Window
             new("X", "cancel a running cache render or WAV export", [Key.X], _ => player.CancelRender()),
             new("B / O", "choose a folder of tunes", [Key.B, Key.O], _ => OnOpenFolder(null, new RoutedEventArgs())),
             new("F or /", "find a tune in HVSC", [Key.F, Key.Divide, Key.OemQuestion], _ => FocusSearch()),
+            new("V", "make the tune a favourite, or no longer", [Key.V], _ => player.ToggleFavourite()),
+            new("T", "favourites, and the tunes played last beside them", [Key.T], _ => LibraryTabs.SelectedIndex = LibraryTabs.SelectedIndex == 2 ? 3 : 2),
             new("H", "choose the HVSC folder", [Key.H], _ => OnHvscRoot(null, new RoutedEventArgs())),
             new("I", "the tune's HVSC song lengths and STIL text", [Key.I], _ => DetailTabs.SelectedIndex = 1),
             new("C", "emulation settings", [Key.C], _ => DetailTabs.SelectedIndex = 2),
@@ -216,6 +218,7 @@ internal sealed partial class MainWindow : Window
     // ---- buttons -----------------------------------------------------------
 
     private void OnTogglePlay(object? sender, RoutedEventArgs e) => _player.TogglePlay();
+    private void OnToggleFavourite(object? sender, RoutedEventArgs e) => _player.ToggleFavourite();
     private void OnStop(object? sender, RoutedEventArgs e) => _player.Stop();
     private void OnNextFile(object? sender, RoutedEventArgs e) => _player.NextFile();
     private void OnPreviousFile(object? sender, RoutedEventArgs e) => _player.PreviousFile();

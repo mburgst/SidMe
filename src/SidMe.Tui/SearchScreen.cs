@@ -1,41 +1,65 @@
+using SidMe.App;
 using SidMe.Hvsc;
 
 namespace SidMe.Tui;
 
-/// <summary>Finds a tune in HVSC by name, over the paths Songlengths.md5 lists.</summary>
+/// <summary>Finds a tune by typing: in HVSC, or among the favourites and the tunes played last.</summary>
 internal static class SearchScreen
 {
     private const int MaxShown = 500;
 
-    /// <summary>The list for <paramref name="query"/>, and the line that says how much of it is shown.</summary>
-    internal static (List<FileBrowser.Entry> Entries, string Count) Search(HvscPathList list, string query)
+    /// <summary>What <see cref="Show"/> lists for the words typed so far, and the line that says how much of it that is.</summary>
+    internal delegate (List<FileBrowser.Entry> Entries, string Count) Source(string query);
+
+    /// <summary>The list for <paramref name="query"/> in a collection.</summary>
+    internal static (List<FileBrowser.Entry> Entries, string Count) Search(HvscSearch search, string query)
     {
-        (List<string> shown, int total) = list.Find(query, MaxShown);
+        (List<FoundTune> shown, int total) = search.Find(query, MaxShown);
         List<FileBrowser.Entry> entries = shown
-            .Select(path => new FileBrowser.Entry(FileBrowser.EntryKind.Sid, path, path))
+            .Select(tune => new FileBrowser.Entry(FileBrowser.EntryKind.Sid,
+                tune.Title.Length > 0 ? $"{tune.Title} - {tune.Credits}  {tune.Path}" : tune.Path, tune.Path))
             .ToList();
         if (entries.Count == 0)
-            entries.Add(new FileBrowser.Entry(FileBrowser.EntryKind.Notice, $"<no tune matches \"{query.Trim()}\">", string.Empty));
+            entries.Add(Nothing($"<no tune matches \"{query.Trim()}\">"));
 
         string count = total > shown.Count
             ? $"{total:N0} tunes match, the first {shown.Count:N0} are listed; keep typing"
             : total == 1 ? "1 tune matches" : $"{total:N0} tunes match";
-        return (entries, count);
+        return (entries, search.IsComplete ? count : $"{count} ({search.Note})");
     }
 
-    /// <summary>The HVSC path picked, or null when the search was closed.</summary>
-    public static string? Show(HvscPathList list, IDialogHost? host = null)
+    /// <summary>The favourites, then the tunes played last, with every word typed in title, author or path.</summary>
+    internal static (List<FileBrowser.Entry> Entries, string Count) Search(UserLibrary library, string query)
+    {
+        string[] words = query.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        List<FileBrowser.Entry> Listed(IReadOnlyList<LibraryTune> tunes, string mark) =>
+            [.. tunes.Select(tune => new FileBrowser.Entry(FileBrowser.EntryKind.Sid, $"{mark} {tune.Title} - {tune.Author}  {tune.Path}", tune.Path))
+                .Where(entry => words.All(word => entry.Text.Contains(word, StringComparison.OrdinalIgnoreCase)))];
+
+        List<FileBrowser.Entry> favourites = Listed(library.Favourites, "*");
+        List<FileBrowser.Entry> recent = Listed(library.Recent, " ");
+        List<FileBrowser.Entry> entries = [.. favourites, .. recent];
+        if (entries.Count == 0)
+            entries.Add(Nothing(words.Length == 0 ? "<nothing yet: V marks a favourite>" : "<no tune matches>"));
+        return (entries, $"{favourites.Count} favourites (*), then {recent.Count} played last");
+    }
+
+    private static FileBrowser.Entry Nothing(string text) => new(FileBrowser.EntryKind.Notice, text, string.Empty);
+
+    /// <summary>The path picked, or null when the search was closed.</summary>
+    public static string? Show(string title, Source source, IDialogHost? host = null)
     {
         var mode = new FileBrowser.BrowseMode(
-            $"Find in HVSC ({list.Count:N0} tunes)",
+            title,
             string.Empty,
-            "Type words of the name or folder  ↑/↓ select  Enter play  Backspace edit  Esc close",
+            "Type words of title, author or folder  ↑/↓ select  Enter play  Backspace edit  Esc close",
             "Type to search  ↑/↓ select  Enter play  Esc close",
             PickDirectory: false,
             AllowClear: false);
 
         string query = string.Empty;
-        (List<FileBrowser.Entry> entries, string count) = Search(list, query);
+        (List<FileBrowser.Entry> entries, string count) = source(query);
+        DateTime listed = DateTime.UtcNow;
         int selected = 0;
         int scroll = 0;
         bool clear = true;
@@ -43,7 +67,7 @@ internal static class SearchScreen
 
         void Update()
         {
-            (entries, count) = Search(list, query);
+            (entries, count) = source(query);
             selected = 0;
             scroll = 0;
         }
@@ -66,7 +90,15 @@ internal static class SearchScreen
             FileBrowser.Draw(mode, $"Find: {query}_", entries, selected, scroll, pageRows, count);
 
             if (DialogInput.ReadKey(host) is not ConsoleKeyInfo info)
+            {
+                // The titles may have been read meanwhile. The selection stays.
+                if (DateTime.UtcNow - listed > TimeSpan.FromSeconds(1) && count.Contains("reading titles"))
+                {
+                    (entries, count) = source(query);
+                    listed = DateTime.UtcNow;
+                }
                 continue;
+            }
 
             switch (info.Key)
             {

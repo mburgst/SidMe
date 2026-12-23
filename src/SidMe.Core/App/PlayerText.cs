@@ -1,6 +1,7 @@
 using SidMe.Config;
 using SidMe.Hvsc;
 using SidMe.Model;
+using SidMe.Players;
 using SidMe.Text;
 
 namespace SidMe.App;
@@ -48,7 +49,7 @@ internal static class PlayerText
     public static string HexSidBase(ushort value) => value == 0 ? "-" : Hex16(value);
 
     /// <summary>The tune's details, what a tune is first: an 80x25 window has room for the first five.</summary>
-    public static IReadOnlyList<(string Key, string Value)> TuneRows(SidTuneInfo info, HvscTuneMetadata hvsc, SidHeader? header = null) =>
+    public static IReadOnlyList<(string Key, string Value)> TuneRows(SidTuneInfo info, HvscTuneMetadata hvsc, SidHeader? header = null, MusicRoutine? routine = null) =>
     [
         ("Title", info.Title),
         ("Author", info.Author),
@@ -56,6 +57,7 @@ internal static class PlayerText
         ("Songs", info.Songs == 0 ? "-" : $"{info.CurrentSong}/{info.Songs} (default {info.StartSong})"),
         ("Song length", info.Songs == 0 ? "-" : hvsc.GetLengthSummary(info.CurrentSong)),
         ("Memory", MemoryMap.For(info)?.Describe() ?? "-"),
+        ("Music routine", info.Songs == 0 ? "-" : routine?.Describe() ?? "not recognised"),
         ("Free memory", header?.DescribeFree() ?? "-"),
         ("Load/Init/Play", info.Songs == 0 ? "-" : $"{Hex16(info.LoadAddress)} / {Hex16(info.InitAddress)} / {(info.PlayAddress == 0 ? "none, init sets up an interrupt" : Hex16(info.PlayAddress))}"),
         ("Format", header is null ? info.Format : $"{info.Format}, version {header.Version}"),
@@ -68,5 +70,6 @@ internal static class PlayerText
         ("SID base(s)", $"{HexSidBase(info.SidBase1)}, {HexSidBase(info.SidBase2)}, {HexSidBase(info.SidBase3)}"),
         ("Data length", info.DataFileLength == 0 ? "-" : $"file {info.DataFileLength:N0} bytes, in memory {info.C64DataLength:N0} bytes"),
         ("MD5", info.Md5),
+        .. routine is { About.Length: > 0 } ? [("About routine", routine.About.ReplaceLineEndings("  "))] : Array.Empty<(string, string)>(),
     ];
 }

@@ -2,6 +2,7 @@ using SidMe.App;
 using SidMe.Config;
 using SidMe.Hvsc;
 using SidMe.Model;
+using SidMe.Players;
 using SidMe.Text;
 
 namespace SidMe.Tui;
@@ -127,7 +128,7 @@ internal sealed class MainScreen
 
         Screen.WriteAt(TuneHeaderRow, "Tune information", ConsoleColor.Cyan);
         Screen.DrawLineAt(TuneHeaderRow + 1);
-        PaintTuneInfo(session.Player.CurrentInfo, session.Hvsc, session.Header);
+        PaintTuneInfo(session.Player.CurrentInfo, session.Hvsc, session.Header, session.Routine);
 
         PaintStatus(status);
         Screen.WriteAt(KeysRow, KeyHints.FirstOrDefault(hint => hint.Length < Console.WindowWidth) ?? KeyHints[^1], ConsoleTheme.Dim);
@@ -252,20 +253,24 @@ internal sealed class MainScreen
     internal static bool BottomRowFree(int height) =>
         height - 1 > Math.Max(KeysRowFor(height), LastInfoRowFor(height));
 
-    private static void PaintTuneInfo(SidTuneInfo info, HvscTuneMetadata hvsc, SidHeader? header)
+    private static void PaintTuneInfo(SidTuneInfo info, HvscTuneMetadata hvsc, SidHeader? header, MusicRoutine? routine)
     {
         int row = FirstInfoRow;
         int lastInfoRow = LastInfoRowFor(Console.WindowHeight);
 
-        foreach ((string key, string value) in PlayerText.TuneRows(info, hvsc, header))
+        foreach ((string key, string value) in PlayerText.TuneRows(info, hvsc, header, routine))
         {
             if (row > lastInfoRow)
                 break;
             Screen.WritePairAt(row++, key, value);
 
-            // The map under its numbers: 2 KB to a character, so 80 columns hold it.
+            // The map under its numbers, and the addresses under the map.
             if (key == "Memory" && row <= lastInfoRow && MemoryMap.For(info) is MemoryMap map)
-                Screen.WritePairAt(row++, string.Empty, $"$0000 {map.Draw(32)} $FFFF");
+            {
+                Screen.WritePairAt(row++, string.Empty, map.DrawLabelled());
+                if (row <= lastInfoRow)
+                    Screen.WritePairAt(row++, string.Empty, MemoryMap.Scale);
+            }
         }
 
         // A tall window has room left over below the list.

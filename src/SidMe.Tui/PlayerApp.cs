@@ -117,7 +117,9 @@ internal sealed class PlayerApp : IDialogHost
                 _session.SetHvscRoot(FileBrowser.BrowseForDirectory(_session.HvscBrowserStart, "HVSC root folder selector",
                     allowClear: true, highlight: _session.Config.HvscRootFolder, host: this)),
                 "H", "pick the HVSC root folder"),
-            new([ConsoleKey.F], NeedsTune: false, Modal: true, _ => FindInHvsc(), "F or /", "find a tune in HVSC by name, any word in any order", Chars: ['/']),
+            new([ConsoleKey.F], NeedsTune: false, Modal: true, _ => FindInHvsc(), "F or /", "find a tune in HVSC by title, author, year or STIL", Chars: ['/']),
+            new([ConsoleKey.V], NeedsTune: true, Modal: false, _ => _session.ToggleFavourite(), "V", "make the tune a favourite, or no longer"),
+            new([ConsoleKey.T], NeedsTune: false, Modal: true, _ => PickFromLibrary(), "T", "favourites and the tunes played last"),
             new([ConsoleKey.R], NeedsTune: false, Modal: false, _ => _session.ReprobeRoms(), "R", "look for the KERNAL, BASIC and CHARGEN ROMs again"),
             new([ConsoleKey.L], NeedsTune: false, Modal: true, _ =>
             {
@@ -409,14 +411,27 @@ internal sealed class PlayerApp : IDialogHost
             Screen.WriteAt(0, "Indexing HVSC...", ConsoleColor.Cyan);
         }
 
-        Hvsc.HvscPathList list = Hvsc.HvscDatabaseIndex.GetPathList(songLengths);
-        if (SearchScreen.Show(list, this) is not string picked)
+        if (_session.Search is not Hvsc.HvscSearch search)
+            return "No HVSC collection to search: pick its root folder with H.";
+        if (SearchScreen.Show($"Find in HVSC ({search.Count:N0} tunes)", query => SearchScreen.Search(search, query), this) is not string picked)
             return null;
 
         string file = _session.HvscFilePath(picked);
         return File.Exists(file)
             ? _session.LoadTune(file)
             : $"{picked} is listed in Songlengths.md5 but is not in this collection.";
+    }
+
+    /// <summary>T: a favourite picked plays on through the favourites, a recent tune through its folder.</summary>
+    private string? PickFromLibrary()
+    {
+        if (SearchScreen.Show("Favourites and tunes played last", query => SearchScreen.Search(_session.Library, query), this) is not string file)
+            return null;
+        if (!File.Exists(file))
+            return $"There is no file {file}.";
+        return _session.Library.IsFavourite(file)
+            ? _session.PlayFromList([.. _session.Library.Favourites.Select(tune => tune.Path)], file)
+            : _session.LoadTune(file);
     }
 
     /// <summary>
