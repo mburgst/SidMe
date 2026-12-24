@@ -238,6 +238,16 @@ public sealed class SidPlayer : IDisposable
         ThrowIfNativeError(SidFpNative.sidfp_cache_take_over(_handle));
     }
 
+    /// <summary>
+    /// Mutes voices: four bits for each chip, voices 1 to 3 and the volume samples,
+    /// the first chip's lowest. A load turns all of them on again.
+    /// </summary>
+    public void SetMutedVoices(uint mask)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ThrowIfNativeError(SidFpNative.sidfp_set_muted_voices(_handle, mask));
+    }
+
     public void SeekCache(TimeSpan position)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);

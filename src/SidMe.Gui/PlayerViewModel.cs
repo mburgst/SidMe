@@ -1,5 +1,6 @@
 using SidMe.App;
 using SidMe.Config;
+using SidMe.Media;
 using SidMe.Model;
 using SidMe.Text;
 
@@ -7,6 +8,9 @@ namespace SidMe.Gui;
 
 /// <summary>One line of the tune's details.</summary>
 internal sealed record InfoRow(string Key, string Value);
+
+/// <summary>The button of one voice.</summary>
+internal sealed record VoiceButton(Voice Voice, string Label, bool IsOn, string Tip);
 
 /// <summary>One entry of the play order list.</summary>
 internal sealed record PlayOrderChoice(string Order, string Text)
@@ -70,6 +74,9 @@ internal sealed class PlayerViewModel : ViewModel
     public void CancelRender() => Run(Session.CancelRender);
     public void ToggleAutoAdvance() => Run(Session.ToggleAutoAdvance);
     public void CyclePlayOrder() => Run(Session.CyclePlayOrder);
+    public void ToggleVoice(Voice voice) => Run(() => Session.ToggleVoice(voice), needsTune: true);
+    public void SoloVoice(Voice voice) => Run(() => Session.SoloVoice(voice), needsTune: true);
+    public void AllVoices() => Run(Session.AllVoices, needsTune: true);
     public void VolumeUp() => Run(() => Session.AdjustVolume(+1));
     public void VolumeDown() => Run(() => Session.AdjustVolume(-1));
     public void SeekBy(double seconds) => Run(() => Session.Seek(TimeSpan.FromSeconds(seconds)), needsTune: true);
@@ -96,8 +103,12 @@ internal sealed class PlayerViewModel : ViewModel
                 break;
         }
 
-        Library.Open(Session.SidBrowserStart);
+        Library.Open(Session.Views.Start());
     }
+
+    /// <summary>Joins the system's media controls. Not from the constructor: the checks make many of these.</summary>
+    public void UseMediaKeys() => _driver.UseMediaKeys(SystemMedia.Open);
+    public void LeaveMediaKeys() => _driver.Dispose();
 
     // ---- the timer ---------------------------------------------------------
 
@@ -128,6 +139,13 @@ internal sealed class PlayerViewModel : ViewModel
     private string _hvscText = "", _messages = "";
 
     private MemoryMap? _memory;
+    private IReadOnlyList<VoiceButton> _voices = [];
+    private bool _anyMuted;
+    private VoiceSet _shownVoices;
+
+    public IReadOnlyList<VoiceButton> Voices { get => _voices; private set => Set(ref _voices, value); }
+    public bool AnyMuted { get => _anyMuted; private set => Set(ref _anyMuted, value); }
+
     private bool _isFavourite;
     public bool IsFavourite { get => _isFavourite; private set => Set(ref _isFavourite, value); }
     private string _memoryTip = "";
@@ -263,7 +281,8 @@ internal sealed class PlayerViewModel : ViewModel
         Subtitle = HasTune ? $"{info.Author}  ·  {info.Released}" : "Pick one on the left, or drop a .sid file here";
         FileName = HasTune ? PlayerText.File(Session.CurrentFile) : string.Empty;
         Song = HasTune ? $"{info.CurrentSong} / {info.Songs}" : "–";
-        State = PlayerText.State(HasTune, IsPlaying, info, Session.AutoAdvance, Session.CurrentSongLength is not null, Session.Config.PlayOrder);
+        State = PlayerText.State(HasTune, IsPlaying, info, Session.AutoAdvance, Session.CurrentSongLength is not null, Session.Config.PlayOrder, Session.Voices);
+        ShowVoices(Session.Voices);
 
         // The length first: a slider clamps its value to its maximum.
         double length = (Session.CurrentSongLength ?? (cache.Total > TimeSpan.Zero ? cache.Total : TimeSpan.FromMinutes(3))).TotalSeconds;
@@ -294,6 +313,18 @@ internal sealed class PlayerViewModel : ViewModel
         Library.RefreshLists();
         Library.MarkPlaying(HasTune ? Session.CurrentFile : null);
         Settings.SessionChanged();
+    }
+
+    private void ShowVoices(VoiceSet set)
+    {
+        if (set == _shownVoices)
+            return;
+        _shownVoices = set;
+        AnyMuted = set.Muted != 0;
+        Voices = [.. set.Voices.Select(voice => new VoiceButton(voice,
+            (set.Chips > 1 ? $"{voice.Chip + 1}." : string.Empty) + (voice.IsSamples ? "Digi" : $"{voice.Number + 1}"),
+            !set.IsMuted(voice),
+            $"{(voice.IsSamples ? "Samples played through the volume register" : voice.Name(set.Chips))}: click to mute, Shift-click or right-click to hear it alone"))];
     }
 
     private void ShowStatus()

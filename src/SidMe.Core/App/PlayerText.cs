@@ -14,11 +14,12 @@ internal static class PlayerText
     /// promised a move that never came for a song without an HVSC length, which
     /// is every song on a first run without HVSC.
     /// </summary>
-    public static string State(bool hasTune, bool playing, SidTuneInfo info, bool autoAdvance, bool hasLength, string playOrder = PlayOrders.Folder) =>
+    public static string State(bool hasTune, bool playing, SidTuneInfo info, bool autoAdvance, bool hasLength, string playOrder = PlayOrders.Folder, VoiceSet voices = default) =>
         (hasTune ? (playing ? "Playing" : "Stopped/Paused") : "No tune")
         // The subtune was shown nowhere an 80x24 window reaches, while N, P and
         // auto-advance kept changing it.
         + (hasTune && info.Songs > 1 ? $" song {info.CurrentSong}/{info.Songs}" : string.Empty)
+        + (hasTune && voices.Muted != 0 ? $", {char.ToLowerInvariant(voices.Describe()[0])}{voices.Describe()[1..^1]}" : string.Empty)
         + (!autoAdvance ? ", auto-advance off"
             : hasTune && !hasLength ? ", auto-advance on (no song length, plays on)"
             : ", auto-advance on")

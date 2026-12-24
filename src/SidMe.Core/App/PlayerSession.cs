@@ -38,6 +38,7 @@ internal sealed class PlayerSession : IDisposable
     // The volume as settings.json last had it, so quitting writes only a change.
     private float _savedVolume;
     private int _savedSubtune;
+    private bool _browserMoved;
 
     // The tunes loaded, newest last and at most 100, for PgUp in the shuffle orders
     // and to keep a whole-collection shuffle from repeating itself soon.
@@ -86,6 +87,7 @@ internal sealed class PlayerSession : IDisposable
         _savedVolume = config.Volume;
         _savedSubtune = config.LastSubtune;
         Player.SetVolume(Volume);
+        Views = new BrowseViews(this);
     }
 
     public SidPlayer Player { get; }
@@ -95,6 +97,9 @@ internal sealed class PlayerSession : IDisposable
     public RomSet Roms { get; private set; }
 
     public string? CurrentFile { get; private set; }
+
+    /// <summary>The file browser's two views and where each of them is.</summary>
+    public BrowseViews Views { get; }
     public HvscTuneMetadata Hvsc { get; private set; } = HvscTuneMetadata.Empty;
 
     /// <summary>The loaded file's own header, null when its format has none.</summary>
@@ -106,6 +111,9 @@ internal sealed class PlayerSession : IDisposable
     /// <summary>The favourites and the tunes played last.</summary>
     public UserLibrary Library { get; } = new();
     public float Volume { get; private set; } = 1.0f;
+
+    /// <summary>The tune's voices, and which of them are muted. A load turns all of them on.</summary>
+    public VoiceSet Voices { get; private set; }
     public bool HasTune => Player.HasTune;
 
     /// <summary>Whether a song that reaches its HVSC length moves on by itself.</summary>
@@ -173,6 +181,7 @@ internal sealed class PlayerSession : IDisposable
             AppConfigStore.Save(Config);
             _savedVolume = Config.Volume;
             _savedSubtune = Config.LastSubtune;
+            _browserMoved = false;
             return null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -259,12 +268,14 @@ internal sealed class PlayerSession : IDisposable
                 Hvsc = HvscTuneMetadata.Empty;
                 Header = null;
                 Routine = null;
+                Voices = default;
                 RenderChanged();
             }
             throw;
         }
 
         RenderChanged();
+        Voices = new VoiceSet(Player.CurrentInfo.InstalledSids, 0);
         _endHandled = false;
         _advancePending = false;
 
@@ -956,6 +967,28 @@ internal sealed class PlayerSession : IDisposable
         return null;
     }
 
+    /// <summary>
+    /// Mutes or brings back voices. Live emulation follows at once; the PCM cache
+    /// is rendered again with them, and one that is playing plays on meanwhile.
+    /// </summary>
+    public string SetVoices(VoiceSet voices)
+    {
+        if (voices == Voices)
+            return voices.Describe();
+
+        string? abandoned = AbandonedExportNote();
+        Player.SetMutedVoices(voices.Muted);
+        Voices = voices;
+        string? failure = TryStartPrerender().Failure;
+        AudioCacheInfo cache = RenderBaseline ?? Player.CacheInfo;
+        bool later = cache.PlayingFromCache && cache.Rendered < cache.Position;
+        return WithPrerenderNote(Compose(abandoned, voices.Describe(), later ? "Heard once the PCM cache is rendered up to here." : null), failure);
+    }
+
+    public string ToggleVoice(Voice voice) => SetVoices(Voices.Toggle(voice));
+    public string SoloVoice(Voice voice) => SetVoices(Voices.Solo(voice));
+    public string AllVoices() => SetVoices(Voices with { Muted = 0 });
+
     public string ExportWav()
     {
         if (CurrentFile is null)
@@ -964,7 +997,7 @@ internal sealed class PlayerSession : IDisposable
         TimeSpan targetLength = CacheFiles.TargetLength(Hvsc, Player.CurrentInfo);
         string folder = CacheFiles.DefaultFolder;
         Directory.CreateDirectory(folder);
-        string wavPath = CacheFiles.WavPathFor(CurrentFile, Player.CurrentInfo, folder);
+        string wavPath = CacheFiles.WavPathFor(CurrentFile, Player.CurrentInfo, folder, Voices);
         RenderChanged();   // before the attempt: the bridge cancels the running render first
         Player.StartCacheRender(targetLength, wavPath);
         AudioCacheInfo cache = Player.CacheInfo;
@@ -1043,7 +1076,7 @@ internal sealed class PlayerSession : IDisposable
     /// <summary>Writes the volume if it changed since the last save; for quitting.</summary>
     public void SaveVolume()
     {
-        if (_savedVolume != Volume)
+        if (_savedVolume != Volume || _browserMoved)
             TrySaveConfig();
     }
 
@@ -1063,7 +1096,14 @@ internal sealed class PlayerSession : IDisposable
             return null;
 
         _settingsChangedUtc = null;
-        return _savedVolume != Volume || _savedSubtune != Config.LastSubtune ? TrySaveConfig() : null;
+        return _savedVolume != Volume || _savedSubtune != Config.LastSubtune || _browserMoved ? TrySaveConfig() : null;
+    }
+
+    /// <summary>The browser shows another folder or view: kept like the volume, once it has rested.</summary>
+    internal void BrowserMoved()
+    {
+        _browserMoved = true;
+        _settingsChangedUtc = DateTime.UtcNow;
     }
 
     /// <summary>Keeps the subtune now playing for the next start, written once the keys have rested.</summary>
@@ -1176,6 +1216,7 @@ internal sealed class PlayerSession : IDisposable
         Player.ApplySettings(edited);
         RenderChanged();
         Config.Playback = edited with { };
+        Voices = Voices with { Chips = Player.CurrentInfo.InstalledSids };   // a second address adds a chip
 
         // Saved before the restart and the prerender, as a load does, so neither
         // failing can leave an applied change unwritten. The bridge used to restart

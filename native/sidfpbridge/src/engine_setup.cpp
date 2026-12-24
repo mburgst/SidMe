@@ -212,6 +212,14 @@ namespace sidfp::detail
             resid->enableStrongPS(settings.strongPulseSaw != 0);
     }
 
+    void applyMutedVoices(sidplayfp& engine, uint32_t mask)
+    {
+        // The header says true turns a voice on; the library mutes with true.
+        for (unsigned int chip = 0; chip < 3; chip++)
+            for (unsigned int voice = 0; voice < 4; voice++)
+                engine.mute(chip, voice, ((mask >> (chip * 4 + voice)) & 1u) != 0);
+    }
+
     SidConfig makeSidConfig(const SidFpSettings& settings, int sampleRate, sidbuilder* builder)
     {
         // Start with libsidplayfp's defaults, then override only what the user

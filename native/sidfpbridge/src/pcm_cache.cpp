@@ -74,6 +74,19 @@ namespace sidfp::detail
 
     bool PcmCache::sameSource(const CacheRenderJob& job) const
     {
+        return job.mutedVoices == source_.mutedVoices && sameButVoices(job);
+    }
+
+    bool PcmCache::caughtUp() const
+    {
+        // A quarter of a second past the cursor, so playback cannot overtake it again.
+        const uint64_t margin = format_.msToSamples(250);
+        return samples_.size() >= targetSamples_
+            || static_cast<uint64_t>(samples_.size()) >= cursor_ + margin;
+    }
+
+    bool PcmCache::sameButVoices(const CacheRenderJob& job) const
+    {
         return job.subtune == source_.subtune
             && job.totalSamples == source_.totalSamples
             && job.sidData == source_.sidData
@@ -154,16 +167,31 @@ namespace sidfp::detail
         if (!job.wavPath.empty() && complete_.load(std::memory_order_acquire) && sameSource(job))
             return startExport(std::move(job));
 
-        source_ = Source{job.sidData, job.settings, job.subtune, job.totalSamples};
+        // Voices changed while the cache plays: it plays on until the new render has
+        // caught up. Judged against the job before, which source_ still holds.
+        const bool playOn = playback_.load(std::memory_order_acquire)
+            && job.wavPath.empty() && job.mutedVoices != source_.mutedVoices && sameButVoices(job);
+
+        source_ = Source{job.sidData, job.settings, job.subtune, job.mutedVoices, job.totalSamples};
 
         // Swapped out and freed after the lock is released: clear() keeps the
         // capacity, which after a long render is hundreds of megabytes, and the
         // device callback must not wait on free().
         std::vector<int16_t> previous;
+        std::vector<int16_t> older;
         {
             std::lock_guard<std::mutex> guard(mutex_);
+            // A second change before the first was heard keeps what is playing.
+            if (!playOn || !playPrevious_ || caughtUp())
+            {
+                older.swap(previous_);
+                if (playOn)
+                    previous_.swap(samples_);
+            }
+            playPrevious_ = playOn;
             previous.swap(samples_);
-            cursor_ = 0;
+            if (!playOn)
+                cursor_ = 0;
             targetMs_ = job.targetMs;
             targetSamples_ = job.totalSamples;
             wavPath_ = job.wavPath;
@@ -171,7 +199,9 @@ namespace sidfp::detail
             std::memset(error_, 0, sizeof(error_));
             lastResult_.store(0, std::memory_order_release);
             complete_.store(false, std::memory_order_release);
-            playback_.store(false, std::memory_order_release);
+            if (!playOn)
+                playback_.store(false, std::memory_order_release);
+            rendering_.store(true, std::memory_order_release);   // before the callback can look
         }
 
         return spawn(&PcmCache::workerMain, std::move(job));
@@ -183,8 +213,11 @@ namespace sidfp::detail
         cancelLocked();
 
         std::vector<int16_t> previous;
+        std::vector<int16_t> older;
         {
             std::lock_guard<std::mutex> guard(mutex_);
+            older.swap(previous_);
+            playPrevious_ = false;
             playback_.store(false, std::memory_order_release);
             complete_.store(false, std::memory_order_release);
             rendering_.store(false, std::memory_order_release);
@@ -234,7 +267,7 @@ namespace sidfp::detail
         const uint64_t channels = static_cast<uint64_t>(format_.channels);
         uint64_t requested = format_.msToSamples(positionMs);
         requested -= requested % channels;
-        const uint64_t rendered = static_cast<uint64_t>(samples_.size());
+        const uint64_t rendered = static_cast<uint64_t>(std::max(samples_.size(), playPrevious_ ? previous_.size() : 0));
         if (requested > rendered)
             requested = rendered - (rendered % channels);
 
@@ -253,7 +286,7 @@ namespace sidfp::detail
         std::lock_guard<std::mutex> guard(mutex_);
         // The same test fill() uses to end the stream: nothing more is coming.
         const bool finished = complete_.load(std::memory_order_acquire) || !rendering_.load(std::memory_order_acquire);
-        if (samples_.empty() || cursor_ < samples_.size() || !finished)
+        if (samples_.empty() || cursor_ < active().size() || !finished)
             return false;
 
         cursor_ = 0;
@@ -268,13 +301,14 @@ namespace sidfp::detail
 
     bool PcmCache::setPlayback(bool enabled)
     {
+        std::lock_guard<std::mutex> guard(mutex_);
         if (!enabled)
         {
             playback_.store(false, std::memory_order_release);
+            playPrevious_ = false;
             return true;
         }
 
-        std::lock_guard<std::mutex> guard(mutex_);
         if (samples_.empty())
             return false;
 
@@ -293,6 +327,7 @@ namespace sidfp::detail
         const uint64_t channels = static_cast<uint64_t>(format_.channels);
         const uint64_t rendered = static_cast<uint64_t>(samples_.size());
         sample -= sample % channels;
+        playPrevious_ = false;
         cursor_ = std::min(sample, rendered - (rendered % channels));
         playback_.store(true, std::memory_order_release);
         return true;
@@ -312,9 +347,10 @@ namespace sidfp::detail
         size_t written = 0;
 
         std::lock_guard<std::mutex> guard(mutex_);
+        const std::vector<int16_t>& source_samples = active();
         while (written < requestedSamples)
         {
-            if (cursor_ >= samples_.size())
+            if (cursor_ >= source_samples.size())
             {
                 // The end of the stream once nothing more can arrive: either the
                 // render finished, or it stopped early (cancelled, or failed after
@@ -331,10 +367,10 @@ namespace sidfp::detail
             }
 
             const size_t available = static_cast<size_t>(std::min<uint64_t>(
-                static_cast<uint64_t>(samples_.size()) - cursor_,
+                static_cast<uint64_t>(source_samples.size()) - cursor_,
                 static_cast<uint64_t>(requestedSamples - written)));
 
-            const int16_t* source = samples_.data() + static_cast<size_t>(cursor_);
+            const int16_t* source = source_samples.data() + static_cast<size_t>(cursor_);
             for (size_t i = 0; i < available; i++)
                 out[written + i] = scaleSample(source[i], volume);
 
@@ -466,6 +502,7 @@ namespace sidfp::detail
         }
 
         applyAfterSidReset(builder.get(), job.settings);
+        applyMutedVoices(engine, job.mutedVoices);
         engine.initMixer(format_.channels == 2);
         if (engine.installedSIDs() == 0)
         {
@@ -510,12 +547,18 @@ namespace sidfp::detail
                     return -95;
             }
 
+            std::vector<int16_t> heard;   // freed after the lock is released
             std::lock_guard<std::mutex> guard(mutex_);
             const uint64_t remaining = job.totalSamples > samples_.size()
                 ? job.totalSamples - static_cast<uint64_t>(samples_.size())
                 : 0;
             const size_t toAppend = static_cast<size_t>(std::min<uint64_t>(remaining, chunk.size()));
             samples_.insert(samples_.end(), chunk.begin(), chunk.begin() + toAppend);
+            if (!previous_.empty() && (!playPrevious_ || caughtUp()))
+            {
+                heard.swap(previous_);
+                playPrevious_ = false;
+            }
         }
 
         if (cancel_.load(std::memory_order_acquire))

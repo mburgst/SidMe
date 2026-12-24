@@ -42,7 +42,7 @@ internal static class CacheFiles
     /// <c>&lt;tune&gt;_song&lt;n&gt;_&lt;first 8 MD5 digits&gt;.wav</c> in <paramref name="folder"/>,
     /// without the MD5 part when the tune has no usable MD5. Does not create the folder.
     /// </summary>
-    public static string WavPathFor(string sidFile, SidTuneInfo info, string folder)
+    public static string WavPathFor(string sidFile, SidTuneInfo info, string folder, VoiceSet voices = default)
     {
         // Named after the tune, so a folder of exports says which is which; they
         // used to be named by MD5 alone. The first eight digits of the MD5 keep two
@@ -61,6 +61,11 @@ internal static class CacheFiles
 
         int song = info.CurrentSong <= 0 ? 1 : info.CurrentSong;
         string tag = SongLengthDatabase.IsMd5(info.Md5) ? $"_{info.Md5[..8].ToLowerInvariant()}" : string.Empty;
-        return Path.Combine(folder, $"{stem}_song{song}{tag}.wav");
+
+        // An excerpt never replaces the whole song: "_voices-1-3", chip by chip.
+        string heard = voices.Muted == 0 ? string.Empty
+            : "_voices" + string.Concat(voices.Voices.Where(voice => !voices.IsMuted(voice))
+                .Select(voice => $"-{(voices.Chips > 1 ? $"{voice.Chip + 1}." : string.Empty)}{(voice.IsSamples ? "s" : voice.Number + 1)}"));
+        return Path.Combine(folder, $"{stem}_song{song}{tag}{heard}.wav");
     }
 }

@@ -147,6 +147,8 @@ namespace sidfp::detail
         } dataGuard{&currentSidData_};
 
         currentSubtune_ = tune_->selectSong(requested);
+        mutedVoices_ = 0;
+        voicesTouched_ = false;
 
         // A fresh random power-on delay for each tune, as libsidplayfp would draw
         // it, but one value for the live engine and every cache render of the
@@ -399,6 +401,7 @@ namespace sidfp::detail
             job.roms = roms_;
             job.settings = effectiveSettings();
             job.subtune = currentSubtune_;
+            job.mutedVoices = mutedVoices_;
         }
 
         if (targetMs < 1000)
@@ -519,6 +522,23 @@ namespace sidfp::detail
         }
 
         cache_.takeOverAt(pcmRing_.readCount());
+        return 0;
+    }
+
+    int SidFpPlayer::setMutedVoices(uint32_t mask)
+    {
+        const CallerLock guard(*this);
+        if (!tune_ || !tuneLoaded_)
+            return fail("No SID tune is loaded.", -88);
+
+        mutedVoices_ = mask & 0xfffu;
+        if (!voicesTouched_)
+        {
+            voicesTouched_ = true;
+            voiceLead_ = PcmVoiceLead;
+            voiceUnderruns_ = underrunCount_.load(std::memory_order_acquire);
+        }
+        applyMutedVoices(engine_, mutedVoices_);
         return 0;
     }
 
@@ -698,6 +718,7 @@ namespace sidfp::detail
         {
             bool rendered = false;
             bool wanted = false;
+            bool leadReached = false;
 
             // An exception leaving a std::thread's function calls std::terminate,
             // which takes the whole .NET process with it. Every export is guarded;
@@ -717,7 +738,15 @@ namespace sidfp::detail
                         && !liveExhausted_.load(std::memory_order_acquire)
                         && tune_ && tuneLoaded_;
 
-                    if (wanted && pcmRing_.space() >= PcmChunkHeadroom)
+                    if (voicesTouched_)
+                    {
+                        const uint64_t underruns = underrunCount_.load(std::memory_order_acquire);
+                        if (underruns != voiceUnderruns_)
+                            voiceLead_ = std::min(voiceLead_ * 2, pcmRing_.capacity());
+                        voiceUnderruns_ = underruns;
+                        leadReached = pcmRing_.available() >= voiceLead_;
+                    }
+                    if (wanted && !leadReached && pcmRing_.space() >= PcmChunkHeadroom)
                     {
                         // Caught here, inside the lock, like the failure branch
                         // below. A handler outside it ran after unwinding had
@@ -792,7 +821,7 @@ namespace sidfp::detail
                 {
                     const size_t space = pcmRing_.space();
                     const size_t missing = space < PcmChunkHeadroom ? PcmChunkHeadroom - space : 0;
-                    waitMs = std::clamp(static_cast<int>(format_.samplesToMs(missing)), 2, 50);
+                    waitMs = leadReached ? 5 : std::clamp(static_cast<int>(format_.samplesToMs(missing)), 2, 50);
                 }
                 std::this_thread::sleep_for(std::chrono::milliseconds(waitMs));
             }
@@ -922,6 +951,7 @@ namespace sidfp::detail
         }
 
         applyAfterSidReset(builder_.get(), settings_);
+        applyMutedVoices(engine_, mutedVoices_);
         return configureEngineForLoadedTune();
     }
 

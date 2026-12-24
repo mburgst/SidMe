@@ -87,7 +87,7 @@ internal static class SearchScreen
                 clear = false;
             }
 
-            FileBrowser.Draw(mode, $"Find: {query}_", entries, selected, scroll, pageRows, count);
+            FileBrowser.Draw(mode, mode.Title, $"Find: {query}_", entries, selected, scroll, pageRows, count);
 
             if (DialogInput.ReadKey(host) is not ConsoleKeyInfo info)
             {

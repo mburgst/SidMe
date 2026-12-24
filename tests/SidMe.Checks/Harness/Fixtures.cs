@@ -60,6 +60,34 @@ internal static class Fixtures
     }
 
     /// <summary>
+    /// Three held triangle notes, voice 1 to 3 at about 240, 480 and 960 Hz, whose
+    /// play routine writes the control registers on every call, as most tunes do.
+    /// </summary>
+    public static byte[] ThreeVoicePsid()
+    {
+        byte[] tune = Psid(songs: 2, startSong: 1, load: 0x1000, payload: 128);
+        byte[] code =
+        [
+            0x4C, 0x40, 0x10,               // $1000 init: JMP $1040
+            0xA9, 0x11,                     // $1003 play: LDA #$11   triangle, gate on
+            0x8D, 0x04, 0xD4, 0x8D, 0x0B, 0xD4, 0x8D, 0x12, 0xD4,   // STA $D404 $D40B $D412
+            0x60,
+        ];
+        byte[] init =
+        [
+            0xA9, 0x0F, 0x8D, 0x18, 0xD4,   // $1040 volume 15
+            0xA9, 0x10, 0x8D, 0x01, 0xD4,   //       frequencies
+            0xA9, 0x20, 0x8D, 0x08, 0xD4,
+            0xA9, 0x40, 0x8D, 0x0F, 0xD4,
+            0xA9, 0xF0, 0x8D, 0x06, 0xD4, 0x8D, 0x0D, 0xD4, 0x8D, 0x14, 0xD4,   // sustain 15
+            0x60,
+        ];
+        code.CopyTo(tune, 0x7c);
+        init.CopyTo(tune, 0x7c + 0x40);
+        return tune;
+    }
+
+    /// <summary>
     /// A held sawtooth of about 480 Hz through the low-pass filter at full
     /// resonance, the cutoff in the lower middle of its range: on a 6581 the filter
     /// caps decide where that cutoff lands. play is an RTS.

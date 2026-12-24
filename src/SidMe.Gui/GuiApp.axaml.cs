@@ -17,9 +17,14 @@ internal sealed partial class GuiApp : Application
             {
                 (PlayerSession session, string? status, Exception? error) = Startup.Open();
                 var player = new PlayerViewModel(session, status, error);
+                player.UseMediaKeys();
                 desktop.MainWindow = new MainWindow(player, Program.Start);
                 // Its destructor stops the device and ends a running render cleanly.
-                desktop.Exit += (_, _) => session.Dispose();
+                desktop.Exit += (_, _) =>
+                {
+                    player.LeaveMediaKeys();
+                    session.Dispose();
+                };
             }
             catch (Exception ex)
             {

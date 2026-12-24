@@ -46,7 +46,7 @@ internal sealed class MainScreen
     /// </summary>
     internal static readonly string[] KeyHints =
     [
-        "Keys    F1/? help  B/O browse  F find  Space play  S stop  N/P subtune  0-9 pick  PgUp/PgDn file  A auto-advance  Z order  +/- vol  C config  H root  I info  L log  K WAV  M mode  ←/→ ↑/↓ seek  X cancel  R ROMs  Q quit",
+        "Keys    F1/? help  B/O browse  G files/HVSC  F find  Space play  S stop  N/P subtune  0-9 pick  PgUp/PgDn file  A auto-advance  Z order  +/- vol  C config  H root  I info  L log  K WAV  M mode  U voices  ←/→ ↑/↓ seek  X cancel  R ROMs  Q quit",
         "Keys    F1 help B browse F find Space play S stop N/P subtune PgUp/PgDn file A auto +/- vol C config H root I info L log K WAV M mode ←/→ seek X cancel Q quit",
         "Keys  F1 help B load F find Spc play S stop N/P song PgUp/Dn file A auto +/- vol K WAV ←/→ seek C cfg H root Q quit",
         "Keys  F1 help B browse F find Space play S stop N/P subtune PgUp/PgDn file A auto C config Q quit",
@@ -116,7 +116,7 @@ internal sealed class MainScreen
         Screen.WriteAt(FileRow - 1, string.Empty, ConsoleColor.Gray);
 
         Screen.WritePairAt(FileRow, "File", PlayerText.File(session.CurrentFile));
-        Screen.WritePairAt(StateRow, "State", PlayerText.State(snapshot.HasTune, snapshot.Playing, session.Player.CurrentInfo, session.AutoAdvance, session.CurrentSongLength is not null, session.Config.PlayOrder));
+        Screen.WritePairAt(StateRow, "State", PlayerText.State(snapshot.HasTune, snapshot.Playing, session.Player.CurrentInfo, session.AutoAdvance, session.CurrentSongLength is not null, session.Config.PlayOrder, session.Voices));
         Screen.WritePairAt(TimeRow, "Time", PlayerText.Time(snapshot.Time, session.CurrentSongLength));
         Screen.WritePairAt(AudioRow, "Audio", AudioText(session));
         Screen.WritePairAt(NativeRow, "Native", snapshot.Debug.ToShortString());
@@ -166,7 +166,7 @@ internal sealed class MainScreen
 
         if (playing != _playingDrawn)
         {
-            Screen.WritePairAt(StateRow, "State", PlayerText.State(hasTune: true, playing, player.CurrentInfo, session.AutoAdvance, session.CurrentSongLength is not null, session.Config.PlayOrder));
+            Screen.WritePairAt(StateRow, "State", PlayerText.State(hasTune: true, playing, player.CurrentInfo, session.AutoAdvance, session.CurrentSongLength is not null, session.Config.PlayOrder, session.Voices));
             _playingDrawn = playing;
         }
 

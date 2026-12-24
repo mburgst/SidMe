@@ -186,6 +186,42 @@ internal static class HvscDatabaseIndex
         return lines;
     }
 
+    /// <summary>Whether STIL has an entry headed <paramref name="header"/>, a tune's HVSC path.</summary>
+    public static bool HasStilEntry(string stilPath, string header) => GetStil(stilPath).Headers.ContainsKey(header);
+
+    /// <summary>
+    /// The "md5=lengths" line of every tune directly in <paramref name="folder"/>, an
+    /// HVSC path with a slash at the end. One pass over the file, a few milliseconds
+    /// on a local disk, so nothing is kept for it.
+    /// </summary>
+    public static List<(string Path, string Line)> SongLengthsIn(string songLengthsPath, string folder)
+    {
+        byte[] wanted = SidCharset.HvscDocuments.GetBytes(folder);
+        byte[] bytes = File.ReadAllBytes(songLengthsPath);
+        var found = new List<(string Path, string Line)>();
+        string? path = null;
+        foreach ((int start, int length) in Lines(bytes))
+        {
+            ReadOnlySpan<byte> line = TrimLatin1(bytes.AsSpan(start, length));
+            if (line.IsEmpty)
+                continue;
+            if (line[0] == (byte)';')
+            {
+                ReadOnlySpan<byte> comment = TrimLatin1(line[1..]);
+                path = comment.Length > wanted.Length
+                    && System.Text.Ascii.EqualsIgnoreCase(comment[..wanted.Length], wanted)
+                    && comment[wanted.Length..].IndexOf((byte)'/') < 0
+                    ? SidCharset.HvscDocuments.GetString(comment) : null;
+            }
+            else if (path is not null)
+            {
+                found.Add((path, SidCharset.HvscDocuments.GetString(line)));
+                path = null;
+            }
+        }
+        return found;
+    }
+
     /// <summary>
     /// Whether a STIL line ends the entry before it: the next entry's header, or
     /// a section banner such as "### /DEMOS/A-F ####". Only those start with '/'

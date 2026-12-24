@@ -1,0 +1,68 @@
+using SidMe.App;
+using SidMe.Checks.Harness;
+using SidMe.Config;
+using SidMe.Interop;
+using SidMe.Media;
+
+namespace SidMe.Checks.Sections;
+
+/// <summary>Media keys: the system's controls, and what their commands do to a session.</summary>
+internal static class MediaChecks
+{
+    private sealed class FakeMedia(Action<MediaCommand> press) : ISystemMedia
+    {
+        public Action<MediaCommand> Press => press;
+        public NowPlaying Now { get; private set; }
+        public int Shown { get; private set; }
+        public void Show(NowPlaying now) { Now = now; Shown++; }
+        public void At(TimeSpan position) { }
+        public void Dispose() { }
+    }
+
+    public static void Run(CheckRunner r, TestEnv env)
+    {
+        if (!r.Section("Media keys", Needs.Player))
+            return;
+
+        r.Check("media keys pause, play, step through the folder and show the tune", () =>
+        {
+            (_, string[] tunes) = Fixtures.ShortTuneCollection(env.Scratch, "media", ["A.sid", "B.sid"], songs: 1, length: "0:30");
+            using var session = new PlayerSession(new SidPlayer(env.Roms), new AppConfiguration(), env.Roms);
+            FakeMedia? fake = null;
+            using var driver = new SessionDriver(session, new StatusLine());
+            driver.UseMediaKeys(press => fake = new FakeMedia(press));
+            driver.WatchPlayback();
+            bool quiet = fake!.Shown == 0;
+
+            session.LoadTune(tunes[0]);
+            driver.WatchPlayback();
+            NowPlaying first = fake.Now;
+            fake.Press(MediaCommand.Play);          // plays already: nothing to do
+            bool ignored = !driver.WatchPlayback() && session.Player.IsPlaying;
+            fake.Press(MediaCommand.Pause);
+            driver.WatchPlayback();
+            bool paused = !session.Player.IsPlaying && !fake.Now.Playing;
+            fake.Press(MediaCommand.Toggle);
+            driver.WatchPlayback();
+            bool playing = session.Player.IsPlaying && fake.Now.Playing;
+            fake.Press(MediaCommand.Next);
+            driver.WatchPlayback();
+            bool next = session.CurrentFile == tunes[1] && fake.Now.Title == "B";
+            Console.WriteLine($"          {first}; {(quiet, ignored, paused, playing, next)}");
+            return quiet && ignored && paused && playing && next && first is { HasTune: true, Playing: true, Title: "A" } && first.Length == TimeSpan.FromSeconds(30);
+        }, "Pause, Toggle and Next act on the loop's next pass, and the shown state follows");
+
+        r.Check("Windows' media controls accept the player", () =>
+        {
+            if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 10240))
+                return true;
+            using var media = new WindowsMedia(_ => { });
+            media.Show(new NowPlaying(false, false, "Check", "SidMe", TimeSpan.Zero));
+            for (int i = 0; i < 60 && !media.IsReady && media.Failure is null; i++)
+                Thread.Sleep(50);
+            Console.WriteLine($"          ready {media.IsReady}, {media.Failure ?? "no failure"}");
+            // A Windows Server may lack the media feature.
+            return media.IsReady && media.Failure is null || Environment.GetEnvironmentVariable("CI") is not null;
+        }, "the hidden window gets its controls and takes a title");
+    }
+}

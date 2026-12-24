@@ -8,12 +8,23 @@ namespace SidMe.Gui;
 internal sealed class LibraryEntry(string name, string path, bool isFolder, string detail = "") : ViewModel
 {
     private bool _isCurrent;
+    private string _detail = detail, _facts = "";
 
     public string Name => name;
     public string Path => path;
     public bool IsFolder => isFolder;
-    public string Detail => detail;
-    public bool HasDetail => detail.Length > 0;
+    public string Detail => _detail;
+    public bool HasDetail => _detail.Length > 0;
+
+    /// <summary>At the right: the song's length, how many songs, and whether STIL knows it.</summary>
+    public string Facts { get => _facts; private set => Set(ref _facts, value); }
+
+    public void SetDetails(TuneDetails details)
+    {
+        if (Set(ref _detail, details.Credits(name), nameof(Detail)))
+            Raise(nameof(HasDetail));
+        Facts = details.Facts;
+    }
 
     /// <summary>The tune that is loaded.</summary>
     public bool IsCurrent { get => _isCurrent; set => Set(ref _isCurrent, value); }
@@ -24,17 +35,58 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
 {
     private const int MaxHits = 500;
 
-    private string _folder = "", _filter = "", _query = "", _hits = "";
+    private string _folder = "", _pathText = "", _filter = "", _query = "", _hits = "";
     private IReadOnlyList<LibraryEntry> _all = [], _entries = [], _found = [];
     private string? _playing;
     private int _search;
+    private bool _isHvsc;
+    private CancellationTokenSource? _details;
 
     public string Folder { get => _folder; private set => Set(ref _folder, value); }
+
+    private BrowseViews Views => player.Session.Views;
+
+    /// <summary>The folder as shown and typed over: a path, or a place in HVSC.</summary>
+    public string PathText { get => _pathText; set => Set(ref _pathText, value); }
+
+    /// <summary>Which of the two views the list shows; one of the two buttons sets it.</summary>
+    public bool IsHvsc { get => _isHvsc; private set { if (Set(ref _isHvsc, value)) Raise(nameof(IsFiles)); } }
+    public bool IsFiles => !IsHvsc;
+
+    /// <summary>Changes the view. False when no collection is set, for the window to ask for one.</summary>
+    public bool Show(bool hvsc)
+    {
+        if (Views.Switch(hvsc) is not string folder)
+            return false;
+        Open(folder);
+        return true;
+    }
+
+    /// <summary>A click has flipped its own button; this puts both back in step with the view.</summary>
+    public void ViewShown()
+    {
+        Raise(nameof(IsHvsc));
+        Raise(nameof(IsFiles));
+    }
+
+    /// <summary>Goes to a typed folder, or plays a typed file.</summary>
+    public void OpenTyped() => player.Run(() =>
+    {
+        string path = Views.Resolve(PathText, Directory.Exists(Folder) ? Folder : Views.Start());
+        if (Directory.Exists(path))
+        {
+            Open(path);
+            return null;
+        }
+        if (File.Exists(path))
+            return player.Session.LoadTune(path);
+        throw new InvalidOperationException($"There is no folder {path}.");
+    });
     public IReadOnlyList<LibraryEntry> Entries { get => _entries; private set => Set(ref _entries, value); }
     public IReadOnlyList<LibraryEntry> Found { get => _found; private set => Set(ref _found, value); }
     public string Hits { get => _hits; private set => Set(ref _hits, value); }
 
-    /// <summary>Every word typed must occur in a name.</summary>
+    /// <summary>Every word typed must occur in a name, title, author or year.</summary>
     public string Filter
     {
         get => _filter;
@@ -49,6 +101,8 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
 
     public void Open(string folder)
     {
+        folder = Path.TrimEndingDirectorySeparator(folder);
+        IReadOnlyList<LibraryEntry> tunes;
         try
         {
             var found = new List<LibraryEntry>();
@@ -59,9 +113,9 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
             }
             found.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase));
 
-            var tunes = Directory.EnumerateFiles(folder, "*.sid", Paths.SidFiles)
+            tunes = [.. Directory.EnumerateFiles(folder, "*.sid", Paths.SidFiles)
                 .Select(file => new LibraryEntry(Path.GetFileName(file), file, isFolder: false))
-                .OrderBy(entry => entry.Name, StringComparer.OrdinalIgnoreCase);
+                .OrderBy(entry => entry.Name, StringComparer.OrdinalIgnoreCase)];
             _all = [.. found, .. tunes];
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
@@ -70,27 +124,71 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
             return;
         }
 
+        Views.Opened(folder);
+        ShowEntries(folder, Views.Name(folder));
+        _ = ReadDetailsAsync(tunes);
+    }
+
+    private void ShowEntries(string folder, string name)
+    {
+        _details?.Cancel();
+        IsHvsc = Views.IsHvsc;
         Folder = folder;
+        PathText = name;
         if (Filter.Length > 0)
             Filter = "";
         else
             ApplyFilter();
         Mark();
+    }
+
+    /// <summary>Titles, authors and HVSC's facts follow the names: the list does not wait for a slow disk.</summary>
+    private async Task ReadDetailsAsync(IReadOnlyList<LibraryEntry> tunes)
+    {
+        using var cancel = _details = new CancellationTokenSource();
+        try
+        {
+            string[] files = [.. tunes.Select(tune => tune.Path)];
+            string? root = player.Session.Config.HvscRootFolder;
+            await Task.Run(() =>
+            {
+                int next = 0;
+                foreach (IReadOnlyList<TuneDetails> batch in FolderDetails.Read(files, root, cancel.Token))
+                {
+                    int first = next;
+                    next += batch.Count;
+                    Dispatcher.UIThread.Post(() =>
+                    {
+                        for (int i = 0; i < batch.Count; i++)
+                            tunes[first + i].SetDetails(batch[i]);
+                    });
+                }
+            }, cancel.Token);
+
+            // Typed before the titles were there.
+            if (_details == cancel && Filter.Length > 0)
+                ApplyFilter();
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        finally
+        {
+            if (_details == cancel)
+                _details = null;
+        }
     }
 
     /// <summary>The tunes dropped together, in place of a folder's. Up leads to the playing tune's folder.</summary>
     public void ShowPlaylist(IReadOnlyList<string> files)
     {
         _all = [.. files.Select(file => new LibraryEntry(Path.GetFileName(file), file, isFolder: false))];
-        Folder = PlaylistName;
-        if (Filter.Length > 0)
-            Filter = "";
-        else
-            ApplyFilter();
-        Mark();
+        ShowEntries(PlaylistName, PlaylistName);
+        _ = ReadDetailsAsync(_all);
     }
 
     private const string PlaylistName = "Playlist";
+    private const string DrivesName = "Drives";
 
     private IReadOnlyList<LibraryEntry> _favourites = [], _recent = [];
     private int _listsVersion = -1;
@@ -116,12 +214,23 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
     {
         if (Folder == PlaylistName)
         {
-            Open(player.Session.SidBrowserStart);
+            Open(Views.Start());
             return;
         }
 
-        if (Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(Folder)) is { Length: > 0 } parent)
+        if (Folder == DrivesName)
+            return;
+        if (Views.Above(Folder) is string parent)
             Open(parent);
+        else if (!Views.IsHvsc && OperatingSystem.IsWindows())
+            ShowDrives();
+    }
+
+    /// <summary>Above a drive's root there are the other drives.</summary>
+    private void ShowDrives()
+    {
+        _all = [.. DriveInfo.GetDrives().Select(drive => new LibraryEntry(drive.Name, drive.Name, isFolder: true))];
+        ShowEntries(DrivesName, DrivesName);
     }
 
     /// <summary>Opens a folder, plays a tune.</summary>
@@ -145,7 +254,12 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
         Mark();
     }
 
-    public void HvscRootChanged() => _ = SearchAsync();
+    public void HvscRootChanged()
+    {
+        _ = SearchAsync();
+        if (Directory.Exists(Folder))
+            Open(Folder);   // its tunes may belong to the collection now, or no longer
+    }
 
     private void Mark()
     {
@@ -158,7 +272,7 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
         string[] words = Filter.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
         Entries = words.Length == 0
             ? _all
-            : [.. _all.Where(entry => words.All(word => entry.Name.Contains(word, StringComparison.OrdinalIgnoreCase)))];
+            : [.. _all.Where(entry => words.All(word => entry.Name.Contains(word, StringComparison.OrdinalIgnoreCase) || entry.Detail.Contains(word, StringComparison.OrdinalIgnoreCase)))];
     }
 
     private async Task SearchAsync()

@@ -57,6 +57,7 @@ namespace sidfp::detail
         int seekCacheMs(uint32_t positionMs);
         int setCachePlayback(int enabled);
         int takeOverCache();
+        int setMutedVoices(uint32_t mask);
         const char* audioBackend() const { return audio_.backendName(); }
         int getDebugInfo(SidFpDebugInfo* target);
         const char* lastError() const;
@@ -107,6 +108,14 @@ namespace sidfp::detail
         std::unique_ptr<SidTune> tune_;
         bool tuneLoaded_ = false;
         std::vector<uint8_t> currentSidData_;
+        // Guarded by mutex_; see sidfp_set_muted_voices.
+        uint32_t mutedVoices_ = 0;
+        // Voices were changed for this tune: keep the lead short, see PcmVoiceLead.
+        bool voicesTouched_ = false;
+        // That lead, and the underruns it was last judged by: a machine too busy for
+        // it gets a longer one.
+        size_t voiceLead_ = PcmVoiceLead;
+        uint64_t voiceUnderruns_ = 0;
         unsigned int currentSubtune_ = 0;
         SidFpSettings settings_ = defaultSettings();
 

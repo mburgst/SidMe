@@ -16,6 +16,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- D-Bus, for the media keys on Linux. The version Avalonia brings too. -->
+    <PackageReference Include="Tmds.DBus.Protocol" Version="0.94.1" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- Signature data for naming a tune's play routine, from SIDId. Its licence goes with every package. -->
     <EmbeddedResource Include="..\..\third-party\sidid\sidid.cfg" LogicalName="sidid.cfg" />
     <EmbeddedResource Include="..\..\third-party\sidid\sidid.nfo" LogicalName="sidid.nfo" />

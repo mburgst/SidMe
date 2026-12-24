@@ -1,6 +1,7 @@
 using System.Globalization;
 using SidMe.App;
 using SidMe.Config;
+using SidMe.Media;
 using SidMe.Model;
 
 namespace SidMe.Tui;
@@ -80,9 +81,16 @@ internal sealed class PlayerApp : IDialogHost
         [
             new([ConsoleKey.B, ConsoleKey.O], NeedsTune: false, Modal: true, _ =>
             {
-                string? selected = FileBrowser.BrowseForSid(_session.SidBrowserStart, _session.SidBrowserHighlight, this);
+                string? selected = FileBrowser.BrowseForSid(_session.Views.Start(), _session.SidBrowserHighlight, this, _session);
                 return selected is null ? null : _session.LoadTune(selected);
             }, "B/O", "browse and load a .sid file, starting on the one playing; / filters the folder"),
+            new([ConsoleKey.G], NeedsTune: false, Modal: true, _ =>
+            {
+                if (_session.Views.Switch(!_session.Views.IsHvsc) is not string folder)
+                    return "No HVSC collection yet: H picks its folder.";
+                string? selected = FileBrowser.BrowseForSid(folder, _session.SidBrowserHighlight, this, _session);
+                return selected is null ? null : _session.LoadTune(selected);
+            }, "G", "browse the other view, files or HVSC; G changes over in the browser too"),
             new([ConsoleKey.C], NeedsTune: false, Modal: true, _ =>
                 _session.ApplySettings(ConfigScreen.Show(_session.Player.Settings, this)),
                 "C", "configure the emulation: engine, C64 and SID models, filter, sampling"),
@@ -107,6 +115,11 @@ internal sealed class PlayerApp : IDialogHost
             new([], NeedsTune: true, Modal: false, key => TypeSubtuneDigit(key.KeyChar),
                 "0-9", "pick a subtune by number; two digits from subtune 10 on",
                 Chars: ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9']),
+            new([ConsoleKey.U], NeedsTune: true, Modal: true, _ =>
+            {
+                VoiceScreen.Show(_session, this);
+                return _session.Voices.Describe();
+            }, "U", "mute voices or play one alone"),
             new([ConsoleKey.X], NeedsTune: false, Modal: false, _ => _session.CancelRender(), "X", "cancel a running cache render or WAV export"),
             new([ConsoleKey.I], NeedsTune: true, Modal: true, _ =>
             {
@@ -161,6 +174,8 @@ internal sealed class PlayerApp : IDialogHost
     {
         ResizeTracker resize = ResizeTracker.Start();
         _driver.Start();
+        _driver.UseMediaKeys(SystemMedia.Open);
+        using SessionDriver driver = _driver;
 
         while (!_quit)
         {
@@ -297,7 +312,7 @@ internal sealed class PlayerApp : IDialogHost
         {
             StartRequest.PlayFile file => () => _session.LoadTune(file.Path, file.Subtune),
             StartRequest.BrowseFolder folder => () =>
-                FileBrowser.BrowseForSid(folder.Path, highlight: null, this) is string picked ? _session.LoadTune(picked) : null,
+                FileBrowser.BrowseForSid(folder.Path, highlight: null, this, _session) is string picked ? _session.LoadTune(picked) : null,
             StartRequest.Resume when _session.Config.ResumeLastTune && _session.Config.LastSidFile is string last && File.Exists(last) =>
                 () => _session.Reopen(last, _session.Config.LastSubtune),
             _ => null,
@@ -592,6 +607,9 @@ internal sealed class PlayerApp : IDialogHost
         long renderGeneration = _session.RenderGeneration;
         try
         {
+            if (_driver.RunMedia(out Exception? failed) is string done)
+                _meanwhile.Add(done);
+            _meanwhileError ??= failed;
             if (_session.Poll() is string message)
                 _meanwhile.Add(message);
         }
@@ -679,11 +697,17 @@ internal sealed class PlayerApp : IDialogHost
             "  " + FileBrowser.BrowseMode.Folder("", allowClear: true).LongHelp,
             "  / filters the folder: each word typed must occur in a name. Backspace edits,",
             "  Esc drops the filter, Enter opens the entry. The browser starts on the tune",
-            "  playing, and going up lands on the folder just left.",
+            "  playing, and going up lands on the folder just left. G changes between any",
+            "  folder and the HVSC collection; each keeps its place. Titles and authors show",
+            "  for every tune, song lengths and STIL notes for those of the collection.",
             string.Empty,
             "Configuration screen",
             string.Empty,
             "  " + ConfigScreen.HelpLine,
+            string.Empty,
+            "Voices",
+            string.Empty,
+            "  " + VoiceScreen.HelpLine,
             string.Empty,
             "Text screens: this help, I and L",
             string.Empty,

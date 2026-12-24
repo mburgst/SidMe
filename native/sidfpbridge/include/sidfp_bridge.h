@@ -157,9 +157,9 @@ typedef struct SidFpSettings
 #define SIDFP_RESULT_EXCEPTION (-200)
 
 // ABI handshake. Bumped whenever a struct passed across this boundary changes
-// shape. The managed side checks it once at startup so a stale bridge DLL next
+// shape or an export is added. The managed side checks it once at startup so a stale bridge DLL next
 // to the executable fails loudly instead of reading past the end of a struct.
-#define SIDFP_ABI_VERSION 9
+#define SIDFP_ABI_VERSION 10
 
 SIDFP_API int32_t sidfp_abi_version(void);
 
@@ -219,6 +219,14 @@ SIDFP_API int32_t sidfp_cache_set_playback(SidFpHandle handle, int32_t enabled);
 // the render is complete, was cancelled, or is for a length that ends before the
 // live position.
 SIDFP_API int32_t sidfp_cache_take_over(SidFpHandle handle);
+
+// Mutes voices, in the live emulation and in every cache render started after it.
+// Four bits for each SID chip, the first chip's lowest: voices 1 to 3, then the
+// samples played through the volume register. A voice falls silent, and comes
+// back, with its next note. Loading a tune turns every voice on again; subtune
+// and settings changes keep the mask. A cache that is playing goes on until a new
+// render with the changed voices has reached the position.
+SIDFP_API int32_t sidfp_set_muted_voices(SidFpHandle handle, uint32_t mask);
 
 // miniaudio's name for the backend the output device was last opened on, for
 // display: "WASAPI", "PulseAudio", "ALSA", ... "Null" when no audio device could

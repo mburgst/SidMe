@@ -10,6 +10,13 @@ public sealed class AppConfiguration
     public string? LastSidFile { get; set; }
     public string? HvscRootFolder { get; set; } = AppConfigStore.DefaultHvscRootFolder;
 
+    /// <summary>Whether the browser shows the collection, from its root down, rather than any folder.</summary>
+    public bool BrowseHvsc { get; set; }
+
+    /// <summary>Where each of the browser's two views was last.</summary>
+    public string? FilesFolder { get; set; }
+    public string? HvscFolder { get; set; }
+
     /// <summary>
     /// At its HVSC song length a song moves on to the next subtune, then the next
     /// file in its folder. On unless the user turned it off with A; an older

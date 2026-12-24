@@ -36,6 +36,10 @@ namespace sidfp::detail
     /// tune resets the chips after the builder has configured them. Call after each.
     void applyAfterSidReset(sidbuilder* builder, const SidFpSettings& settings);
 
+    /// Mutes the voices of <paramref name="mask"/>, see sidfp_set_muted_voices, and
+    /// turns the others on. Call after every load: that installs fresh chips.
+    void applyMutedVoices(sidplayfp& engine, uint32_t mask);
+
     /// The SidConfig both engines are configured with.
     SidConfig makeSidConfig(const SidFpSettings& settings, int sampleRate, sidbuilder* builder);
 

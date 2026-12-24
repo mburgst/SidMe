@@ -133,6 +133,72 @@ internal static class GuiChecks
             return down && order && player.PlaysFromCache && at is >= 19.5 and < 22 && player.Length == 30;
         }, "60 % and then 70 %, shuffled folder, about 20 s into the 30 s song, from the cache");
 
+        r.Check("the browser's two views keep their folders, and a tune in the collection shows its length in both", () =>
+            headless.Dispatch(async () =>
+            {
+                string outside = Path.Combine(env.Scratch, "outside");
+                Directory.CreateDirectory(outside);
+                File.Copy(tunes[0], Path.Combine(outside, "Copy.sid"), overwrite: true);
+                (PlayerViewModel player, MainWindow window) = Open(new StartRequest.PlayFile(tunes[0], 0));
+                using PlayerSession session = player.Session;
+                LibraryViewModel library = player.Library;
+
+                async Task<string> Facts(string name)
+                {
+                    LibraryEntry? entry = null;
+                    for (int i = 0; i < 100 && string.IsNullOrEmpty(entry?.Facts); i++)
+                    {
+                        await Task.Delay(20);
+                        entry = library.Entries.FirstOrDefault(e => e.Name == name);
+                    }
+                    return entry?.Facts ?? "none";
+                }
+
+                string files = await Facts("A.sid");
+                library.PathText = outside;
+                library.OpenTyped();
+                string copy = await Facts("Copy.sid");
+                Press(window, PhysicalKey.G);
+                bool inside = library.IsHvsc && library.PathText == "/MUSICIANS/T";
+                string hvsc = await Facts("A.sid");
+                library.Up();
+                library.Up();
+                library.Up();
+                bool top = library.IsHvsc && library.PathText == "/";
+                library.PathText = "/MUSICIANS";
+                library.OpenTyped();
+                bool typed = library.PathText == "/MUSICIANS";
+                Press(window, PhysicalKey.G);
+                bool back = library.IsFiles && library.PathText == outside;
+                Press(window, PhysicalKey.G);
+                bool kept = library.PathText == "/MUSICIANS";
+                Console.WriteLine($"          files '{files}', copy outside '{copy}', HVSC '{hvsc}'; {(inside, top, typed, back, kept)}");
+                window.Close();
+                return files == "0:30  2 songs" && copy == "2 songs" && hvsc == files && inside && top && typed && back && kept;
+            }, CancellationToken.None).GetAwaiter().GetResult(),
+            "0:30 inside the collection from either view, no length outside; G returns to where each view was");
+
+        Check("the voice buttons mute and bring back, and the next tune has all voices", () =>
+        {
+            (PlayerViewModel player, MainWindow window) = Open(new StartRequest.PlayFile(tunes[0], 0));
+            using PlayerSession session = player.Session;
+            bool four = player.Voices.Count == 4 && player.Voices.All(voice => voice.IsOn);
+            player.ToggleVoice(player.Voices[1].Voice);
+            bool muted = !player.Voices[1].IsOn && player.AnyMuted && player.State.Contains("muted: voice 2", StringComparison.Ordinal);
+            player.SoloVoice(player.Voices[0].Voice);
+            bool solo = player.Voices[0].IsOn && player.Voices.Count(voice => voice.IsOn) == 1;
+            Press(window, PhysicalKey.N);
+            bool kept = player.Voices.Count(voice => voice.IsOn) == 1;
+            Press(window, PhysicalKey.U);
+            bool all = !player.AnyMuted;
+            player.ToggleVoice(player.Voices[2].Voice);
+            Press(window, PhysicalKey.PageDown);
+            bool fresh = player.Voices.All(voice => voice.IsOn);
+            Console.WriteLine($"          {(four, muted, solo, kept, all, fresh)}");
+            window.Close();
+            return four && muted && solo && kept && all && fresh;
+        }, "one muted, one alone, kept by the next subtune, U and the next file turn all on");
+
         Check("emulation settings change nothing before Apply, and Revert takes them back", () =>
         {
             (PlayerViewModel player, MainWindow window) = Open(new StartRequest.Nothing());

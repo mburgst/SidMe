@@ -42,6 +42,11 @@ namespace sidfp::detail
     // after every chunk. Below it the thread pauses only when a caller waits.
     constexpr size_t PcmYieldLead = 2 * PcmPrimeSamples;
 
+    // How far ahead the engine runs once voices have been muted for a tune: a
+    // change is heard only when what was rendered before it has played out, more
+    // than a second with the ring full. As much as playback starts with.
+    constexpr size_t PcmVoiceLead = PcmPrimeSamples;
+
     // What libsidplayfp's romBank<N>::set copies out of each ROM pointer.
     constexpr size_t KernalRomBytes = 0x2000;
     constexpr size_t BasicRomBytes = 0x2000;

@@ -13,6 +13,9 @@ or in the terminal. Both are thin front ends to the same core.
 - PSID and RSID up to version 5, several SID chips, FM OPL tunes
 - [HVSC](https://www.hvsc.c64.org/): song lengths, STIL texts, and a search over title, author, year and STIL
 - Everything the SID file says, the memory its data occupies, and the music routine it was written with
+- A file browser for any folder and one for the HVSC collection, side by side, with title, author, year, length and STIL in the list
+- Voices muted or played alone, with one click or key
+- Media keys, whichever window has the focus (Windows and Linux)
 - Favourites, recently played tunes, and drag and drop
 - Auto-advance, folder and HVSC shuffle, seeking, export to WAV
 - Every emulation option adjustable: C64 and SID model, filter curves, combined waveforms, DAC, noise
@@ -128,6 +131,7 @@ and the digits are the terminal's only.
 
 ```text
 B/O        browse and load a .sid file; starts on the tune playing, / filters the folder
+G          the browser's other view: files or the HVSC collection
 F or /     find a tune in HVSC by title, author, year or STIL text
 V          make the tune a favourite, or no longer
 T          favourites, and the tunes played last
@@ -140,6 +144,7 @@ A          auto-advance on / off
 Z          play order: folder, loop folder, shuffle folder, shuffle all of HVSC
 +/-        volume, saved with the settings a second after the last change
 K          write the tune to a WAV
+U          voices: mute them or play one alone (in the window: all on again)
 M          toggle playback source between live emulation and the PCM cache
 ←/→        seek 5 s within the PCM cache, rendering it again if it was cancelled
 ↑/↓        seek 30 s within the PCM cache
@@ -158,6 +163,26 @@ on where you left off; `--no-resume` skips that for one start, and
 `"ResumeLastTune": false` in `settings.json` for good. A file on the command line
 plays at once and a folder opens in the browser, which also makes both players
 work with "Open with" and as a file association.
+
+The browser has two views, and each remembers its folder: Files shows any folder
+of the computer, HVSC the collection from its root down. `G` changes over. Both
+list a tune's title, author and year. In a folder inside the collection the
+song length and a mark for a STIL entry come with them, in either view.
+In the window the path above the list can be typed.
+
+`U` in the terminal, or the buttons 1, 2, 3 and Digi under the transport in the
+window, mute a voice; Digi is the samples played through the volume register.
+Shift-click or a right click, `S` in the terminal, plays one voice alone. A voice
+falls silent with its next note. The live emulation then runs half a second
+ahead instead of more than one, so a change is heard soon; an underrun makes that
+longer again. The PCM cache is rendered anew: while it plays, the old one goes
+on until the new one has reached the position. The next tune starts with all
+voices, and a WAV written with voices muted says so in its name.
+
+The media keys pause, stop and step through the files, also while another window
+has the focus, and the system's media panel shows title and author. On Windows
+that is the system's media controls, on Linux MPRIS on the session bus. macOS has
+neither here.
 
 The search takes any words in any order: `hubbard 1985-1986`, `turrican 2` (which
 also finds "Turrican II"), `stil:jarre`. `title:`, `author:` and `stil:` look in
@@ -380,7 +405,7 @@ checks `Avalonia.Headless`.
 SidMe is free software under the GNU General Public License, version 2 or (at
 your option) any later version: [LICENSE](LICENSE), `GPL-2.0-or-later`. It links
 libsidplayfp and libresidfp, which are under the same terms; miniaudio is public
-domain or MIT-0, and Avalonia MIT. The names of the
+domain or MIT-0, Avalonia and Tmds.DBus.Protocol MIT. The names of the
 music routines come from the signature list of
 [SIDId](https://github.com/cadaver/sidid) by Cadaver and its contributors,
 used as data under its [licence](third-party/sidid/readme.txt). The Commodore ROMs are not part of this repository or its

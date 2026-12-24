@@ -308,6 +308,95 @@ internal static class CacheChecks
             return ok;
         }, "a 1 s render on ReSIDfp and on SIDLite each peaks above 1000 and is not constant");
 
+        r.Check("a render leaves out exactly the muted voices", () =>
+        {
+            string tune = Path.Combine(env.Scratch, "voices.sid");
+            File.WriteAllBytes(tune, Fixtures.ThreeVoicePsid());
+            using var player = new SidPlayer(env.Roms);
+            player.LoadSidFile(tune);
+            bool ok = true;
+            foreach (uint mask in new uint[] { 0, 0b001, 0b110, 0b111 })
+            {
+                player.SetMutedVoices(mask);
+                string wav = Path.Combine(env.Scratch, $"voices-{mask}.wav");
+                player.StartCacheRender(TimeSpan.FromSeconds(2), wav);
+                if (!Fixtures.WaitForCache(player, TimeSpan.FromSeconds(60)).Complete)
+                    return false;
+                short[] left = [.. Fixtures.WavSamples(wav).Where((_, i) => i % 2 == 0).Skip(48_000)];
+                double[] levels = [.. Enumerable.Range(0, 3).Select(voice => Level(left, 0x1000 * (1 << voice) * 985248.0 / (1 << 24)))];
+                Console.WriteLine($"          muted {mask:b3}: voices at {string.Join(", ", levels.Select(level => level.ToString("0")))}");
+                for (int voice = 0; voice < 3; voice++)
+                    ok &= (mask >> voice & 1) == 0 ? levels[voice] > 1000 : levels[voice] < 200;
+            }
+            return ok;
+
+            // The strength of one frequency, by its Fourier term over the last second.
+            static double Level(short[] samples, double frequency)
+            {
+                double re = 0, im = 0;
+                for (int i = 0; i < samples.Length; i++)
+                {
+                    double angle = 2 * Math.PI * frequency * i / 48_000;
+                    re += samples[i] * Math.Cos(angle);
+                    im += samples[i] * Math.Sin(angle);
+                }
+                return 2 * Math.Sqrt(re * re + im * im) / samples.Length;
+            }
+        }, "with none, voice 1, voices 2 and 3, and all three muted, each frequency is there or gone");
+
+        r.Check("muting is heard soon in live playback, and in cache playback without a break", () =>
+        {
+            string tune = Path.Combine(env.Scratch, "voices-live.sid");
+            File.WriteAllBytes(tune, Fixtures.ThreeVoicePsid());
+            using var session = new PlayerSession(new SidPlayer(env.Roms), new AppConfiguration { AutoAdvance = false }, env.Roms);
+            session.LoadTune(tune);
+            SidPlayer player = session.Player;
+            Thread.Sleep(1500);
+
+            double Until(bool silent)
+            {
+                var watch = System.Diagnostics.Stopwatch.StartNew();
+                while (watch.Elapsed < TimeSpan.FromSeconds(30) && player.AudioDebug.OutputPeak < 200 != silent)
+                    Thread.Sleep(5);
+                return watch.Elapsed.TotalSeconds;
+            }
+
+            VoiceSet all = session.Voices, none = all with { Muted = 0xF };
+            session.SetVoices(none);
+            double first = Until(silent: true);
+            session.SetVoices(all);
+            double second = Until(silent: false);
+
+            Fixtures.WaitWhileRendering(player, TimeSpan.FromSeconds(60));
+            session.Seek(TimeSpan.FromSeconds(5) - player.CurrentTime);
+            TimeSpan before = player.CurrentTime;
+            // Two changes at once: the second must not cut off what plays.
+            session.SetVoices(all with { Muted = 1 });
+            session.SetVoices(none);
+            bool playsOn = player.IsPlaying && player.CacheInfo.PlayingFromCache && player.AudioDebug.OutputPeak >= 0 && player.CurrentTime >= before;
+            double cached = Until(silent: true);
+            TimeSpan after = player.CurrentTime;
+            Console.WriteLine($"          live {first:0.00} s and {second:0.00} s, cache {cached:0.00} s; clock {before.TotalSeconds:0.0} to {after.TotalSeconds:0.0} s, {player.AudioDebug.Underruns} underruns");
+            return first < 3 && second < 2 && cached < 30 && playsOn && player.IsPlaying && player.CacheInfo.PlayingFromCache
+                && after >= before && after < before + TimeSpan.FromSeconds(cached + 2);
+        }, "the level falls and returns, and the cache's clock runs on from the same place");
+
+        r.Check("voices are named, played alone and written to a file of their own", () =>
+        {
+            var one = new VoiceSet(1, 0);
+            var two = new VoiceSet(2, 0);
+            Voice second = new(0, 1);
+            VoiceSet solo = one.Solo(second);
+            SidTuneInfo info = SidTuneInfo.Empty with { CurrentSong = 1 };
+            string name = Path.GetFileName(CacheFiles.WavPathFor("a.sid", info, "x", solo));
+            string pair = Path.GetFileName(CacheFiles.WavPathFor("a.sid", info, "x", two.Solo(new Voice(1, 3))));
+            Console.WriteLine($"          {solo.Describe()} {name} {pair} {two.Toggle(new Voice(1, 0)).Describe()}");
+            return solo.Muted == 0b1101 && solo.Solo(second) == one && one.Toggle(second).Toggle(second) == one
+                && solo.Describe() == "Only voice 2 plays." && two.Toggle(new Voice(1, 0)).Describe() == "Muted: SID 2 voice 1."
+                && name.EndsWith("_voices-2.wav", StringComparison.Ordinal) && pair.EndsWith("_voices-2.s.wav", StringComparison.Ordinal)
+                && Path.GetFileName(CacheFiles.WavPathFor("a.sid", info, "x")) == Path.GetFileName(CacheFiles.WavPathFor("a.sid", info, "x", one));
+        }, "solo twice is all again; the file name says which voices are in it");
+
         r.Check("an absurd render length is clamped instead of attempting a huge allocation", () =>
         {
             using var player = new SidPlayer(env.Roms);

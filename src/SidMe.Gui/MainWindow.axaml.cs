@@ -41,9 +41,11 @@ internal sealed partial class MainWindow : Window
             new("A", "auto-advance on / off", [Key.A], _ => player.ToggleAutoAdvance()),
             new("Z", "next play order", [Key.Z], _ => player.CyclePlayOrder()),
             new("M", "play from the live emulation or the PCM cache", [Key.M], _ => player.ToggleSource()),
+            new("U", "every voice on again; the buttons mute them", [Key.U], _ => player.AllVoices()),
             new("K", "write the song to a WAV file", [Key.K], _ => player.ExportWav()),
             new("X", "cancel a running cache render or WAV export", [Key.X], _ => player.CancelRender()),
             new("B / O", "choose a folder of tunes", [Key.B, Key.O], _ => OnOpenFolder(null, new RoutedEventArgs())),
+            new("G", "browse files / browse HVSC", [Key.G], _ => { LibraryTabs.SelectedIndex = 0; ShowView(!player.Library.IsHvsc); }),
             new("F or /", "find a tune in HVSC", [Key.F, Key.Divide, Key.OemQuestion], _ => FocusSearch()),
             new("V", "make the tune a favourite, or no longer", [Key.V], _ => player.ToggleFavourite()),
             new("T", "favourites, and the tunes played last beside them", [Key.T], _ => LibraryTabs.SelectedIndex = LibraryTabs.SelectedIndex == 2 ? 3 : 2),
@@ -63,8 +65,12 @@ internal sealed partial class MainWindow : Window
         PositionSlider.AddHandler(PointerPressedEvent, OnScrubStart, RoutingStrategies.Tunnel);
         PositionSlider.AddHandler(PointerReleasedEvent, OnScrubEnd, RoutingStrategies.Tunnel, handledEventsToo: true);
         PositionSlider.AddHandler(PointerCaptureLostEvent, (_, _) => player.IsScrubbing = false, RoutingStrategies.Direct | RoutingStrategies.Bubble, handledEventsToo: true);
+        AddHandler(PointerPressedEvent, (_, e) => _soloClick = (e.KeyModifiers & KeyModifiers.Shift) != 0, RoutingStrategies.Tunnel);
         AddHandler(DragDrop.DragOverEvent, (_, e) => e.DragEffects = e.DataTransfer.Contains(DataFormat.File) ? DragDropEffects.Copy : DragDropEffects.None);
         AddHandler(DragDrop.DropEvent, OnDrop);
+
+        // A long path shows its end, the folder itself.
+        PathBox.TextChanged += (_, _) => { if (!PathBox.IsFocused) PathBox.CaretIndex = PathBox.Text?.Length ?? 0; };
 
         _timer.Tick += (_, _) => player.Tick();
         Opened += (_, _) =>
@@ -101,6 +107,16 @@ internal sealed partial class MainWindow : Window
 
         if (inText)
         {
+            if (ReferenceEquals(source, PathBox))
+            {
+                if (e.Key == Key.Enter)
+                {
+                    _player.Library.OpenTyped();
+                    e.Handled = true;
+                }
+                return;
+            }
+
             // Down goes from a filter to its results.
             ListBox results = ReferenceEquals(source, SearchBox) ? SearchList : FolderList;
             if (e.Key is Key.Down or Key.Enter && results.ItemCount > 0)
@@ -166,6 +182,23 @@ internal sealed partial class MainWindow : Window
             _player.Library.Activate(entry);
     }
 
+    private void OnShowFiles(object? sender, RoutedEventArgs e) => ShowView(hvsc: false);
+    private void OnShowHvsc(object? sender, RoutedEventArgs e) => ShowView(hvsc: true);
+
+    private async void ShowView(bool hvsc)
+    {
+        if (!_player.Library.Show(hvsc))
+        {
+            // No collection yet: the button asks for it.
+            if (await PickFolder("Choose the HVSC folder, usually C64Music", _player.Session.HvscBrowserStart) is string folder)
+            {
+                _player.SetHvscRoot(folder);
+                _player.Library.Show(hvsc);
+            }
+        }
+        _player.Library.ViewShown();
+    }
+
     private void OnUp(object? sender, RoutedEventArgs e) => _player.Library.Up();
 
     private async void OnOpenFolder(object? sender, RoutedEventArgs e)
@@ -219,6 +252,31 @@ internal sealed partial class MainWindow : Window
 
     private void OnTogglePlay(object? sender, RoutedEventArgs e) => _player.TogglePlay();
     private void OnToggleFavourite(object? sender, RoutedEventArgs e) => _player.ToggleFavourite();
+    private bool _soloClick;
+
+    // The button has flipped by itself; the session's answer brings new buttons.
+    private void OnVoice(object? sender, RoutedEventArgs e)
+    {
+        if ((sender as Control)?.DataContext is VoiceButton button)
+        {
+            if (_soloClick)
+                _player.SoloVoice(button.Voice);
+            else
+                _player.ToggleVoice(button.Voice);
+        }
+        _soloClick = false;
+    }
+
+    private void OnVoicePressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (e.GetCurrentPoint(this).Properties.IsRightButtonPressed && (sender as Control)?.DataContext is VoiceButton button)
+        {
+            _player.SoloVoice(button.Voice);
+            e.Handled = true;
+        }
+    }
+
+    private void OnAllVoices(object? sender, RoutedEventArgs e) => _player.AllVoices();
     private void OnStop(object? sender, RoutedEventArgs e) => _player.Stop();
     private void OnNextFile(object? sender, RoutedEventArgs e) => _player.NextFile();
     private void OnPreviousFile(object? sender, RoutedEventArgs e) => _player.PreviousFile();

@@ -21,7 +21,7 @@ internal sealed record FoundTune(string Path, string Title, string Author, strin
 internal sealed class TuneIndex
 {
     private const int FormatVersion = 1;
-    private const int HeaderLength = 0x76;
+    internal const int HeaderLength = 0x76;
     private const int BlockSize = 5000;
 
     // A tune's texts as they are searched, best first: a hit in the title or the
@@ -254,7 +254,8 @@ internal sealed class TuneIndex
         var options = new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = cancel };
         Parallel.For(0, tunes.Length, options, () => new byte[HeaderLength], (i, _, header) =>
         {
-            tunes[i] = ReadHeader(root, paths[first + i], header);
+            string path = paths[first + i];
+            tunes[i] = ReadHeader(path, Path.Combine(root, path.TrimStart('/').Replace('/', Path.DirectorySeparatorChar)), header);
             int read = Interlocked.Increment(ref done);
             if (read % 100 == 0)
                 progress?.Invoke((double)(first + read) / paths.Count);
@@ -263,12 +264,12 @@ internal sealed class TuneIndex
         return tunes;
     }
 
-    private static FoundTune ReadHeader(string root, string path, byte[] header)
+    /// <param name="path">What the tune is listed as.</param>
+    internal static FoundTune ReadHeader(string path, string fileName, byte[] header)
     {
         try
         {
-            using var file = new FileStream(Path.Combine(root, path.TrimStart('/').Replace('/', Path.DirectorySeparatorChar)),
-                FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, bufferSize: 0);
+            using var file = new FileStream(fileName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, bufferSize: 0);
             if (file.ReadAtLeast(header, HeaderLength, throwOnEndOfStream: false) == HeaderLength && header.AsSpan(1).StartsWith("SID"u8))
                 return new FoundTune(path, Text(header, 0x16), Text(header, 0x36), Text(header, 0x56));
         }

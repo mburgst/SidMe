@@ -75,7 +75,11 @@
         <PathIcon Data="{StaticResource FolderIcon}" IsVisible="{Binding IsFolder}" Foreground="{StaticResource Soft}" Width="14" Height="14" />
         <PathIcon Data="{StaticResource NoteIcon}" IsVisible="{Binding !IsFolder}" Foreground="{StaticResource AccentText}" Width="14" Height="14" />
         <StackPanel Grid.Column="1">
-          <TextBlock Text="{Binding Name}" Classes.current="{Binding IsCurrent}" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Path}" />
+          <DockPanel>
+            <TextBlock DockPanel.Dock="Right" Text="{Binding Facts}" Classes="soft" FontFeatures="tnum" Margin="8,0,0,0" VerticalAlignment="Center"
+                       ToolTip.Tip="The first song's length, the number of songs, and STIL for a tune with notes there" />
+            <TextBlock Text="{Binding Name}" Classes.current="{Binding IsCurrent}" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Path}" />
+          </DockPanel>
           <TextBlock Text="{Binding Detail}" IsVisible="{Binding HasDetail}" Classes="soft" TextTrimming="CharacterEllipsis" />
         </StackPanel>
       </Grid>
@@ -100,16 +104,22 @@
                 <Setter Property="Padding" Value="7,0" />
               </Style>
             </TabControl.Styles>
-            <TabItem Header="Folder">
-              <Grid RowDefinitions="Auto,Auto,*" RowSpacing="8" Margin="0,8,0,0">
-                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="6">
+            <TabItem Header="Browse">
+              <Grid RowDefinitions="Auto,Auto,Auto,*" RowSpacing="8" Margin="0,8,0,0">
+                <UniformGrid Columns="2">
+                  <ToggleButton Content="Files" Click="OnShowFiles" IsChecked="{Binding Library.IsFiles, Mode=OneWay}" HorizontalAlignment="Stretch"
+                                HorizontalContentAlignment="Center" CornerRadius="4,0,0,4" ToolTip.Tip="Any folder of this computer (G changes over)" />
+                  <ToggleButton Content="HVSC" Click="OnShowHvsc" IsChecked="{Binding Library.IsHvsc, Mode=OneWay}" HorizontalAlignment="Stretch"
+                                HorizontalContentAlignment="Center" CornerRadius="0,4,4,0" ToolTip.Tip="The High Voltage SID Collection (G changes over)" />
+                </UniformGrid>
+                <Grid Grid.Row="1" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="6">
                   <Button Content="Up" Click="OnUp" ToolTip.Tip="The folder above" />
-                  <TextBlock Grid.Column="1" Text="{Binding Library.Folder}" Classes="soft" VerticalAlignment="Center"
-                             TextTrimming="PrefixCharacterEllipsis" ToolTip.Tip="{Binding Library.Folder}" />
+                  <TextBox x:Name="PathBox" Grid.Column="1" Text="{Binding Library.PathText}" ToolTip.Tip="{Binding Library.Folder}"
+                           AutomationProperties.Name="Folder" />
                   <Button Grid.Column="2" Content="Open…" Click="OnOpenFolder" ToolTip.Tip="Choose a folder (B)" />
                 </Grid>
-                <TextBox x:Name="FilterBox" Grid.Row="1" Text="{Binding Library.Filter}" PlaceholderText="Filter this folder" />
-                <ListBox x:Name="FolderList" Grid.Row="2" ItemsSource="{Binding Library.Entries}" Background="Transparent"
+                <TextBox x:Name="FilterBox" Grid.Row="2" Text="{Binding Library.Filter}" PlaceholderText="Filter this folder" />
+                <ListBox x:Name="FolderList" Grid.Row="3" ItemsSource="{Binding Library.Entries}" Background="Transparent"
                          DoubleTapped="OnEntryActivated" />
               </Grid>
             </TabItem>
@@ -201,6 +211,23 @@
                   <TextBlock Text="{Binding Volume, StringFormat={}{0:0} %}" Width="46" VerticalAlignment="Center" FontFeatures="tnum" />
                 </StackPanel>
               </Grid>
+
+              <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding HasTune}">
+                <TextBlock Text="Voices" Classes="soft" VerticalAlignment="Center" />
+                <ItemsControl ItemsSource="{Binding Voices}">
+                  <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate><StackPanel Orientation="Horizontal" Spacing="4" /></ItemsPanelTemplate>
+                  </ItemsControl.ItemsPanel>
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate DataType="gui:VoiceButton">
+                      <ToggleButton Content="{Binding Label}" IsChecked="{Binding IsOn, Mode=OneWay}" ToolTip.Tip="{Binding Tip}" Focusable="False"
+                                    MinWidth="36" Padding="8,3" HorizontalContentAlignment="Center" AutomationProperties.Name="{Binding Tip}"
+                                    Click="OnVoice" PointerPressed="OnVoicePressed" />
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+                <Button Content="All on" Click="OnAllVoices" Focusable="False" Padding="8,3" IsVisible="{Binding AnyMuted}" ToolTip.Tip="Every voice again (U)" />
+              </StackPanel>
 
               <WrapPanel ItemSpacing="10" LineSpacing="8">
                 <CheckBox Content="Auto-advance" IsChecked="{Binding AutoAdvance}" Focusable="False"

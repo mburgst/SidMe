@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using SidMe.Media;
 using SidMe.Model;
 
 namespace SidMe.App;
@@ -7,7 +9,7 @@ namespace SidMe.App;
 /// status line: what a user interface needs between its keys or buttons and the
 /// <see cref="PlayerSession"/>. It draws nothing and has no thread of its own.
 /// </summary>
-internal sealed class SessionDriver(PlayerSession session, StatusLine status)
+internal sealed class SessionDriver(PlayerSession session, StatusLine status) : IDisposable
 {
     private readonly CacheRenderWatcher _renders = new();
 
@@ -30,6 +32,72 @@ internal sealed class SessionDriver(PlayerSession session, StatusLine status)
     {
         _renders.Reset(session.Player.CacheInfo);
         Hvsc.HvscDatabaseIndex.PrewarmInBackground(session.Config.HvscRootFolder);
+    }
+
+    // ---- the media keys ----------------------------------------------------
+
+    private readonly ConcurrentQueue<MediaCommand> _pressed = new();
+    private ISystemMedia? _media;
+    private NowPlaying _shown = NowPlaying.Nothing;
+
+    /// <summary>
+    /// Joins the system's media controls. Their commands wait for the next
+    /// <see cref="WatchPlayback"/>, which runs them where all others run.
+    /// </summary>
+    public void UseMediaKeys(Func<Action<MediaCommand>, ISystemMedia?> open) => _media ??= open(_pressed.Enqueue);
+
+    public void Dispose()
+    {
+        _media?.Dispose();
+        _media = null;
+    }
+
+    /// <summary>
+    /// For a dialog's wait, which keeps messages for later: runs what the media keys
+    /// asked for, shows the system what plays, and returns what there is to say.
+    /// </summary>
+    public string? RunMedia(out Exception? failure)
+    {
+        bool ran = RunMediaCommands();
+        ShowMedia();
+        failure = ran ? status.Error : null;
+        return ran ? status.Message : null;
+    }
+
+    private bool RunMediaCommands()
+    {
+        bool ran = false;
+        while (_pressed.TryDequeue(out MediaCommand command))
+        {
+            bool playing = session.Player.IsPlaying;
+            if (command == MediaCommand.Play && playing || command is MediaCommand.Pause or MediaCommand.Stop && !playing)
+                continue;
+            ran = true;
+            Run(() => command switch
+            {
+                MediaCommand.Next => session.StepFile(+1),
+                MediaCommand.Previous => session.StepFile(-1),
+                MediaCommand.Stop => session.Stop(),
+                _ => session.TogglePlay(),
+            }, needsTune: command is not (MediaCommand.Next or MediaCommand.Previous));
+        }
+        return ran;
+    }
+
+    private void ShowMedia()
+    {
+        if (_media is null)
+            return;
+        SidTuneInfo info = session.Player.CurrentInfo;
+        NowPlaying now = !session.HasTune ? NowPlaying.Nothing : new NowPlaying(true, session.Player.IsPlaying,
+            Known(info.Title) ?? Path.GetFileNameWithoutExtension(session.CurrentFile) ?? "SidMe",
+            Known(info.Author) ?? string.Empty, session.CurrentSongLength ?? TimeSpan.Zero);
+        if (now != _shown)
+            _media.Show(_shown = now);
+        _media.At(session.Player.CurrentTime);
+
+        // The interop layer makes "-" of an empty header field.
+        static string? Known(string text) => string.IsNullOrWhiteSpace(text) || text == "-" ? null : text;
     }
 
     /// <summary>Runs one command and shows its result, or its failure, as the status.</summary>
@@ -74,6 +142,18 @@ internal sealed class SessionDriver(PlayerSession session, StatusLine status)
     /// length, a cache that ran out, an engine that failed. True when the status changed.
     /// </summary>
     public bool WatchPlayback()
+    {
+        if (RunMediaCommands())
+        {
+            ShowMedia();
+            return true;
+        }
+        bool changed = PollPlayback();
+        ShowMedia();
+        return changed;
+    }
+
+    private bool PollPlayback()
     {
         long renderGeneration = session.RenderGeneration;
         Exception? commandError = _commandResultFresh ? status.Error : null;

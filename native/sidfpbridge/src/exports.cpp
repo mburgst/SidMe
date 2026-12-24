@@ -233,6 +233,11 @@ SIDFP_API int32_t sidfp_cache_take_over(SidFpHandle handle)
     return callResult(handle, [&](SidFpPlayer& p) { return p.takeOverCache(); });
 }
 
+SIDFP_API int32_t sidfp_set_muted_voices(SidFpHandle handle, uint32_t mask)
+{
+    return callResult(handle, [&](SidFpPlayer& p) { return p.setMutedVoices(mask); });
+}
+
 SIDFP_API const char* sidfp_audio_backend(SidFpHandle handle)
 {
     return call<const char*>(handle, "none", "none",

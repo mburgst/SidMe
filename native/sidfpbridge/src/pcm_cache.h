@@ -24,6 +24,7 @@ namespace sidfp::detail
         RomImages roms;
         SidFpSettings settings{};
         unsigned int subtune = 0;
+        uint32_t mutedVoices = 0;
         uint32_t targetMs = 0;
         uint64_t totalSamples = 0;
         std::string wavPath;   // empty: render to memory only
@@ -46,6 +47,10 @@ namespace sidfp::detail
         /// cache already complete in memory only writes that cache out: the samples,
         /// the cursor and the playback source are left as they are, so an export
         /// neither renders the tune a second time nor interrupts cache playback.
+        ///
+        /// A job that differs from the cache only in its muted voices does not
+        /// interrupt playback either: the samples playing stay until the new ones
+        /// have passed the cursor.
         bool start(CacheRenderJob job);
 
         /// Stops a running render and waits for the worker to finish. Leaves
@@ -117,10 +122,16 @@ namespace sidfp::detail
             std::vector<uint8_t> sidData;
             SidFpSettings settings{};
             unsigned int subtune = 0;
+            uint32_t mutedVoices = 0;
             uint64_t totalSamples = 0;
         };
 
         bool sameSource(const CacheRenderJob& job) const;
+        bool sameButVoices(const CacheRenderJob& job) const;
+        /// Whether the new render may take over from previous_. Caller holds mutex_.
+        bool caughtUp() const;
+        /// The samples the cursor runs in. Caller holds mutex_.
+        const std::vector<int16_t>& active() const { return playPrevious_ && !caughtUp() ? previous_ : samples_; }
         bool startExport(CacheRenderJob job);
         bool spawn(void (PcmCache::*body)(CacheRenderJob), CacheRenderJob job);
 
@@ -140,6 +151,10 @@ namespace sidfp::detail
         // callback takes it in cache playback mode, so nothing slow happens under it.
         mutable std::mutex mutex_;
         std::vector<int16_t> samples_;
+        // What plays while a render with other voices muted catches up with the
+        // cursor, while playPrevious_ is set.
+        std::vector<int16_t> previous_;
+        bool playPrevious_ = false;
         uint64_t cursor_ = 0;
         uint64_t targetSamples_ = 0;
         uint32_t targetMs_ = 0;

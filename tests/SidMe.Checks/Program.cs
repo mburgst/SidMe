@@ -112,6 +112,7 @@ AppChecks.RunPlayerSession(runner, env);
 MalformedInputChecks.Run(runner, env);
 PlaybackChecks.Run(runner, env);
 CacheChecks.Run(runner, env);
+MediaChecks.Run(runner, env);
 GuiChecks.Run(runner, env);
 HvscChecks.RunHvscLookupSyntheticCollection(runner, env);
 HvscChecks.RunHvscDatabases(runner, env);
