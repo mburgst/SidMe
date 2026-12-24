@@ -8,6 +8,7 @@
 #include <stdexcept>
 #include <utility>
 
+#include <sidplayfp/builders/residfp.h>
 #include <sidplayfp/SidInfo.h>
 #include <sidplayfp/SidTune.h>
 #include <sidplayfp/SidTuneInfo.h>
@@ -666,16 +667,20 @@ namespace sidfp::detail
         /// on a busy machine, that the first tune had to wait for. Made here, while
         /// the program is still starting. A load that comes sooner waits for the
         /// rest of it inside the library.
+        ///
+        /// The builder is given no settings at all, not even the defaults: the
+        /// library keeps the 6581's filter range and capacitors once for the whole
+        /// process, and setting them here could undo what the user has chosen for
+        /// a tune that is already loading.
         void warmUpEmulation(int sampleRate)
         {
-            const SidFpSettings settings = defaultSettings();
             sidplayfp engine;   // outlives the builder, as in a cache render
-            const std::unique_ptr<sidbuilder> builder = createSidBuilder(settings);
+            ReSIDfpBuilder builder("warm-up");
             SidTune tune(silentTune().data(), static_cast<uint_least32_t>(silentTune().size()));
             if (!tune.getStatus())
                 return;
             tune.selectSong(0);
-            engine.config(makeSidConfig(settings, sampleRate, builder.get()));
+            engine.config(makeSidConfig(defaultSettings(), sampleRate, &builder));
             engine.load(&tune);
         }
     }
