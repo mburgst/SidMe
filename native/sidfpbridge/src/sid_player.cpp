@@ -117,7 +117,7 @@ namespace sidfp::detail
         // the live ring, and a callback in between played its stale audio.
         stopDevice();
         cache_.clear();
-        std::lock_guard<std::recursive_mutex> guard(mutex_);
+        const CallerLock guard(*this);
 
         resetRuntimeState();
         tuneLoaded_ = false;
@@ -167,7 +167,7 @@ namespace sidfp::detail
 
     int SidFpPlayer::getTuneInfo(SidFpTuneInfo* target)
     {
-        std::lock_guard<std::recursive_mutex> guard(mutex_);
+        const CallerLock guard(*this);
 
         if (target == nullptr)
             return fail("SidFpTuneInfo target was null.", -20);
@@ -188,7 +188,7 @@ namespace sidfp::detail
     int SidFpPlayer::play()
     {
         {
-            std::lock_guard<std::recursive_mutex> guard(mutex_);
+            const CallerLock guard(*this);
 
             if (!tune_ || !tuneLoaded_)
                 return fail("No SID tune is loaded.", -30);
@@ -263,7 +263,7 @@ namespace sidfp::detail
     int SidFpPlayer::stop()
     {
         stopDevice();
-        std::lock_guard<std::recursive_mutex> guard(mutex_);
+        const CallerLock guard(*this);
         clearQueue();
         cache_.setPlayback(false);
         cache_.rewind();
@@ -280,7 +280,7 @@ namespace sidfp::detail
         // The device first, as in loadMemory.
         stopDevice();
         cache_.clear();
-        std::lock_guard<std::recursive_mutex> guard(mutex_);
+        const CallerLock guard(*this);
 
         if (!tune_ || !tuneLoaded_)
             return fail("No SID tune is loaded.", -50);
@@ -341,7 +341,7 @@ namespace sidfp::detail
         if (target == nullptr)
             return fail("SidFpSettings target was null.", -70);
 
-        std::lock_guard<std::recursive_mutex> guard(mutex_);
+        const CallerLock guard(*this);
         *target = settings_;
         return 0;
     }
@@ -357,7 +357,7 @@ namespace sidfp::detail
         stopDevice();
         cache_.clear();
 
-        std::lock_guard<std::recursive_mutex> guard(mutex_);
+        const CallerLock guard(*this);
         settings_ = normalizeSettings(*source);
         clearQueue();
 
@@ -390,7 +390,7 @@ namespace sidfp::detail
         job.wavPath = wavPath != nullptr ? wavPath : "";
 
         {
-            std::lock_guard<std::recursive_mutex> guard(mutex_);
+            const CallerLock guard(*this);
             if (!tune_ || !tuneLoaded_ || currentSidData_.empty())
                 return fail("No SID tune is loaded.", -80);
 
@@ -461,7 +461,7 @@ namespace sidfp::detail
 
     int SidFpPlayer::takeOverCache()
     {
-        std::lock_guard<std::recursive_mutex> guard(mutex_);
+        const CallerLock guard(*this);
         if (cache_.playbackActive())
             return 0;
 
@@ -526,7 +526,7 @@ namespace sidfp::detail
         if (target == nullptr)
             return fail("SidFpDebugInfo target was null.", -60);
 
-        std::lock_guard<std::recursive_mutex> guard(mutex_);
+        const CallerLock guard(*this);
         std::memset(target, 0, sizeof(SidFpDebugInfo));
 
         target->callbackCount = callbackCount_.load(std::memory_order_acquire);
@@ -645,10 +645,48 @@ namespace sidfp::detail
         return effective;
     }
 
+    namespace
+    {
+        /// The smallest tune there is: init and play are the same RTS.
+        const std::vector<uint8_t>& silentTune()
+        {
+            static const std::vector<uint8_t> tune = []
+            {
+                std::vector<uint8_t> data(0x7c, 0);
+                const uint8_t head[] = {'P', 'S', 'I', 'D', 0, 2, 0, 0x7c, 0x10, 0, 0x10, 0, 0x10, 0, 0, 1, 0, 1};
+                std::copy(std::begin(head), std::end(head), data.begin());
+                data.insert(data.end(), 2, 0x60);   // one byte alone is refused as truncated
+                return data;
+            }();
+            return tune;
+        }
+
+        /// libresidfp computes its filter and waveform tables, shared by every chip
+        /// in the process, when the first one is made: a quarter of a second, more
+        /// on a busy machine, that the first tune had to wait for. Made here, while
+        /// the program is still starting. A load that comes sooner waits for the
+        /// rest of it inside the library.
+        void warmUpEmulation(int sampleRate)
+        {
+            const SidFpSettings settings = defaultSettings();
+            sidplayfp engine;   // outlives the builder, as in a cache render
+            const std::unique_ptr<sidbuilder> builder = createSidBuilder(settings);
+            SidTune tune(silentTune().data(), static_cast<uint_least32_t>(silentTune().size()));
+            if (!tune.getStatus())
+                return;
+            tune.selectSong(0);
+            engine.config(makeSidConfig(settings, sampleRate, builder.get()));
+            engine.load(&tune);
+        }
+    }
+
     /// Producer for pcmRing_. Runs for the life of the player and idles unless
     /// the engine is actually the live audio source.
     void SidFpPlayer::pcmThreadMain()
     {
+        try { warmUpEmulation(format_.sampleRate); }
+        catch (...) { /* only a head start: a load reports what is wrong */ }
+
         std::vector<int16_t> chunk;
 
         while (pcmThreadRun_.load(std::memory_order_acquire))
@@ -760,7 +798,7 @@ namespace sidfp::detail
             // them, for about 0.15 s on an idle machine and up to a second on a
             // busy one. With the device a good half second ahead, a pause between
             // chunks costs nothing and lets them in.
-            else if (pcmRing_.available() >= PcmYieldLead)
+            else if (pcmRing_.available() >= PcmYieldLead || callersWaiting_.load(std::memory_order_acquire) > 0)
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
     }

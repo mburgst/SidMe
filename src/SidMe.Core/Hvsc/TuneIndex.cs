@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text;
 using SidMe.Config;
@@ -97,21 +98,21 @@ internal sealed class TuneIndex
 
     private (List<FoundTune> Shown, int Total) Match(List<Term> terms, int from, int to, int max)
     {
+        // Every letter typed looks through all of the collection, and the guesses at a
+        // misspelt word make that a few hundred texts for each tune, so all the
+        // processors share it.
+        var found = new byte[_tunes.Length];
+        Parallel.ForEach(Partitioner.Create(0, Math.Max(_tunes.Length, 1)), part =>
+        {
+            for (int i = part.Item1; i < Math.Min(part.Item2, _tunes.Length); i++)
+                found[i] = (byte)RankOf(i, terms, from, to);
+        });
+
         List<FoundTune>[] ranks = [[], [], [], []];
         int total = 0;
-        for (int i = 0; i < _tunes.Length; i++)
+        for (int i = 0; i < found.Length; i++)
         {
-            if ((from > 0 || to < int.MaxValue) && (_years[i] == 0 || _years[i] < from || _years[i] > to))
-                continue;
-
-            // As good as its worst word.
-            int rank = 0;
-            foreach (Term term in terms)
-            {
-                rank = Math.Max(rank, FieldOf(_keys[i], term));
-                if (rank == Fields)
-                    break;
-            }
+            int rank = found[i];
             if (rank == Fields)
                 continue;
 
@@ -123,6 +124,22 @@ internal sealed class TuneIndex
         if (terms.Count > 0)
             ranks[Name] = [.. ranks[Name].OrderBy(tune => tune.Title.Length)];
         return ([.. ranks.SelectMany(rank => rank).Take(max)], total);
+    }
+
+    /// <summary>The field that holds the tune's worst word, <see cref="Fields"/> when one is missing.</summary>
+    private int RankOf(int tune, List<Term> terms, int from, int to)
+    {
+        if ((from > 0 || to < int.MaxValue) && (_years[tune] == 0 || _years[tune] < from || _years[tune] > to))
+            return Fields;
+
+        int rank = 0;
+        foreach (Term term in terms)
+        {
+            rank = Math.Max(rank, FieldOf(_keys[tune], term));
+            if (rank == Fields)
+                break;
+        }
+        return rank;
     }
 
     private static int FieldOf(string[] keys, Term term)
@@ -223,7 +240,9 @@ internal sealed class TuneIndex
             tunes = [.. tunes, .. ReadHeaders(root, paths, tunes.Length, Math.Min(BlockSize, paths.Count - tunes.Length), progress, cancel)];
             WriteCache(cacheFile, stamp, tunes);
         }
-        return new TuneIndex(tunes, stilPath is null ? [] : ReadStil(stilPath));
+        var index = new TuneIndex(tunes, stilPath is null ? [] : ReadStil(stilPath));
+        _ = index._words.Value;   // here, in the background: the first misspelt word waited a second for them
+        return index;
     }
 
     private static FoundTune[] ReadHeaders(string root, HvscPathList paths, int first, int count, Action<double>? progress, CancellationToken cancel)

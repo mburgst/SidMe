@@ -29,6 +29,8 @@ namespace sidfp::detail
     constexpr size_t PcmRingCapacity = 1u << 17;
 
     // Buffer filled before the device is started: roughly 250 ms at 48 kHz stereo.
+    // Half of it would start a tune 20 ms sooner, which nobody notices, and leave a
+    // busy machine half the time to get the render thread going.
     constexpr size_t PcmPrimeSamples = 24000;
 
     // Free space the render thread requires before rendering another chunk. One
@@ -36,10 +38,8 @@ namespace sidfp::detail
     // generous room so a write is never truncated.
     constexpr size_t PcmChunkHeadroom = 16384;
 
-    // Lead over the device, twice the prime, above which the render thread
-    // pauses between chunks so the queries that share its mutex, the debug line
-    // among them, get a turn. Below it the device needs the audio more than the
-    // UI needs those.
+    // Lead over the device, twice the prime, above which the render thread pauses
+    // after every chunk. Below it the thread pauses only when a caller waits.
     constexpr size_t PcmYieldLead = 2 * PcmPrimeSamples;
 
     // What libsidplayfp's romBank<N>::set copies out of each ROM pointer.

@@ -112,6 +112,28 @@ namespace sidfp::detail
 
 
         mutable std::recursive_mutex mutex_;
+        // Callers waiting for mutex_. A mutex goes to whoever asks first, and the
+        // render thread asked again the moment it let go, so a call made while the
+        // ring filled waited for all of it, a tenth of a second after every load.
+        // The thread pauses between two chunks while this is not zero.
+        mutable std::atomic<int> callersWaiting_{0};
+
+        /// mutex_ for everything but the render thread.
+        class CallerLock
+        {
+        public:
+            explicit CallerLock(const SidFpPlayer& player)
+                : guard_(player.mutex_, std::defer_lock)
+            {
+                player.callersWaiting_.fetch_add(1, std::memory_order_acq_rel);
+                try { guard_.lock(); }
+                catch (...) { player.callersWaiting_.fetch_sub(1, std::memory_order_acq_rel); throw; }
+                player.callersWaiting_.fetch_sub(1, std::memory_order_acq_rel);
+            }
+
+        private:
+            std::unique_lock<std::recursive_mutex> guard_;
+        };
         std::atomic<bool> playing_{false};
         std::atomic<float> volume_{1.0f};
 
