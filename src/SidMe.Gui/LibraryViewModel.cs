@@ -50,8 +50,37 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
     public string PathText { get => _pathText; set => Set(ref _pathText, value); }
 
     /// <summary>Which of the two views the list shows; one of the two buttons sets it.</summary>
-    public bool IsHvsc { get => _isHvsc; private set { if (Set(ref _isHvsc, value)) Raise(nameof(IsFiles)); } }
+    public bool IsHvsc { get => _isHvsc; private set { if (Set(ref _isHvsc, value)) { Raise(nameof(IsFiles)); Raise(nameof(ShowsHvscState)); } } }
     public bool IsFiles => !IsHvsc;
+
+    private string _hvscState = "";
+    private bool _isDownloading;
+    private int _hvscGeneration;
+
+    /// <summary>The collection's release, or how far its download has got.</summary>
+    public string HvscState { get => _hvscState; private set => Set(ref _hvscState, value); }
+    public bool IsDownloading { get => _isDownloading; private set { if (Set(ref _isDownloading, value)) Raise(nameof(ShowsHvscState)); } }
+    public bool ShowsHvscState => IsHvsc || IsDownloading;
+
+    public void WatchHvsc()
+    {
+        HvscDownload download = player.Session.HvscDownload;
+        bool ended = IsDownloading && !download.Running;
+        IsDownloading = download.Running;
+        if (download.Note is string note)
+            HvscState = note;
+        else if (ended)
+            ReadHvscState();
+
+        if (_hvscGeneration != player.Session.HvscGeneration)
+        {
+            _hvscGeneration = player.Session.HvscGeneration;
+            HvscRootChanged();
+        }
+    }
+
+    private void ReadHvscState() =>
+        HvscState = Views.Root is string root && HvscRelease.Installed(root) is int release ? $"HVSC release {release}" : "HVSC";
 
     /// <summary>Changes the view. False when no collection is set, for the window to ask for one.</summary>
     public bool Show(bool hvsc)
@@ -132,6 +161,8 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
     private void ShowEntries(string folder, string name)
     {
         _details?.Cancel();
+        if (Views.IsHvsc && !IsHvsc && !IsDownloading)
+            ReadHvscState();
         IsHvsc = Views.IsHvsc;
         Folder = folder;
         PathText = name;
@@ -257,6 +288,8 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
     public void HvscRootChanged()
     {
         _ = SearchAsync();
+        if (!IsDownloading)
+            ReadHvscState();
         if (Directory.Exists(Folder))
             Open(Folder);   // its tunes may belong to the collection now, or no longer
     }
@@ -289,7 +322,7 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
         if (player.Session.Search is not HvscSearch hvsc)
         {
             Found = [];
-            Hits = "Set the HVSC folder first.";
+            Hits = "No HVSC yet: the button above asks for it.";
             return;
         }
 

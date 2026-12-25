@@ -162,7 +162,7 @@ typedef struct SidFpSettings
 // ABI handshake. Bumped whenever a struct passed across this boundary changes
 // shape or an export is added. The managed side checks it once at startup so a stale bridge DLL next
 // to the executable fails loudly instead of reading past the end of a struct.
-#define SIDFP_ABI_VERSION 11
+#define SIDFP_ABI_VERSION 12
 
 SIDFP_API int32_t sidfp_abi_version(void);
 
@@ -237,3 +237,25 @@ SIDFP_API int32_t sidfp_set_muted_voices(SidFpHandle handle, uint32_t mask);
 SIDFP_API const char* sidfp_audio_backend(SidFpHandle handle);
 
 SIDFP_API const char* sidfp_last_error(SidFpHandle handle);
+
+// What sidfp_unpack_7z returns.
+#define SIDFP_UNPACK_OK 0
+#define SIDFP_UNPACK_CANCELLED 1
+#define SIDFP_UNPACK_UNREADABLE -1
+#define SIDFP_UNPACK_DAMAGED -2
+#define SIDFP_UNPACK_UNSUPPORTED -3
+#define SIDFP_UNPACK_NO_MEMORY -4
+
+// Called for each file, with its path in the archive (UTF-16, nameLength units) and
+// its contents, valid during the call. In between, with name and data null, size is
+// the position reached in the archive. Anything but 0 ends the unpacking.
+typedef int32_t (*SidFpUnpackCallback)(
+    void* context,
+    const uint16_t* name,
+    int32_t nameLength,
+    const uint8_t* data,
+    uint64_t size);
+
+// Unpacks a .7z archive in memory, one solid block at a time, and checks every
+// file's CRC. Needs no player. archivePath is UTF-8.
+SIDFP_API int32_t sidfp_unpack_7z(const char* archivePath, SidFpUnpackCallback callback, void* context);

@@ -38,12 +38,12 @@ jobs:
       # leave the ROMs out; a runner has none anyway.
       - name: Package
         if: runner.os != 'Windows'
-        run: ./scripts/build-release-unix.sh --self-contained
+        run: ./scripts/build-release-unix.sh
 
       - name: Package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
-        run: ./scripts/build-release.ps1 -SelfContained
+        run: ./scripts/build-release.ps1
 
       - uses: actions/upload-artifact@v7
         with:

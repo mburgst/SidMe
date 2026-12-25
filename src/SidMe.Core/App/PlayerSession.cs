@@ -633,6 +633,46 @@ internal sealed class PlayerSession : IDisposable
 
     private HvscSearch? _search;
 
+    /// <summary>The download or update of the collection, if one is running.</summary>
+    public HvscDownload HvscDownload { get; init; } = new();
+
+    /// <summary>Goes up when a download has changed the collection, for lists that show it.</summary>
+    public int HvscGeneration { get; private set; }
+
+    /// <summary>Whether <see cref="UpdateHvsc"/> has to be told where the collection is to go.</summary>
+    public bool NeedsHvscFolder => !HvscDownload.Running && Views.Root is null;
+
+    /// <summary>
+    /// Downloads the current HVSC or brings the configured collection up to it.
+    /// </summary>
+    /// <param name="folder">Where a new collection goes; null for the configured one.</param>
+    public string UpdateHvsc(string? folder = null)
+    {
+        if (HvscDownload.Running)
+            return "The HVSC download is running; X cancels it.";
+        if ((folder ?? Views.Root) is not string place)
+            return "No folder chosen for the HVSC.";
+        HvscDownload.Start(HvscInstaller.TargetFor(place));
+        return "Looking for the current HVSC release; X cancels.";
+    }
+
+    /// <summary>Takes a finished download over: the new databases, and a new search index.</summary>
+    private string? TakeHvscDownload()
+    {
+        if (HvscDownload.Take() is not HvscDownload.Outcome outcome)
+            return null;
+        if (outcome.Failure is not null)
+            throw outcome.Failure;
+        if (outcome.Root is null)
+            return outcome.Message;
+
+        _search?.Dispose();
+        _search = null;
+        HvscGeneration++;
+        string said = SetHvscRoot(outcome.Root);
+        return said.Contains("not saved", StringComparison.OrdinalIgnoreCase) ? $"{outcome.Message} {said}" : outcome.Message;
+    }
+
     /// <summary>The search over the configured collection, null without one. Its index is read from the first use on.</summary>
     public HvscSearch? Search
     {
@@ -689,6 +729,9 @@ internal sealed class PlayerSession : IDisposable
     /// </summary>
     public string? Poll()
     {
+        if (TakeHvscDownload() is string hvsc)
+            return hvsc;
+
         if (!HasTune)
         {
             _wasPlaying = false;
@@ -1161,7 +1204,12 @@ internal sealed class PlayerSession : IDisposable
         // The bridge cancels only the worker and leaves the playback source alone,
         // so a key press with nothing running changes nothing and says so.
         if (!Player.CacheInfo.Rendering)
-            return "No PCM cache render is running.";
+        {
+            if (!HvscDownload.Running)
+                return "No PCM cache render is running.";
+            HvscDownload.Cancel();
+            return "Cancelling the HVSC download.";
+        }
 
         RenderChanged();
         Player.CancelCacheRender();
@@ -1280,6 +1328,7 @@ internal sealed class PlayerSession : IDisposable
 
     public void Dispose()
     {
+        HvscDownload.Dispose();
         _search?.Dispose();
         Player.Dispose();
     }

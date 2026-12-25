@@ -4,10 +4,6 @@ param(
     [ValidateSet("zip", "7z")]
     [string]$Archive = "zip",
 
-    [switch]$SelfContained,
-
-    [switch]$SingleFile,
-
     # The C64 ROMs are copied to the build output by the csproj, which is what makes
     # local runs work. A release archive is a redistributable, and the ROMs are
     # Commodore's, so they are stripped from it unless this is passed explicitly.
@@ -30,7 +26,7 @@ function Invoke-Checked([string]$what) {
 
 $root = Split-Path -Parent $PSScriptRoot
 # Both user interfaces, published into one folder: they share the core, the native
-# libraries, the ROM folder and, self-contained, the runtime.
+# libraries and the ROM folder. Both are machine code (PublishAot) and need no .NET.
 $projects = @(
     (Join-Path $root "src/SidMe.Tui/SidMe.Tui.csproj"),
     (Join-Path $root "src/SidMe.Gui/SidMe.Gui.csproj")
@@ -125,26 +121,13 @@ Ensure-CleanDirectory $stageRoot
 $publishArgs = @(
     "-c", $configuration,
     "-r", $Runtime,
-    $(if ($SelfContained) { "--self-contained" } else { "--no-self-contained" }),
     "-o", $publishDir,
     "/p:DebugType=None",
-    "/p:DebugSymbols=false",
-    # Compiled ahead of time as well: both programs start noticeably faster.
-    "/p:PublishReadyToRun=true"
+    "/p:DebugSymbols=false"
 )
 
-if ($SingleFile) {
-    $publishArgs += "/p:PublishSingleFile=true"
-
-    # Compression in a single-file bundle is only supported for a self-contained
-    # publish; asking for it otherwise is a hard SDK error (NETSDK1176).
-    if ($SelfContained) {
-        $publishArgs += @(
-            "/p:IncludeNativeLibrariesForSelfExtract=true",
-            "/p:EnableCompressionInSingleFile=true"
-        )
-    }
-}
+# The compiler finds Visual Studio's linker through vswhere, which is not on the PATH.
+$env:PATH += ";${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer"
 
 foreach ($project in $projects) {
     Write-Host "dotnet publish $project $($publishArgs -join ' ')"
@@ -156,7 +139,7 @@ foreach ($exe in @("SidMe.Tui.exe", "SidMe.Gui.exe")) {
     Assert-FileExists (Join-Path $publishDir $exe) "The publish produced no application host."
 }
 
-# Skia's and HarfBuzz's debug symbols, 100 MB that only a debugger reads.
+# Debug symbols, over 200 MB that only a debugger reads.
 Remove-Item (Join-Path $publishDir "*.pdb") -Force
 
 $nativeOut = Join-Path $publishDir "native"
@@ -183,7 +166,7 @@ Run:
   SidMe.Tui.exe   the player for the terminal
 
 Requirements:
-  $(if ($SelfContained) { "None. This package carries its own .NET runtime." } else { "The .NET 10 runtime must be installed: https://dotnet.microsoft.com/download/dotnet/10.0`n  Rebuild with -SelfContained for a package that needs no installed runtime." })
+  None.
 
 ROMs:
   Create a roms/ folder next to the executable and put the C64 ROMs in it:
@@ -193,8 +176,7 @@ ROMs:
   They are not included here. Do not redistribute ROMs unless you have the rights.
 
 HVSC:
-  Choose the HVSC folder in the app with H.
-  Your local default can be C:\C64\C64Music on Windows.
+  D in the app downloads the collection or updates it, H chooses the folder of one you have.
 
 Native libraries:
   The native/ folder contains sidfpbridge plus libsidplayfp/libresidfp runtime libraries.
@@ -250,6 +232,32 @@ if (Test-Path $checks -PathType Leaf) {
         throw "Interop checks failed with exit code $checksExit. The release was not packaged."
     }
 }
+
+# The checks run the same code, but not the shipped programs. So let the player
+# itself play a tune: it notes it in library.json once the bridge has taken it.
+Write-Host "Starting the packaged player..."
+$trial = Join-Path ([IO.Path]::GetTempPath()) "sidme-trial-$PID"
+New-Item -ItemType Directory -Force $trial | Out-Null
+$tune = [byte[]]::new(0x7c + 64)
+$fields = @{ 0 = 0x50; 1 = 0x53; 2 = 0x49; 3 = 0x44; 5 = 2; 7 = 0x7c; 8 = 0x10; 10 = 0x10; 12 = 0x10; 13 = 3; 15 = 1; 17 = 1; 0x7c = 0x60; 0x7f = 0x60 }
+foreach ($at in $fields.Keys) { $tune[$at] = $fields[$at] }
+[IO.File]::WriteAllBytes((Join-Path $trial "trial.sid"), $tune)
+$savedConfig = $env:SIDFP_CONFIG_DIR
+$env:SIDFP_CONFIG_DIR = $trial
+try {
+    $player = Start-Process (Join-Path $publishDir "SidMe.Gui.exe") "`"$(Join-Path $trial 'trial.sid')`"" -PassThru
+    $played = $false
+    for ($i = 0; $i -lt 120 -and -not $played -and -not $player.HasExited; $i++) {
+        Start-Sleep -Milliseconds 500
+        $played = Test-Path (Join-Path $trial "library.json")
+    }
+    if (-not $player.HasExited) { $player.Kill(); $player.WaitForExit() }
+}
+finally {
+    $env:SIDFP_CONFIG_DIR = $savedConfig
+    Remove-Item $trial -Recurse -Force -ErrorAction SilentlyContinue
+}
+if (-not $played) { throw "The packaged player did not play a tune. The release was not packaged." }
 
 # Stage with a top-level folder inside the archive.
 if (Test-Path $stageDir) {

@@ -222,6 +222,25 @@ internal static class HvscDatabaseIndex
         return found;
     }
 
+    /// <summary>Every tune's HVSC path and "md5=lengths" line.</summary>
+    public static IEnumerable<(string Path, string Line)> SongLengthsIn(byte[] songLengths)
+    {
+        string? path = null;
+        foreach ((int start, int length) in Lines(songLengths))
+        {
+            string line = SidCharset.HvscDocuments.GetString(TrimLatin1(songLengths.AsSpan(start, length)));
+            if (line.StartsWith(';'))
+            {
+                path = line[1..].Trim();
+            }
+            else if (path is not null && line.Length > 0)
+            {
+                yield return (path, line);
+                path = null;
+            }
+        }
+    }
+
     /// <summary>
     /// Whether a STIL line ends the entry before it: the next entry's header, or
     /// a section banner such as "### /DEMOS/A-F ####". Only those start with '/'

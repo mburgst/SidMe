@@ -105,21 +105,30 @@
               </Style>
             </TabControl.Styles>
             <TabItem Header="Browse">
-              <Grid RowDefinitions="Auto,Auto,Auto,*" RowSpacing="8" Margin="0,8,0,0">
+              <Grid RowDefinitions="Auto,Auto,Auto,Auto,*" RowSpacing="8" Margin="0,8,0,0">
                 <UniformGrid Columns="2">
                   <ToggleButton Content="Files" Click="OnShowFiles" IsChecked="{Binding Library.IsFiles, Mode=OneWay}" HorizontalAlignment="Stretch"
                                 HorizontalContentAlignment="Center" CornerRadius="4,0,0,4" ToolTip.Tip="Any folder of this computer (G changes over)" />
                   <ToggleButton Content="HVSC" Click="OnShowHvsc" IsChecked="{Binding Library.IsHvsc, Mode=OneWay}" HorizontalAlignment="Stretch"
                                 HorizontalContentAlignment="Center" CornerRadius="0,4,4,0" ToolTip.Tip="The High Voltage SID Collection (G changes over)" />
                 </UniformGrid>
-                <Grid Grid.Row="1" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="6">
+                <Grid Grid.Row="1" ColumnDefinitions="*,Auto" ColumnSpacing="6" IsVisible="{Binding Library.ShowsHvscState}">
+                  <TextBlock Text="{Binding Library.HvscState}" Classes="soft" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                             ToolTip.Tip="{Binding Library.HvscState}" />
+                  <Panel Grid.Column="1">
+                    <Button Content="Update" Click="OnUpdateHvsc" IsVisible="{Binding !Library.IsDownloading}"
+                            ToolTip.Tip="Bring the collection up to the current release (D)" />
+                    <Button Content="Cancel" Click="OnCancelHvsc" IsVisible="{Binding Library.IsDownloading}" ToolTip.Tip="Stop the download (X)" />
+                  </Panel>
+                </Grid>
+                <Grid Grid.Row="2" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="6">
                   <Button Content="Up" Click="OnUp" ToolTip.Tip="The folder above" />
                   <TextBox x:Name="PathBox" Grid.Column="1" Text="{Binding Library.PathText}" ToolTip.Tip="{Binding Library.Folder}"
                            AutomationProperties.Name="Folder" />
                   <Button Grid.Column="2" Content="Open…" Click="OnOpenFolder" ToolTip.Tip="Choose a folder (B)" />
                 </Grid>
-                <TextBox x:Name="FilterBox" Grid.Row="2" Text="{Binding Library.Filter}" PlaceholderText="Filter this folder" />
-                <ListBox x:Name="FolderList" Grid.Row="3" ItemsSource="{Binding Library.Entries}" Background="Transparent"
+                <TextBox x:Name="FilterBox" Grid.Row="3" Text="{Binding Library.Filter}" PlaceholderText="Filter this folder" />
+                <ListBox x:Name="FolderList" Grid.Row="4" ItemsSource="{Binding Library.Entries}" Background="Transparent"
                          DoubleTapped="OnEntryActivated" />
               </Grid>
             </TabItem>
@@ -332,6 +341,21 @@
         </StackPanel>
       </Border>
     </Grid>
+
+    <!-- Asked when HVSC is wanted and there is none -->
+    <Border x:Name="HvscQuestion" IsVisible="False" Background="#B0000000">
+      <Border Classes="panel" Padding="24" MaxWidth="500" HorizontalAlignment="Center" VerticalAlignment="Center">
+        <StackPanel Spacing="14">
+          <TextBlock Text="The High Voltage SID Collection" FontSize="18" FontWeight="SemiBold" />
+          <TextBlock TextWrapping="Wrap" Text="More than 60,000 tunes with song lengths and notes. SidMe can download it from the HVSC's own site, about 80 MB, into a folder of your choice, where it takes about 500 MB. If you have it already, choose its folder." />
+          <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+            <Button Content="Not now" Click="OnHvscNotNow" />
+            <Button Content="I have it…" Click="OnHvscChoose" />
+            <Button x:Name="DownloadHvsc" Content="Download…" Classes="accent" Click="OnHvscDownload" />
+          </StackPanel>
+        </StackPanel>
+      </Border>
+    </Border>
 
     <!-- Asked when the window closes during a WAV export -->
     <Border x:Name="QuitQuestion" IsVisible="False" Background="#B0000000">

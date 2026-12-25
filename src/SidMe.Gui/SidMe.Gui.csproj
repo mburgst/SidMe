@@ -1,5 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
+    <!-- Machine code when published, for a quick start. -->
+    <PublishAot>true</PublishAot>
     <!-- No console window on Windows. -->
     <OutputType>WinExe</OutputType>
     <AssemblyName>SidMe.Gui</AssemblyName>

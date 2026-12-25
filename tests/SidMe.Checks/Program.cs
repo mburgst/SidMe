@@ -116,6 +116,7 @@ MediaChecks.Run(runner, env);
 GuiChecks.Run(runner, env);
 HvscChecks.RunHvscLookupSyntheticCollection(runner, env);
 HvscChecks.RunHvscDatabases(runner, env);
+HvscDownloadChecks.Run(runner, env);
 
 // Last, so it sees everything the run did.
 if (runner.Section("Isolation"))

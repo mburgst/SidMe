@@ -15,7 +15,7 @@ internal sealed partial class GuiApp : Application
         {
             try
             {
-                (PlayerSession session, string? status, Exception? error) = Startup.Open();
+                (PlayerSession session, string? status, Exception? error) = Program.Opening.GetAwaiter().GetResult();
                 var player = new PlayerViewModel(session, status, error);
                 player.UseMediaKeys();
                 desktop.MainWindow = new MainWindow(player, Program.Start);

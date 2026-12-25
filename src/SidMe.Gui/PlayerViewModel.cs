@@ -87,6 +87,10 @@ internal sealed class PlayerViewModel : ViewModel
         Library.HvscRootChanged();
     }
 
+    /// <param name="folder">Where a new collection goes; null for the configured one.</param>
+    public void UpdateHvsc(string? folder = null) => Run(() => Session.UpdateHvsc(folder));
+    public void CancelHvsc() => Session.HvscDownload.Cancel();
+
     /// <summary>The command line's tune, or the last one, paused. The status stays when there is neither.</summary>
     public void RunStart(StartRequest start)
     {
@@ -121,6 +125,7 @@ internal sealed class PlayerViewModel : ViewModel
             if (slow)
                 changed |= _driver.ReportFinishedRender(Session.Player.CacheInfo);
             Refresh(all: slow || changed);
+            Library.WatchHvsc();
         }
         catch (Exception ex)
         {

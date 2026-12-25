@@ -45,6 +45,21 @@ internal static class GuiChecks
 
         void Press(MainWindow window, PhysicalKey key) => window.KeyPressQwerty(key, RawInputModifiers.None);
 
+        Check("without a collection the HVSC view and D offer the download, and Escape declines", () =>
+        {
+            using var session = new PlayerSession(new SidPlayer(env.Roms), new AppConfiguration { HvscRootFolder = null }, env.Roms);
+            var window = new MainWindow(new PlayerViewModel(session, "Hello.", null), new StartRequest.Nothing());
+            window.Show();
+            Press(window, PhysicalKey.D);
+            bool asked = window.HvscQuestion.IsVisible;
+            Press(window, PhysicalKey.Escape);
+            bool declined = !window.HvscQuestion.IsVisible && !session.HvscDownload.Running;
+            Press(window, PhysicalKey.G);
+            bool again = window.HvscQuestion.IsVisible;
+            window.Close();
+            return asked && declined && again;
+        }, "the question both times, and no download before its button is pressed");
+
         Check("the window opens on the tune it is given, and its keys run the same commands as the terminal's", () =>
         {
             (PlayerViewModel player, MainWindow window) = Open(new StartRequest.PlayFile(tunes[0], 0));

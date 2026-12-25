@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using SidMe.Config;
 
 namespace SidMe.App;
@@ -11,17 +12,19 @@ public sealed record LibraryTune(string Path, string Title, string Author);
 /// Every change reads the file again first, so two players running at once add to
 /// each other's lists instead of replacing them.
 /// </summary>
-internal sealed class UserLibrary(string? path = null)
+internal sealed partial class UserLibrary(string? path = null)
 {
     internal const int RecentLimit = 200;
 
-    private sealed class Lists
+    internal sealed class Lists
     {
         public List<LibraryTune> Favourites { get; set; } = [];
         public List<LibraryTune> Recent { get; set; } = [];
     }
 
-    private static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
+    [JsonSourceGenerationOptions(WriteIndented = true)]
+    [JsonSerializable(typeof(Lists))]
+    private sealed partial class LibraryJson : JsonSerializerContext;
 
     private readonly string _path = path ?? Path.Combine(AppConfigStore.ConfigDirectory, "library.json");
     private Lists? _lists;
@@ -99,7 +102,7 @@ internal sealed class UserLibrary(string? path = null)
         string temporary = $"{_path}.{Environment.ProcessId}.tmp";
         try
         {
-            File.WriteAllText(temporary, JsonSerializer.Serialize(lists, Json));
+            File.WriteAllText(temporary, JsonSerializer.Serialize(lists, LibraryJson.Default.Lists));
             File.Move(temporary, _path, overwrite: true);
         }
         catch
@@ -121,7 +124,7 @@ internal sealed class UserLibrary(string? path = null)
         {
             if (!File.Exists(_path))
                 return new Lists();
-            Lists? lists = JsonSerializer.Deserialize<Lists>(File.ReadAllText(_path));
+            Lists? lists = JsonSerializer.Deserialize(File.ReadAllText(_path), LibraryJson.Default.Lists);
             if (lists is { Favourites: not null, Recent: not null })
             {
                 lists.Favourites.RemoveAll(tune => tune?.Path is null);

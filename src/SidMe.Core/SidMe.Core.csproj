@@ -4,6 +4,8 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <AssemblyName>SidMe.Core</AssemblyName>
     <RootNamespace>SidMe</RootNamespace>
+    <!-- Both programs are published as machine code: no reflection that the trimmer cannot follow. -->
+    <IsAotCompatible>true</IsAotCompatible>
     <!-- Framework and warning settings: Directory.Build.props. -->
   </PropertyGroup>
 

@@ -78,6 +78,9 @@ public sealed record HvscCollection(string? Root, string? RelativePath, string? 
             .Where(path => !string.Equals(Path.GetDirectoryName(path), directory, StringComparison.Ordinal))
             .Any(File.Exists);
 
+    /// <summary>Whether a folder is a collection itself: it holds the databases, or has HVSC's name for its folder.</summary>
+    internal static bool IsCollection(string directory) => HasDatabases(directory) || IsNamedC64Music(directory);
+
     /// <summary>
     /// The way HVSC ships its music folder. Only a last resort, for a collection
     /// whose databases live beside the executable rather than in DOCUMENTS.

@@ -64,12 +64,12 @@ public sealed record SidPlaybackSettings
     /// The on/off switch for the old 2200pF caps that a settings.json written
     /// before the 330pF ones existed holds instead of <see cref="Caps6581"/>. Read
     /// so that choice survives, folded into Caps6581 by <see cref="Normalize"/>,
-    /// and never written back. Private, so it is no setting of its own.
+    /// and never written back. Internal, so it is no setting of its own.
     /// </summary>
     [JsonInclude]
     [JsonPropertyName("EnableOld6581Caps")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    private bool? LegacyEnableOld6581Caps { get; set; }
+    internal bool? LegacyEnableOld6581Caps { get; set; }
 
     // ReSIDfp tunables from libsidplayfp 3.1. The initializers carry
     // ReSIDfpBuilder's own defaults, which is also what makes a settings.json

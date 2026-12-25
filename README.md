@@ -11,7 +11,7 @@ or in the terminal. Both are thin front ends to the same core.
 - Cycle-exact emulation by [libsidplayfp](https://github.com/libsidplayfp/libsidplayfp)
   with [libresidfp](https://github.com/libsidplayfp/libresidfp), or the lighter SIDLite/cRSID
 - PSID and RSID up to version 5, several SID chips, FM OPL tunes
-- [HVSC](https://www.hvsc.c64.org/): song lengths, STIL texts, and a search over title, author, year and STIL
+- [HVSC](https://www.hvsc.c64.org/): song lengths, STIL texts, and a search over title, author, year and STIL; downloaded and kept up to date at the press of a button
 - Everything the SID file says, the memory its data occupies, and the music routine it was written with
 - A file browser for any folder and one for the HVSC collection, side by side, with title, author, year, length and STIL in the list
 - Voices muted or played alone, with one click or key
@@ -148,9 +148,10 @@ U          voices: mute them or play one alone (in the window: all on again)
 M          toggle playback source between live emulation and the PCM cache
 ←/→        seek 5 s within the PCM cache, rendering it again if it was cancelled
 ↑/↓        seek 30 s within the PCM cache
-X          cancel a running cache render or WAV export
+X          cancel a running cache render, WAV export or HVSC download
 I          HVSC info screen (STIL text, song lengths) for the loaded tune
 H          pick the HVSC root folder
+D          download the HVSC, or update the collection to the current release
 C          configuration screen for libsidplayfp/libresidfp options
 R          re-probe local roms folder
 L          message log: everything the status line has shown
@@ -183,6 +184,16 @@ The media keys pause, stop and step through the files, also while another window
 has the focus, and the system's media panel shows title and author. On Windows
 that is the system's media controls, on Linux MPRIS on the session bus. macOS has
 neither here.
+
+`D`, or Update in the window's HVSC view, asks the HVSC's own site for the current
+release and downloads it, about 80 MB; SidMe uses the network at no other time.
+Without a collection it asks for a folder and puts `C64Music` there, about 500 MB.
+An existing collection is updated in place: only files that changed are written,
+and tunes the HVSC has dropped are removed. Files you added, and tunes you
+changed that the HVSC has dropped, stay. A tune of yours under the name of one of
+the HVSC's becomes the HVSC's. A download that is cancelled or breaks off leaves
+the collection usable, and the next one completes it. Unpacking takes about 450 MB
+of memory for a while.
 
 The search takes any words in any order: `hubbard 1985-1986`, `turrican 2` (which
 also finds "Turrican II"), `stil:jarre`. `title:`, `author:` and `stil:` look in
@@ -281,6 +292,12 @@ brew install autoconf automake libtool pkgconf cmake ninja xa
    native files beside each. On Windows, `scripts/build-dotnet.ps1` and
    `scripts/run.ps1 [-Gui]` do the same.
 
+`dotnet publish` compiles both players to machine code (Native AOT), which makes
+them start two to three times faster than on the .NET runtime and leaves nothing
+to install. That needs the platform's linker: the C++ workload of Visual Studio or
+its Build Tools on Windows, `clang` on Linux, Xcode's command line tools on macOS.
+Building and running from source does not.
+
 To try other versions of the libraries (the bridge needs libsidplayfp 3.2 and
 libresidfp 1.3 or newer):
 
@@ -310,18 +327,19 @@ the check suite passes on GitHub's Apple silicon runners.
 ### Packages
 
 ```powershell
-./scripts/build-release.ps1 [-SelfContained] [-Archive 7z] [-IncludeRoms]
+./scripts/build-release.ps1 [-Archive 7z] [-IncludeRoms]
 ```
 
 ```bash
-./scripts/build-release-unix.sh [--self-contained] [--zip] [--include-roms]
+./scripts/build-release-unix.sh [--zip] [--include-roms]
 ```
 
-A package holds both players and lands in `artifacts/release/`. By default it
-needs the .NET 10 runtime installed; a self-contained one does not. Each is built
+A package holds both players and lands in `artifacts/release/`. It
+needs nothing installed. Each is built
 on its own system: the bridge links against the local audio stack and the
-executable bit has to survive. The scripts refuse a bridge older than its sources
-and run the checks against the very files they package. The workflow "Packages"
+executable bit has to survive. The scripts refuse a bridge older than its sources,
+run the checks against the native files they package, and let the finished player
+play a tune. The workflow "Packages"
 builds them all on GitHub, and publishes them as a release for a tag `v*`.
 
 ## Checks
@@ -406,7 +424,8 @@ checks `Avalonia.Headless`.
 SidMe is free software under the GNU General Public License, version 2 or (at
 your option) any later version: [LICENSE](LICENSE), `GPL-2.0-or-later`. It links
 libsidplayfp and libresidfp, which are under the same terms; miniaudio is public
-domain or MIT-0, Avalonia and Tmds.DBus.Protocol MIT. The names of the
+domain or MIT-0, the decoder of [7-Zip](https://www.7-zip.org/sdk.html) that unpacks the
+HVSC public domain, Avalonia and Tmds.DBus.Protocol MIT. The names of the
 music routines come from the signature list of
 [SIDId](https://github.com/cadaver/sidid) by Cadaver and its contributors,
 used as data under its [licence](third-party/sidid/readme.txt). The Commodore ROMs are not part of this repository or its

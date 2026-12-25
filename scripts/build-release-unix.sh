@@ -8,20 +8,18 @@ set -euo pipefail
 # and the native bridge links against the local audio stack. build-release.ps1
 # covers Windows only and points here for the rest.
 #
-#   ./scripts/build-release-unix.sh [--self-contained] [--include-roms] [--zip]
+#   ./scripts/build-release-unix.sh [--include-roms] [--zip]
 #
 # Environment:
 #   RUNTIME        RID override, e.g. linux-arm64 or osx-arm64
 #   VERSION        names the package, e.g. 1.0.0; the release workflow sets it
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-SELF_CONTAINED=0
 INCLUDE_ROMS=0
 ARCHIVE=tar
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --self-contained) SELF_CONTAINED=1 ;;
     --include-roms)   INCLUDE_ROMS=1 ;;
     --zip)            ARCHIVE=zip ;;
     -h|--help)        sed -n '3,16p' "$0"; exit 0 ;;
@@ -70,17 +68,15 @@ mkdir -p "$PUBLISH_DIR" "$STAGE_DIR" "$RELEASE_DIR"
 
 echo "==== publishing $RUNTIME ===="
 # Both user interfaces, into one folder: they share the core, the native
-# libraries, the ROM folder and, self-contained, the runtime. ReadyToRun compiles
-# ahead of time as well, so both start noticeably faster.
-if [ "$SELF_CONTAINED" = 1 ]; then CONTAINED=--self-contained; else CONTAINED=--no-self-contained; fi
+# libraries and the ROM folder. Both are machine code (PublishAot) and need no .NET.
 for app in SidMe.Tui SidMe.Gui; do
   dotnet publish "$ROOT_DIR/src/$app/$app.csproj" \
-    -c Release -r "$RUNTIME" "$CONTAINED" -o "$PUBLISH_DIR" \
-    -p:DebugType=None -p:DebugSymbols=false -p:PublishReadyToRun=true
+    -c Release -r "$RUNTIME" -o "$PUBLISH_DIR" \
+    -p:DebugType=None -p:DebugSymbols=false
   [ -f "$PUBLISH_DIR/$app" ] || { echo "The publish produced no application host for $app." >&2; exit 1; }
 done
 cp "$ROOT_DIR/LICENSE" "$PUBLISH_DIR/"
-rm -f "$PUBLISH_DIR"/*.pdb   # debug symbols of Avalonia's native libraries
+rm -rf "$PUBLISH_DIR"/*.pdb "$PUBLISH_DIR"/*.dbg "$PUBLISH_DIR"/*.dSYM   # debug symbols
 
 echo "==== native payload ===="
 NATIVE_OUT="$PUBLISH_DIR/native"
@@ -119,13 +115,7 @@ Run:
   ./SidMe.Tui   the player for the terminal
 
 Requirements:
-$(if [ "$SELF_CONTAINED" = 1 ]; then
-    echo "  None. This package carries its own .NET runtime."
-  else
-    echo "  The .NET 10 runtime must be installed:"
-    echo "    https://dotnet.microsoft.com/download/dotnet/10.0"
-    echo "  Rebuild with --self-contained for a package that needs no installed runtime."
-  fi)
+  None.
 
 ROMs:
   Create a roms/ folder next to the executable and put the C64 ROMs in it:
@@ -133,6 +123,9 @@ ROMs:
     basic-901226-01.bin   (8192 bytes)
     chargen-901225-01.bin (4096 bytes)
   They are not included here. Do not redistribute ROMs unless you have the rights.
+
+HVSC:
+  D in the app downloads the collection or updates it, H chooses the folder of one you have.
 
 Native libraries:
   The native/ folder holds sidfpbridge plus libsidplayfp and libresidfp. Keep it
@@ -166,6 +159,32 @@ if [ -f "$CHECKS" ]; then
     echo "Interop checks failed with exit code $checks_exit. Nothing was packaged." >&2
     exit 1
   fi
+fi
+
+# The checks run the same code, but not the shipped programs. So let the player
+# itself play a tune: it notes it in library.json once the bridge has taken it.
+DISPLAY_RUN=()
+if [ "$LIB_EXT" = so ] && [ -z "${DISPLAY:-}" ]; then
+  if command -v xvfb-run >/dev/null; then DISPLAY_RUN=(xvfb-run -a); else DISPLAY_RUN=(none); fi
+fi
+if [ "${DISPLAY_RUN[*]:-}" = none ]; then
+  echo "No display and no xvfb-run: the packaged player was not tried." >&2
+else
+  echo "==== starting the packaged player ===="
+  trial="$(mktemp -d)"
+  { printf 'PSID\0\2\0\174\020\0\020\0\020\3\0\1\0\1'; head -c 106 /dev/zero; printf '\140\0\0\140'; head -c 60 /dev/zero; } > "$trial/trial.sid"
+  SIDFP_CONFIG_DIR="$trial" ${DISPLAY_RUN[@]+"${DISPLAY_RUN[@]}"} "$PUBLISH_DIR/SidMe.Gui" "$trial/trial.sid" &
+  player=$!
+  for _ in $(seq 120); do
+    if [ -f "$trial/library.json" ] || ! kill -0 "$player" 2>/dev/null; then break; fi
+    sleep 0.5
+  done
+  played=0; [ -f "$trial/library.json" ] && played=1
+  pkill -P "$player" 2>/dev/null || true
+  kill "$player" 2>/dev/null || true
+  wait "$player" 2>/dev/null || true
+  rm -rf "$trial"
+  [ "$played" = 1 ] || { echo "The packaged player did not play a tune. Nothing was packaged." >&2; exit 1; }
 fi
 
 echo "==== packaging ===="

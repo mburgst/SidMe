@@ -174,7 +174,7 @@ internal static partial class SidFpNative
     }
 
     /// <summary>Must match SIDFP_ABI_VERSION in sidfp_bridge.h.</summary>
-    internal const int ExpectedAbiVersion = 11;
+    internal const int ExpectedAbiVersion = 12;
 
     // Every export is cdecl. Only sidfp_cache_start takes a string, marshalled as
     // UTF-8. The two const char* returns stay IntPtr on purpose: a string return
@@ -305,6 +305,14 @@ internal static partial class SidFpNative
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial int sidfp_set_muted_voices(SidFpHandle handle, uint mask);
+
+    /// <summary>Needs no player, so this may be the first call into the library.</summary>
+    internal static unsafe int Unpack7z(string archivePath, delegate* unmanaged[Cdecl]<IntPtr, ushort*, int, byte*, ulong, int> callback, IntPtr context) =>
+        sidfp_unpack_7z(archivePath, callback, context);
+
+    [LibraryImport(LibraryName, StringMarshalling = StringMarshalling.Utf8)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe partial int sidfp_unpack_7z(string archivePath, delegate* unmanaged[Cdecl]<IntPtr, ushort*, int, byte*, ulong, int> callback, IntPtr context);
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]

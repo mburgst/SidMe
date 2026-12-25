@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using SidMe.Model;
 
 namespace SidMe.Config;
@@ -76,13 +77,12 @@ public static class PlayOrders
     };
 }
 
-public static class AppConfigStore
+public static partial class AppConfigStore
 {
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        WriteIndented = true,
-        PropertyNameCaseInsensitive = true
-    };
+    /// <summary>Written at build time, so that reading the settings needs no reflection.</summary>
+    [JsonSourceGenerationOptions(WriteIndented = true, PropertyNameCaseInsensitive = true)]
+    [JsonSerializable(typeof(AppConfiguration))]
+    private sealed partial class SettingsJson : JsonSerializerContext;
 
     /// <summary>
     /// Overrides where settings.json lives. The check runner points it at a
@@ -261,7 +261,7 @@ public static class AppConfigStore
 
         try
         {
-            AppConfiguration? loaded = JsonSerializer.Deserialize<AppConfiguration>(json, JsonOptions);
+            AppConfiguration? loaded = JsonSerializer.Deserialize(json, SettingsJson.Default.AppConfiguration);
             if (loaded is not null)
                 return (Normalize(loaded), ConfigLoadResult.Loaded);
         }
@@ -288,7 +288,7 @@ public static class AppConfigStore
     {
         configuration = Normalize(configuration);
         Directory.CreateDirectory(ConfigDirectory);
-        string json = JsonSerializer.Serialize(configuration, JsonOptions);
+        string json = JsonSerializer.Serialize(configuration, SettingsJson.Default.AppConfiguration);
 
         // Write to a sibling file and replace, so an interrupted save cannot leave a
         // truncated settings.json behind. LoadOrDefault swallows a parse failure and

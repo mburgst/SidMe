@@ -246,7 +246,7 @@ public static class FileBrowser
                 if (views.Switch(!views.IsHvsc) is string other)
                     Navigate(other, highlight);
                 else
-                    notice = "No HVSC collection yet: H on the main screen picks its folder.";
+                    notice = "No HVSC collection yet: on the main screen D downloads it, H picks its folder.";
                 continue;
             }
 

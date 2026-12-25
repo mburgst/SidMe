@@ -46,7 +46,7 @@ internal sealed class MainScreen
     /// </summary>
     internal static readonly string[] KeyHints =
     [
-        "Keys    F1/? help  B/O browse  G files/HVSC  F find  Space play  S stop  N/P subtune  0-9 pick  PgUp/PgDn file  A auto-advance  Z order  +/- vol  C config  H root  I info  L log  K WAV  M mode  U voices  ←/→ ↑/↓ seek  X cancel  R ROMs  Q quit",
+        "Keys    F1/? help  B/O browse  G files/HVSC  F find  Space play  S stop  N/P subtune  0-9 pick  PgUp/PgDn file  A auto-advance  Z order  +/- vol  C config  H root  D get HVSC  I info  L log  K WAV  M mode  U voices  ←/→ ↑/↓ seek  X cancel  R ROMs  Q quit",
         "Keys    F1 help B browse F find Space play S stop N/P subtune PgUp/PgDn file A auto +/- vol C config H root I info L log K WAV M mode ←/→ seek X cancel Q quit",
         "Keys  F1 help B load F find Spc play S stop N/P song PgUp/Dn file A auto +/- vol K WAV ←/→ seek C cfg H root Q quit",
         "Keys  F1 help B browse F find Space play S stop N/P subtune PgUp/PgDn file A auto C config Q quit",
@@ -122,7 +122,7 @@ internal sealed class MainScreen
         Screen.WritePairAt(NativeRow, "Native", snapshot.Debug.ToShortString());
         Screen.WritePairAt(RomsRow, "ROMs", $"{session.Roms.Summary} [{session.Roms.SourceDirectory}]");
         Screen.WritePairAt(ConfigRow, "Config", snapshot.Settings.ToOneLineSummary());
-        Screen.WritePairAt(HvscRow, "HVSC", $"{session.Hvsc.GetDatabaseSummary()} | root {HvscRootText(session)}");
+        PaintHvsc(session);
         Screen.WritePairAt(CacheRow, "PCM cache", snapshot.Cache.ToShortString());
         Screen.WriteAt(CacheRow + 1, string.Empty, ConsoleColor.Gray);
 
@@ -157,6 +157,9 @@ internal sealed class MainScreen
             return null;
         }
 
+        if (session.HvscDownload.Note != _downloadDrawn)
+            PaintHvsc(session);
+
         if (!session.HasTune)
             return null;
 
@@ -184,6 +187,17 @@ internal sealed class MainScreen
         Screen.WritePairAt(CacheRow, "PCM cache", cache.ToShortString());
         _debugDrawnUtc = DateTime.UtcNow;
         return cache;
+    }
+
+    private string? _downloadDrawn;
+
+    /// <summary>The databases in use, or how far a download of them has got.</summary>
+    private void PaintHvsc(PlayerSession session)
+    {
+        _downloadDrawn = session.HvscDownload.Note;
+        Screen.WritePairAt(HvscRow, "HVSC", _downloadDrawn is string note
+            ? $"{note.Replace("HVSC: ", string.Empty)} (X cancels)"
+            : $"{session.Hvsc.GetDatabaseSummary()} | root {HvscRootText(session)}");
     }
 
     private const string StatusLabel = "Status  ";

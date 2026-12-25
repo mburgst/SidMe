@@ -25,7 +25,23 @@ FetchContent_Declare(
     # leaked thirty MINIAUDIO_* options into the cache.
     SOURCE_SUBDIR miniaudio-has-no-subproject-here
 )
-FetchContent_MakeAvailable(miniaudio)
+# 7-Zip's C decoder, for the HVSC download. Every file compiled below is marked
+# public domain in its header; the rest of the archive is not used.
+FetchContent_Declare(
+    sevenzip
+    URL https://github.com/ip7z/7zip/archive/refs/tags/26.06.tar.gz
+    URL_HASH SHA256=63bbf0ede83e4286ec8a2905ed732a12acc36dd4771984d870b054240ce761fa
+    SOURCE_SUBDIR no-cmake-project-here
+)
+FetchContent_MakeAvailable(miniaudio sevenzip)
+
+set(SEVENZIP_C 7zAlloc 7zArcIn 7zBuf 7zCrc 7zCrcOpt 7zDec 7zStream Bcj2 Bra Bra86 CpuArch Delta Lzma2Dec LzmaDec Ppmd7 Ppmd7Dec)
+list(TRANSFORM SEVENZIP_C PREPEND "${sevenzip_SOURCE_DIR}/C/")
+list(TRANSFORM SEVENZIP_C APPEND ".c")
+add_library(sevenzip_decoder STATIC ${SEVENZIP_C})
+target_include_directories(sevenzip_decoder SYSTEM PUBLIC "${sevenzip_SOURCE_DIR}/C")
+target_compile_definitions(sevenzip_decoder PRIVATE Z7_PPMD_SUPPORT)
+set_target_properties(sevenzip_decoder PROPERTIES C_VISIBILITY_PRESET hidden)
 
 find_package(PkgConfig REQUIRED)
 # The newest of both is the minimum: libsidplayfp 3.2 for the 330pF 6581 caps and
@@ -44,6 +60,7 @@ add_library(sidfpbridge SHARED
     src/tune_info.cpp          # libsidplayfp tune metadata -> SidFpTuneInfo
     src/wav_writer.cpp
     src/audio_output.cpp       # miniaudio playback device wrapper
+    src/archive.cpp            # unpacks the HVSC download
     src/miniaudio_impl.c       # the one TU that compiles miniaudio itself, as C
 )
 
@@ -56,6 +73,7 @@ target_include_directories(sidfpbridge PRIVATE
 target_link_libraries(sidfpbridge PRIVATE
     PkgConfig::SIDPLAYFP
     PkgConfig::LIBRESIDFP
+    sevenzip_decoder
 )
 
 # This library is the entire crash surface of the app, and it is warning-clean.

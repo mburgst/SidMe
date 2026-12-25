@@ -43,13 +43,14 @@ internal sealed partial class MainWindow : Window
             new("M", "play from the live emulation or the PCM cache", [Key.M], _ => player.ToggleSource()),
             new("U", "every voice on again; the buttons mute them", [Key.U], _ => player.AllVoices()),
             new("K", "write the song to a WAV file", [Key.K], _ => player.ExportWav()),
-            new("X", "cancel a running cache render or WAV export", [Key.X], _ => player.CancelRender()),
+            new("X", "cancel a running cache render, WAV export or HVSC download", [Key.X], _ => player.CancelRender()),
             new("B / O", "choose a folder of tunes", [Key.B, Key.O], _ => OnOpenFolder(null, new RoutedEventArgs())),
             new("G", "browse files / browse HVSC", [Key.G], _ => { LibraryTabs.SelectedIndex = 0; ShowView(!player.Library.IsHvsc); }),
             new("F or /", "find a tune in HVSC", [Key.F, Key.Divide, Key.OemQuestion], _ => FocusSearch()),
             new("V", "make the tune a favourite, or no longer", [Key.V], _ => player.ToggleFavourite()),
             new("T", "favourites, and the tunes played last beside them", [Key.T], _ => LibraryTabs.SelectedIndex = LibraryTabs.SelectedIndex == 2 ? 3 : 2),
             new("H", "choose the HVSC folder", [Key.H], _ => OnHvscRoot(null, new RoutedEventArgs())),
+            new("D", "download the HVSC, or update the collection", [Key.D], _ => OnUpdateHvsc(null, new RoutedEventArgs())),
             new("I", "the tune's HVSC song lengths and STIL text", [Key.I], _ => DetailTabs.SelectedIndex = 1),
             new("C", "emulation settings", [Key.C], _ => DetailTabs.SelectedIndex = 2),
             new("L", "messages", [Key.L], _ => DetailTabs.SelectedIndex = 3),
@@ -84,11 +85,11 @@ internal sealed partial class MainWindow : Window
 
     private void OnShortcut(object? sender, KeyEventArgs e)
     {
-        if (QuitQuestion.IsVisible)
+        if (QuitQuestion.IsVisible || HvscQuestion.IsVisible)
         {
             if (e.Key == Key.Escape)
             {
-                QuitQuestion.IsVisible = false;
+                QuitQuestion.IsVisible = HvscQuestion.IsVisible = false;
                 e.Handled = true;
             }
             return;
@@ -185,19 +186,50 @@ internal sealed partial class MainWindow : Window
     private void OnShowFiles(object? sender, RoutedEventArgs e) => ShowView(hvsc: false);
     private void OnShowHvsc(object? sender, RoutedEventArgs e) => ShowView(hvsc: true);
 
-    private async void ShowView(bool hvsc)
+    private void ShowView(bool hvsc)
     {
         if (!_player.Library.Show(hvsc))
         {
-            // No collection yet: the button asks for it.
-            if (await PickFolder("Choose the HVSC folder, usually C64Music", _player.Session.HvscBrowserStart) is string folder)
-            {
-                _player.SetHvscRoot(folder);
-                _player.Library.Show(hvsc);
-            }
+            if (!_player.Session.HvscDownload.Running)
+                AskForHvsc();
         }
         _player.Library.ViewShown();
     }
+
+    // ---- the collection ----------------------------------------------------
+
+    private void AskForHvsc()
+    {
+        HvscQuestion.IsVisible = true;
+        DownloadHvsc.Focus();
+    }
+
+    private void OnHvscNotNow(object? sender, RoutedEventArgs e) => HvscQuestion.IsVisible = false;
+
+    private async void OnHvscChoose(object? sender, RoutedEventArgs e)
+    {
+        HvscQuestion.IsVisible = false;
+        await ChooseHvscRoot();
+        _player.Library.Show(hvsc: true);
+        _player.Library.ViewShown();
+    }
+
+    private async void OnHvscDownload(object? sender, RoutedEventArgs e)
+    {
+        HvscQuestion.IsVisible = false;
+        if (await PickFolder("Choose where the HVSC goes; it gets a folder C64Music there", Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)) is string folder)
+            _player.UpdateHvsc(folder);
+    }
+
+    private void OnUpdateHvsc(object? sender, RoutedEventArgs e)
+    {
+        if (_player.Session.NeedsHvscFolder)
+            AskForHvsc();
+        else
+            _player.UpdateHvsc();
+    }
+
+    private void OnCancelHvsc(object? sender, RoutedEventArgs e) => _player.CancelHvsc();
 
     private void OnUp(object? sender, RoutedEventArgs e) => _player.Library.Up();
 
@@ -210,6 +242,14 @@ internal sealed partial class MainWindow : Window
     }
 
     private async void OnHvscRoot(object? sender, RoutedEventArgs e)
+    {
+        if (_player.Session.NeedsHvscFolder)
+            AskForHvsc();
+        else
+            await ChooseHvscRoot();
+    }
+
+    private async Task ChooseHvscRoot()
     {
         if (await PickFolder("Choose the HVSC folder, usually C64Music", _player.Session.HvscBrowserStart) is string folder)
             _player.SetHvscRoot(folder);

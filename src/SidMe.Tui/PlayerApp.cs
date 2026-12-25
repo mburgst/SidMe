@@ -87,7 +87,7 @@ internal sealed class PlayerApp : IDialogHost
             new([ConsoleKey.G], NeedsTune: false, Modal: true, _ =>
             {
                 if (_session.Views.Switch(!_session.Views.IsHvsc) is not string folder)
-                    return "No HVSC collection yet: H picks its folder.";
+                    return "No HVSC collection yet: D downloads it, H picks its folder.";
                 string? selected = FileBrowser.BrowseForSid(folder, _session.SidBrowserHighlight, this, _session);
                 return selected is null ? null : _session.LoadTune(selected);
             }, "G", "browse the other view, files or HVSC; G changes over in the browser too"),
@@ -120,7 +120,7 @@ internal sealed class PlayerApp : IDialogHost
                 VoiceScreen.Show(_session, this);
                 return _session.Voices.Describe();
             }, "U", "mute voices or play one alone"),
-            new([ConsoleKey.X], NeedsTune: false, Modal: false, _ => _session.CancelRender(), "X", "cancel a running cache render or WAV export"),
+            new([ConsoleKey.X], NeedsTune: false, Modal: false, _ => _session.CancelRender(), "X", "cancel a running cache render, WAV export or HVSC download"),
             new([ConsoleKey.I], NeedsTune: true, Modal: true, _ =>
             {
                 TextDialog.Show("HVSC songlength / STIL information", _session.Hvsc.DescribeFor(_session.Player.CurrentInfo), this);
@@ -130,6 +130,14 @@ internal sealed class PlayerApp : IDialogHost
                 _session.SetHvscRoot(FileBrowser.BrowseForDirectory(_session.HvscBrowserStart, "HVSC root folder selector",
                     allowClear: true, highlight: _session.Config.HvscRootFolder, host: this)),
                 "H", "pick the HVSC root folder"),
+            new([ConsoleKey.D], NeedsTune: false, Modal: true, _ =>
+            {
+                if (!_session.NeedsHvscFolder)
+                    return _session.UpdateHvsc();
+                string? folder = FileBrowser.BrowseForDirectory(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                    "Folder for the HVSC, about 80 MB to download and 500 MB on disk", host: this);
+                return string.IsNullOrEmpty(folder) ? "HVSC not downloaded." : _session.UpdateHvsc(folder);
+            }, "D", "download the HVSC, or update the collection to the current release"),
             new([ConsoleKey.F], NeedsTune: false, Modal: true, _ => FindInHvsc(), "F or /", "find a tune in HVSC by title, author, year or STIL", Chars: ['/']),
             new([ConsoleKey.V], NeedsTune: true, Modal: false, _ => _session.ToggleFavourite(), "V", "make the tune a favourite, or no longer"),
             new([ConsoleKey.T], NeedsTune: false, Modal: true, _ => PickFromLibrary(), "T", "favourites and the tunes played last"),
@@ -418,7 +426,7 @@ internal sealed class PlayerApp : IDialogHost
     private string? FindInHvsc()
     {
         if (_session.HvscSongLengthsPath is not string songLengths)
-            return "No HVSC collection to search: pick its root folder with H.";
+            return "No HVSC collection to search: D downloads it, H picks its folder.";
 
         if (!Hvsc.HvscDatabaseIndex.PathListIsBuilt(songLengths))
         {
@@ -427,7 +435,7 @@ internal sealed class PlayerApp : IDialogHost
         }
 
         if (_session.Search is not Hvsc.HvscSearch search)
-            return "No HVSC collection to search: pick its root folder with H.";
+            return "No HVSC collection to search: D downloads it, H picks its folder.";
         if (SearchScreen.Show($"Find in HVSC ({search.Count:N0} tunes)", query => SearchScreen.Search(search, query), this) is not string picked)
             return null;
 
