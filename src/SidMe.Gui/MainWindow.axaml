@@ -67,6 +67,9 @@
       <Setter Property="Foreground" Value="{StaticResource AccentText}" />
       <Setter Property="FontWeight" Value="SemiBold" />
     </Style>
+    <Style Selector="ListBoxItem:selected TextBlock.current">
+      <Setter Property="Foreground" Value="#FFF4D8" />
+    </Style>
     <Style Selector="SelectableTextBlock.error">
       <Setter Property="Foreground" Value="#FF7A5C" />
     </Style>

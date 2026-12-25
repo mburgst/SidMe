@@ -14,7 +14,8 @@ internal sealed class LibraryEntry(string name, string path, bool isFolder, stri
     public string Path => path;
     public bool IsFolder => isFolder;
     public string Detail => _detail;
-    public bool HasDetail => _detail.Length > 0;
+    /// <summary>A tune keeps the row before its details are read: rows growing later pushed the chosen one out of view.</summary>
+    public bool HasDetail => !isFolder || _detail.Length > 0;
 
     /// <summary>At the right: the song's length, how many songs, and whether STIL knows it.</summary>
     public string Facts { get => _facts; private set => Set(ref _facts, value); }
