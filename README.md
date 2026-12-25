@@ -169,7 +169,18 @@ The browser has two views, and each remembers its folder: Files shows any folder
 of the computer, HVSC the collection from its root down. `G` changes over. Both
 list a tune's title, author and year. In a folder inside the collection the
 song length and a mark for a STIL entry come with them, in either view.
-In the window the path above the list can be typed.
+Going up lands on the folder just left, and the tune playing is marked.
+
+In the terminal's browser Enter plays a tune and closes the browser, Space plays
+it and stays, and `V` marks it as a favourite. `/` filters the folder by file
+name, title, author or year.
+
+In the window a double click or Enter plays. `J`, or a click on the file name
+under the title, goes to the tune playing. Ctrl+F filters the folder and Escape
+clears the filter. The path above the list can be typed. A right click on a tune
+offers favourites, its place in the browser, the system's file manager and its
+path. A click on the song number lists all songs with their lengths. The window
+keeps its size and the width of the list.
 
 `U` in the terminal, or the buttons 1, 2, 3 and Digi under the transport in the
 window, mute a voice; Digi is the samples played through the volume register.
@@ -200,7 +211,7 @@ also finds "Turrican II"), `stil:jarre`. `title:`, `author:` and `stil:` look in
 that field alone, `year:1987` and a range at the year; words with one typing error
 are found when nothing else matches. The first search of a collection reads the
 header of every tune in the background, which can take some minutes. Until then
-file and folder names are searched.
+file and folder names are searched. After a download there is nothing left to read.
 
 The browser, the search, the configuration screen and the text screens leave the
 player running: a song that reaches its length moves on while one of them is open,

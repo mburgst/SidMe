@@ -125,6 +125,11 @@ internal sealed class PlayerSession : IDisposable
     /// </summary>
     public TimeSpan? CurrentSongLength => HasTune ? CacheFiles.SongLength(Hvsc, Player.CurrentInfo) : null;
 
+    /// <summary>The length of one of the tune's songs, or null when HVSC does not know it.</summary>
+    public TimeSpan? LengthOf(int song) =>
+        song == Player.CurrentInfo.CurrentSong ? CurrentSongLength
+        : Hvsc.GetCurrentSongLength(song) is TimeSpan length && length > TimeSpan.Zero ? length : null;
+
     /// <summary>
     /// Moves whenever a command started, replaced or cancelled a PCM cache render,
     /// including the bridge discarding the cache on a load, subtune or settings
@@ -627,6 +632,17 @@ internal sealed class PlayerSession : IDisposable
         if (CurrentFile is not string file)
             return "Load a SID first.";
         return Library.ToggleFavourite(CurrentTune(file))
+            ? $"{Path.GetFileName(file)} is a favourite now."
+            : $"{Path.GetFileName(file)} is no longer a favourite.";
+    }
+
+    /// <summary>Marks any tune, without loading it.</summary>
+    public string ToggleFavourite(string file)
+    {
+        if (CurrentFile is string current && Path.GetFullPath(file) == Path.GetFullPath(current))
+            return ToggleFavourite();
+        FoundTune tune = TuneIndex.ReadHeader(file, file, new byte[TuneIndex.HeaderLength]);
+        return Library.ToggleFavourite(new LibraryTune(Path.GetFullPath(file), tune.Title, tune.Author))
             ? $"{Path.GetFileName(file)} is a favourite now."
             : $"{Path.GetFileName(file)} is no longer a favourite.";
     }

@@ -89,9 +89,23 @@ sidfp_build_libs() {
 
   echo "==== libresidfp $LIBRESIDFP_REF ===="
   cd "$WORK_DIR/libresidfp"
-  ./configure --prefix="$PREFIX"
+  # -O3 and, on x86-64 with gcc, the resampler in a version for each processor
+  # generation make rendering 10 to 20 % faster; the samples stay the same bit for bit.
+  # That resampler starts its sum from an uninitialised variable, hence the edit.
+  local simd=() machine
+  machine="$(uname -m)"
+  if [ "$machine" = x86_64 ] && [ "$(uname -s)" != Darwin ] && [ -z "${CXX:-}" ]; then
+    sed -i 's/int32_t out = std::inner_product(a, a+bLength, b, out)/int32_t out = std::inner_product(a, a+bLength, b, 0)/' src/resample/SincResampler.cpp
+    if grep -q 'int32_t out = std::inner_product(.*, out)' src/resample/SincResampler.cpp; then
+      echo "libresidfp's resampler has changed: look at the edit in $0's sidfp_build_libs." >&2
+      exit 1
+    fi
+    simd=(--with-simd=runtime)
+  fi
+  ./configure --prefix="$PREFIX" CXXFLAGS="-g -O3" ${simd[@]+"${simd[@]}"}
   make -j"$jobs"
   make install-strip   # without the debug info, which is most of the size
+  git checkout -q -- src/resample/SincResampler.cpp   # or the next pin's checkout would refuse
 
   residfp_version="$(pkg-config --modversion libresidfp)"
   echo "libresidfp installed: $residfp_version"
@@ -103,7 +117,7 @@ sidfp_build_libs() {
 
   echo "==== libsidplayfp $LIBSIDPLAYFP_REF ===="
   cd "$WORK_DIR/libsidplayfp"
-  ./configure --prefix="$PREFIX"
+  ./configure --prefix="$PREFIX" CXXFLAGS="-g -O3"
   make -j"$jobs"
   make install-strip   # without the debug info, which is most of the size
 }

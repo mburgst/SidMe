@@ -44,6 +44,11 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
 
     public string Folder { get => _folder; private set => Set(ref _folder, value); }
 
+    private LibraryEntry? _selected;
+
+    /// <summary>The entry chosen in the folder list, which scrolls to it.</summary>
+    public LibraryEntry? Selected { get => _selected; set => Set(ref _selected, value); }
+
     private BrowseViews Views => player.Session.Views;
 
     /// <summary>The folder as shown and typed over: a path, or a place in HVSC.</summary>
@@ -131,6 +136,8 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
     public void Open(string folder)
     {
         folder = Path.TrimEndingDirectorySeparator(folder);
+        string before = Folder;
+        LibraryEntry? kept = Selected;
         IReadOnlyList<LibraryEntry> tunes;
         try
         {
@@ -155,7 +162,22 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
 
         Views.Opened(folder);
         ShowEntries(folder, Views.Name(folder));
+        // Coming up, on the folder left; opening the same one again, where it was;
+        // else on the tune that is loaded.
+        Selected = EntryAt(before) ?? (before == folder && kept is not null ? EntryAt(kept.Path) : null) ?? _all.FirstOrDefault(entry => entry.IsCurrent);
         _ = ReadDetailsAsync(tunes);
+    }
+
+    private LibraryEntry? EntryAt(string path) =>
+        _all.FirstOrDefault(entry => string.Equals(Path.TrimEndingDirectorySeparator(entry.Path), path, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>Goes to the folder of a tune and chooses it there.</summary>
+    public void ShowInFolder(string file)
+    {
+        if (Paths.DirectoryOf(file) is not string folder)
+            return;
+        Open(folder);
+        Selected = EntryAt(file) ?? Selected;
     }
 
     private void ShowEntries(string folder, string name)
@@ -260,8 +282,10 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
     /// <summary>Above a drive's root there are the other drives.</summary>
     private void ShowDrives()
     {
+        string before = Folder;
         _all = [.. DriveInfo.GetDrives().Select(drive => new LibraryEntry(drive.Name, drive.Name, isFolder: true))];
         ShowEntries(DrivesName, DrivesName);
+        Selected = EntryAt(Path.TrimEndingDirectorySeparator(before));
     }
 
     /// <summary>Opens a folder, plays a tune.</summary>
@@ -282,7 +306,11 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
         if (_playing == file)
             return;
         _playing = file;
+        LibraryEntry? before = Entries.FirstOrDefault(entry => entry.IsCurrent);
         Mark();
+        // The list goes along with the player, unless the user is somewhere else in it.
+        if ((Selected is null || Selected == before) && Entries.FirstOrDefault(entry => entry.IsCurrent) is LibraryEntry now)
+            Selected = now;
     }
 
     public void HvscRootChanged()
@@ -302,10 +330,13 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
 
     private void ApplyFilter()
     {
+        LibraryEntry? selected = Selected;
         string[] words = Filter.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
         Entries = words.Length == 0
             ? _all
             : [.. _all.Where(entry => words.All(word => entry.Name.Contains(word, StringComparison.OrdinalIgnoreCase) || entry.Detail.Contains(word, StringComparison.OrdinalIgnoreCase)))];
+        // A new list has let go of the choice.
+        Selected = selected is not null && Entries.Contains(selected) ? selected : null;
     }
 
     private async Task SearchAsync()

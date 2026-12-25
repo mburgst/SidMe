@@ -156,12 +156,16 @@ internal static class HvscDownloadChecks
         r.Check("the session downloads the collection and uses it, and then finds it up to date", () =>
         {
             using var session = Session(env, new Site(Archive));
+            DateTime began = DateTime.UtcNow.AddSeconds(-2);
             string place = Path.Combine(folder, "session");
             Directory.CreateDirectory(place);
             bool asked = session.NeedsHvscFolder;
             session.UpdateHvsc(place);
             string first = Await(session);
-            bool searches = session.HvscSongLengthsPath is not null && session.Views.Root == Path.Combine(place, "C64Music");
+            // The index is there before anyone searches, for this very collection.
+            string index = Path.Combine(AppConfigStore.ConfigDirectory, "hvsc-index.bin");
+            bool indexed = File.Exists(index) && File.GetLastWriteTimeUtc(index) >= began;
+            bool searches = indexed && session.HvscSongLengthsPath is not null && session.Views.Root == Path.Combine(place, "C64Music");
             session.UpdateHvsc();
             string second = Await(session);
             Console.WriteLine($"          {first} / {second}");
@@ -169,7 +173,7 @@ internal static class HvscDownloadChecks
                 && first.StartsWith("HVSC 86 is in", StringComparison.Ordinal) && second.Contains("nothing to update", StringComparison.Ordinal)
                 && File.Exists(Path.Combine(place, "C64Music", "MUSICIANS", "X", "New.sid"))
                 && Directory.GetFiles(AppConfigStore.ConfigDirectory, "hvsc-download*").Length == 0;
-        }, "the root is set, the tunes are there, the archive is gone, and the second time there is nothing to do");
+        }, "the root is set, the tunes are there and in the search index already, the archive is gone, and the second time there is nothing to do");
 
         r.Check("a download that fails or is cancelled says so and leaves no archive", () =>
         {

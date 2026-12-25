@@ -43,6 +43,12 @@ public sealed class AppConfiguration
     /// paused. The player used to open on "No tune" although every load is saved.
     /// </summary>
     public bool ResumeLastTune { get; set; } = true;
+
+    /// <summary>The graphical player's window and its library's width as they were left; 0 for the built-in size.</summary>
+    public int WindowWidth { get; set; }
+    public int WindowHeight { get; set; }
+    public int LibraryWidth { get; set; }
+    public bool WindowMaximized { get; set; }
 }
 
 /// <summary>The orders tunes follow one another in, and what each one is called.</summary>

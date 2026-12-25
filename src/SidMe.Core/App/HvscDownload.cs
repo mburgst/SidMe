@@ -67,9 +67,14 @@ internal sealed class HvscDownload(Func<HttpClient>? client = null) : IDisposabl
             _note = $"{name}: unpacking";
             // The documents come first and are few; the tunes are one block, whose
             // unpacking is over when the first of them arrives.
-            HvscInstaller.Result result = new HvscInstaller(target).Install(archive, (read, files) => _note = files < 1000
+            var installer = new HvscInstaller(target);
+            HvscInstaller.Result result = installer.Install(archive, (read, files) => _note = files < 1000
                 ? $"{name}: unpacking, {read.ToString("P0", CultureInfo.CurrentCulture)}"
                 : $"{name}: comparing and writing, {files:N0} files", cancel);
+
+            _note = $"{name}: preparing the search";
+            if (HvscCollection.ConfiguredDatabases(target).SongLengthsPath is string songLengths)
+                TuneIndex.Save(target, songLengths, installer.Headers);
 
             string changes = $"{result.Written:N0} files written" + (result.Removed > 0 ? $", {result.Removed:N0} removed" : string.Empty);
             return new Outcome(target, installed is int old

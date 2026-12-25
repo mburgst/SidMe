@@ -178,6 +178,8 @@ internal static class AppChecks
                 List<FileBrowser.Entry> lastNinja = FileBrowser.Filter(all, "ninja LAST");
                 List<FileBrowser.Entry> everything = FileBrowser.Filter(all, "");
                 List<FileBrowser.Entry> none = FileBrowser.Filter(all, "hubbard");
+                List<FileBrowser.Entry> byAuthor = FileBrowser.Filter(all, "hubbard", file => Path.GetFileName(file) == "Commando.sid"
+                    ? new SidMe.Hvsc.TuneDetails("Commando", "Rob Hubbard", "1985 Elite", 1, null, false) : null);
                 string line = FileBrowser.FilterLine("ninja LAST", lastNinja, all);
 
                 int onTune = FileBrowser.HighlightIndex(all, Path.Combine(dir, "Commando.sid"));
@@ -187,6 +189,7 @@ internal static class AppChecks
                 Console.WriteLine($"          {line}");
                 return Names(lastNinja).SequenceEqual(["Last_Ninja_Remix", "Last_Ninja_2.sid"])
                     && Names(everything).SequenceEqual(["Last_Ninja_Remix", "Commando.sid", "Last_Ninja_2.sid", "Ninja_Spirit.SID"])
+                    && Names(byAuthor).SequenceEqual(["Commando.sid"])
                     && none.Count == 1 && none[0].Kind == FileBrowser.EntryKind.Notice
                     && line.Contains("2 of 4", StringComparison.Ordinal)
                     && all[onTune].Text == "Commando.sid" && otherCase == onTune
@@ -320,7 +323,14 @@ internal static class AppChecks
                 if (round == 0)
                     File.Delete(tunes[1]);   // the second round knows its title from the cache alone
             }
-            return ok && File.Exists(cache);
+
+            // What a download saves is read back, and what it did not know is read from the files.
+            string saved = Path.Combine(root, "saved.bin");
+            TuneIndex.Save(root, database, new Dictionary<string, FoundTune> { ["/MUSICIANS/T/Aa.sid"] = new("/MUSICIANS/T/Aa.sid", "Fromthearchive", "", "") }, saved);
+            TuneIndex after = TuneIndex.Load(root, database, stil, null, CancellationToken.None, saved);
+            bool kept = Found(after, "fromthearchive") == "a" && Found(after, "beethoven") == "c" && Found(after, "title:elise") == "c";
+            Console.WriteLine($"          saved by a download: {kept}");
+            return ok && kept && File.Exists(cache);
         }, "every query finds its tunes, read from the files and again from the cache");
 
         r.Check("favourites and recent tunes are kept, shared between two players, and a damaged file is set aside", () =>

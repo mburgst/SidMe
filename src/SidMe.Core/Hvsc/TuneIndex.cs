@@ -226,9 +226,8 @@ internal sealed class TuneIndex
     /// </summary>
     public static TuneIndex Load(string root, string songLengthsPath, string? stilPath, Action<double>? progress, CancellationToken cancel, string? cacheFile = null)
     {
-        cacheFile ??= Path.Combine(AppConfigStore.ConfigDirectory, "hvsc-index.bin");
-        var info = new FileInfo(songLengthsPath);
-        string stamp = $"{FormatVersion}|{Path.GetFullPath(root)}|{info.Length}|{info.LastWriteTimeUtc.Ticks}";
+        cacheFile ??= CacheFile;
+        string stamp = Stamp(root, songLengthsPath);
 
         FoundTune[] tunes = ReadCache(cacheFile, stamp) ?? [];
         HvscPathList paths = HvscDatabaseIndex.GetPathList(songLengthsPath);
@@ -243,6 +242,29 @@ internal sealed class TuneIndex
         var index = new TuneIndex(tunes, stilPath is null ? [] : ReadStil(stilPath));
         _ = index._words.Value;   // here, in the background: the first misspelt word waited a second for them
         return index;
+    }
+
+    private static string CacheFile => Path.Combine(AppConfigStore.ConfigDirectory, "hvsc-index.bin");
+
+    private static string Stamp(string root, string songLengthsPath)
+    {
+        var info = new FileInfo(songLengthsPath);
+        return $"{FormatVersion}|{Path.GetFullPath(root)}|{info.Length}|{info.LastWriteTimeUtc.Ticks}";
+    }
+
+    /// <summary>
+    /// Writes the file <see cref="Load"/> reads for tunes whose headers are known
+    /// already: a download has just had all of them in its hands, and reading them
+    /// again from the disk takes minutes. Up to the first one missing; Load goes on there.
+    /// </summary>
+    public static void Save(string root, string songLengthsPath, IReadOnlyDictionary<string, FoundTune> known, string? cacheFile = null)
+    {
+        HvscPathList paths = HvscDatabaseIndex.GetPathList(songLengthsPath);
+        var tunes = new List<FoundTune>(paths.Count);
+        while (tunes.Count < paths.Count && known.TryGetValue(paths[tunes.Count], out FoundTune? tune))
+            tunes.Add(tune);
+        if (tunes.Count > 0)
+            WriteCache(cacheFile ?? CacheFile, Stamp(root, songLengthsPath), [.. tunes]);
     }
 
     private static FoundTune[] ReadHeaders(string root, HvscPathList paths, int first, int count, Action<double>? progress, CancellationToken cancel)
@@ -271,7 +293,7 @@ internal sealed class TuneIndex
         {
             using var file = new FileStream(fileName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, bufferSize: 0);
             if (file.ReadAtLeast(header, HeaderLength, throwOnEndOfStream: false) == HeaderLength && header.AsSpan(1).StartsWith("SID"u8))
-                return new FoundTune(path, Text(header, 0x16), Text(header, 0x36), Text(header, 0x56));
+                return ParseHeader(path, header);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
         {
@@ -280,9 +302,15 @@ internal sealed class TuneIndex
         return new FoundTune(path, string.Empty, string.Empty, string.Empty);
     }
 
-    private static string Text(byte[] header, int start)
+    /// <param name="header">The start of the file; one that is no SID file is known by its path alone.</param>
+    internal static FoundTune ParseHeader(string path, ReadOnlySpan<byte> header) =>
+        header.Length >= HeaderLength && header[1..].StartsWith("SID"u8)
+            ? new FoundTune(path, Text(header, 0x16), Text(header, 0x36), Text(header, 0x56))
+            : new FoundTune(path, string.Empty, string.Empty, string.Empty);
+
+    private static string Text(ReadOnlySpan<byte> header, int start)
     {
-        ReadOnlySpan<byte> field = header.AsSpan(start, 32);
+        ReadOnlySpan<byte> field = header.Slice(start, 32);
         int end = field.IndexOf((byte)0);
         return SidCharset.ForDisplay(Encoding.Latin1.GetString(end < 0 ? field : field[..end])).Trim();
     }

@@ -67,6 +67,18 @@ internal sealed class PlayerViewModel : ViewModel
     public void Stop() => Run(Session.Stop, needsTune: true);
     public void NextSubtune() => Run(() => Session.StepSubtune(+1), needsTune: true);
     public void PreviousSubtune() => Run(() => Session.StepSubtune(-1), needsTune: true);
+    public void SelectSubtune(int subtune) => Run(() => Session.SelectSubtune(subtune), needsTune: true);
+    public void ToggleFavourite(string file) => Run(() => Session.ToggleFavourite(file));
+
+    /// <summary>Every song of the tune with its length, as the list to pick from shows them.</summary>
+    public IReadOnlyList<string> SongList()
+    {
+        SidTuneInfo info = Session.Player.CurrentInfo;
+        return [.. Enumerable.Range(1, info.Songs).Select(song => Session.LengthOf(song) is TimeSpan length
+            // Sound effects last less than a second, and "0:00" says nothing about them.
+            ? $"{song}   {(length < TimeSpan.FromSeconds(10) ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{length.TotalSeconds:0.0} s") : $"{(int)length.TotalMinutes}:{length.Seconds:00}")}" : $"{song}")];
+    }
+
     public void NextFile() => Run(() => Session.StepFile(+1));
     public void PreviousFile() => Run(() => Session.StepFile(-1));
     public void ToggleSource() => Run(Session.ToggleCacheSource, needsTune: true);
@@ -163,6 +175,8 @@ internal sealed class PlayerViewModel : ViewModel
     public bool IsRendering { get => _rendering; private set => Set(ref _rendering, value); }
     public bool IsError { get => _isError; private set => Set(ref _isError, value); }
     public string Title { get => _title; private set => Set(ref _title, value); }
+    private string _windowTitle = "SidMe";
+    public string WindowTitle { get => _windowTitle; private set => Set(ref _windowTitle, value); }
     public string Subtitle { get => _subtitle; private set => Set(ref _subtitle, value); }
     public string FileName { get => _file; private set => Set(ref _file, value); }
     public string Time { get => _time; private set => Set(ref _time, value); }
@@ -283,6 +297,7 @@ internal sealed class PlayerViewModel : ViewModel
         AudioCacheInfo cache = player.CacheInfo;
 
         Title = HasTune ? info.Title : "No tune loaded";
+        WindowTitle = HasTune ? $"{info.Title} – {info.Author} – SidMe" : "SidMe";
         Subtitle = HasTune ? $"{info.Author}  ·  {info.Released}" : "Pick one on the left, or drop a .sid file here";
         FileName = HasTune ? PlayerText.File(Session.CurrentFile) : string.Empty;
         Song = HasTune ? $"{info.CurrentSong} / {info.Songs}" : "–";

@@ -26,6 +26,9 @@ internal sealed class HvscInstaller(string root)
     /// <param name="Removed">Tunes the release no longer has at their old place.</param>
     internal readonly record struct Result(int Written, int Removed);
 
+    /// <summary>What the headers of the release's tunes say, by their HVSC path.</summary>
+    public ConcurrentDictionary<string, FoundTune> Headers { get; } = new(StringComparer.Ordinal);
+
     /// <summary>The folder a collection goes to when the user names <paramref name="folder"/>: that one, if it is a collection, else C64Music in it.</summary>
     public static string TargetFor(string folder)
     {
@@ -143,6 +146,7 @@ internal sealed class HvscInstaller(string root)
     private void WriteTune(string path, byte[] data, Dictionary<string, string> before, Dictionary<string, long> present)
     {
         string file = FullPath(path);
+        Headers["/" + path] = TuneIndex.ParseHeader("/" + path, data);
         if (present.TryGetValue(path, out long length))
         {
             // The same size, and the MD5 the old release lists for it: unchanged.

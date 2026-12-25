@@ -34,8 +34,8 @@ public static class FileBrowser
         public static BrowseMode Sid() => new(
             "SID file browser",
             "Manual SID path",
-            "↑/↓ select  Enter open/load  Backspace parent  G files/HVSC  M manual path  / filter  Esc cancel",
-            "↑/↓ Enter open  Bksp parent  G files/HVSC  M manual  / filter  Esc cancel",
+            "↑/↓ select  Enter load, close  Space play, stay  V favourite  Backspace parent  G files/HVSC  M path  / filter  Esc close",
+            "Enter load  Space play+stay  V fav  Bksp up  G HVSC  M path  / filter  Esc",
             PickDirectory: false,
             AllowClear: false);
 
@@ -163,10 +163,13 @@ public static class FileBrowser
 
         void SetFilter(string? text)
         {
+            string? keep = text is null && entries.Count > 0 ? entries[selected].Path : null;
             filter = text;
-            entries = text is null ? all : Filter(all, text);
-            selected = 0;
+            entries = text is null ? all : Filter(all, text, details.For);
+            // Without the filter the list goes on where it was, not at the top.
+            selected = keep is { Length: > 0 } ? HighlightIndex(all, keep) : 0;
             scroll = 0;
+            centre = true;
         }
 
         while (true)
@@ -194,7 +197,7 @@ public static class FileBrowser
 
             string title = views is null ? mode.Title : views.IsHvsc ? "HVSC browser" : "File browser";
             Draw(mode, title, views?.Name(current) ?? current, entries, selected, scroll, pageRows,
-                filter is null ? notice : FilterLine(filter, entries, all), details.For);
+                filter is null ? notice : FilterLine(filter, entries, all), details.For, session?.CurrentFile);
 
             if (DialogInput.ReadKey(host) is not ConsoleKeyInfo info)
                 continue;
@@ -250,6 +253,20 @@ public static class FileBrowser
                 continue;
             }
 
+            // Listening through a folder: the browser used to close with every tune.
+            if (session is not null && filter is null && entries[selected] is { Kind: EntryKind.Sid } tune && key is ConsoleKey.Spacebar or ConsoleKey.V)
+            {
+                try
+                {
+                    notice = key == ConsoleKey.V ? session.ToggleFavourite(tune.Path) : session.LoadTune(tune.Path);
+                }
+                catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException)
+                {
+                    notice = ex.Message;
+                }
+                continue;
+            }
+
             // The collection's view ends at its root.
             if (views is not null && filter is null && key == ConsoleKey.Backspace && views.Above(current) is null)
                 continue;
@@ -301,15 +318,18 @@ public static class FileBrowser
     /// left out while filtering; with no match, one notice says so, because the
     /// list is never empty.
     /// </summary>
-    internal static List<Entry> Filter(IReadOnlyList<Entry> all, string text)
+    /// <param name="details">Titles and authors as far as they are read; a tune is found by them too.</param>
+    internal static List<Entry> Filter(IReadOnlyList<Entry> all, string text, Func<string, TuneDetails?>? details = null)
     {
         string[] terms = text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
         List<Entry> matches = all
-            .Where(e => InFolder(e) && terms.All(term => e.Text.Contains(term, StringComparison.OrdinalIgnoreCase)))
+            .Where(e => InFolder(e) && Matches(e.Text + "\n" + (e.Kind == EntryKind.Sid ? details?.Invoke(e.Path)?.Credits(e.Text) : null)))
             .ToList();
         if (matches.Count == 0)
             matches.Add(new Entry(EntryKind.Notice, $"<no match for \"{text.Trim()}\">", string.Empty));
         return matches;
+
+        bool Matches(string words) => terms.All(term => words.Contains(term, StringComparison.OrdinalIgnoreCase));
     }
 
     /// <summary>The row under the help while filtering: what was typed, and how many of the folder's entries match.</summary>
@@ -375,7 +395,7 @@ public static class FileBrowser
     }
 
     internal static void Draw(BrowseMode mode, string title, string current, List<Entry> entries, int selected, int scroll, int pageRows, string? filterLine,
-        Func<string, TuneDetails?>? details = null)
+        Func<string, TuneDetails?>? details = null, string? playing = null)
     {
         Screen.WriteAt(0, title, ConsoleColor.Cyan);
         // Through WriteAt like every other row: the folder name comes from the file
@@ -401,7 +421,7 @@ public static class FileBrowser
             // always drawn it; on a light terminal theme the bar is what keeps the
             // yellow and gray entries readable.
             Screen.WriteAt(row++, line,
-                isSelected ? ConsoleColor.Black : Colour(entry.Kind),
+                isSelected ? ConsoleColor.Black : entry.Kind == EntryKind.Sid && entry.Path == playing ? ConsoleColor.Green : Colour(entry.Kind),
                 background: isSelected ? ConsoleColor.White : ConsoleColor.Black);
         }
 

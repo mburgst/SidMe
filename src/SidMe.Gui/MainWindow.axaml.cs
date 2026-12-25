@@ -1,10 +1,15 @@
 using Avalonia.Controls;
+using Avalonia;
+using Avalonia.Controls.Primitives;
 using Avalonia.Input;
+using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
 using Avalonia.LogicalTree;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
+using Avalonia.Media;
 using SidMe.App;
+using SidMe.Config;
 
 namespace SidMe.Gui;
 
@@ -46,6 +51,8 @@ internal sealed partial class MainWindow : Window
             new("X", "cancel a running cache render, WAV export or HVSC download", [Key.X], _ => player.CancelRender()),
             new("B / O", "choose a folder of tunes", [Key.B, Key.O], _ => OnOpenFolder(null, new RoutedEventArgs())),
             new("G", "browse files / browse HVSC", [Key.G], _ => { LibraryTabs.SelectedIndex = 0; ShowView(!player.Library.IsHvsc); }),
+            new("J", "show the playing tune in the browser", [Key.J], _ => ShowPlaying()),
+            new("Ctrl+F", "filter the folder; Escape clears the filter", [], _ => { }),
             new("F or /", "find a tune in HVSC", [Key.F, Key.Divide, Key.OemQuestion], _ => FocusSearch()),
             new("V", "make the tune a favourite, or no longer", [Key.V], _ => player.ToggleFavourite()),
             new("T", "favourites, and the tunes played last beside them", [Key.T], _ => LibraryTabs.SelectedIndex = LibraryTabs.SelectedIndex == 2 ? 3 : 2),
@@ -57,6 +64,7 @@ internal sealed partial class MainWindow : Window
             new("F1", "these keys", [Key.F1], _ => DetailTabs.SelectedIndex = 4),
             new("Enter", "in a list: play the tune or open the folder", [], _ => { }),
             new("Backspace", "in the folder list: the folder above", [], _ => { }),
+            new("Right click", "on a tune or folder: more to do with it", [], _ => { }),
         ];
         KeyList.ItemsSource = _shortcuts;
 
@@ -72,6 +80,9 @@ internal sealed partial class MainWindow : Window
 
         // A long path shows its end, the folder itself.
         PathBox.TextChanged += (_, _) => { if (!PathBox.IsFocused) PathBox.CaretIndex = PathBox.Text?.Length ?? 0; };
+
+        AddHandler(ContextRequestedEvent, OnEntryMenu);
+        RestoreSize();
 
         _timer.Tick += (_, _) => player.Tick();
         Opened += (_, _) =>
@@ -102,12 +113,30 @@ internal sealed partial class MainWindow : Window
         if (e.Key == Key.Enter && list?.SelectedItem is LibraryEntry chosen)
         {
             _player.Library.Activate(chosen);
+            if (chosen.IsFolder)
+                FocusFolderList();
+            e.Handled = true;
+            return;
+        }
+
+        if (e.Key == Key.F && e.KeyModifiers is KeyModifiers.Control or KeyModifiers.Meta)
+        {
+            LibraryTabs.SelectedIndex = 0;
+            Dispatcher.UIThread.Post(() => { FilterBox.Focus(); FilterBox.SelectAll(); }, DispatcherPriority.Loaded);
             e.Handled = true;
             return;
         }
 
         if (inText)
         {
+            if (e.Key == Key.Escape && ReferenceEquals(source, FilterBox))
+            {
+                _player.Library.Filter = "";
+                FocusFolderList();
+                e.Handled = true;
+                return;
+            }
+
             if (ReferenceEquals(source, PathBox))
             {
                 if (e.Key == Key.Enter)
@@ -135,6 +164,7 @@ internal sealed partial class MainWindow : Window
             if (e.Key == Key.Back && ReferenceEquals(list, FolderList))
             {
                 _player.Library.Up();
+                FocusFolderList();
                 e.Handled = true;
                 return;
             }
@@ -155,6 +185,122 @@ internal sealed partial class MainWindow : Window
             found.Run(e.Key);
             e.Handled = true;
         }
+    }
+
+    /// <summary>
+    /// The keys go on in the list: opening a folder has replaced the entry that had
+    /// them, and they went nowhere until the next click.
+    /// </summary>
+    private void FocusFolderList() => Dispatcher.UIThread.Post(() =>
+    {
+        if (FolderList.ItemCount == 0)
+        {
+            FolderList.Focus();
+            return;
+        }
+        if (FolderList.SelectedIndex < 0)
+            FolderList.SelectedIndex = 0;
+        FolderList.ScrollIntoView(FolderList.SelectedIndex);
+        FolderList.UpdateLayout();
+        FolderList.ContainerFromIndex(FolderList.SelectedIndex)?.Focus();
+    }, DispatcherPriority.Loaded);
+
+    private void ShowPlaying()
+    {
+        if (_player.Session.CurrentFile is string file)
+            ShowInFolder(file);
+    }
+
+    private void ShowInFolder(string file)
+    {
+        LibraryTabs.SelectedIndex = 0;
+        _player.Library.ShowInFolder(file);
+        FocusFolderList();
+    }
+
+    private void OnShowPlaying(object? sender, TappedEventArgs e) => ShowPlaying();
+
+    // ---- what a right click offers -----------------------------------------
+
+    private void OnEntryMenu(object? sender, ContextRequestedEventArgs e)
+    {
+        if (e.Source is not Control control || control.DataContext is not LibraryEntry entry)
+            return;
+
+        var menu = new MenuFlyout();
+        void Add(string header, Action run)
+        {
+            var item = new MenuItem { Header = header };
+            item.Click += (_, _) => run();
+            menu.Items.Add(item);
+        }
+
+        Add(entry.IsFolder ? "Open" : "Play", () => _player.Library.Activate(entry));
+        if (!entry.IsFolder)
+        {
+            Add(_player.Session.Library.IsFavourite(entry.Path) ? "Remove from favourites" : "Add to favourites", () => _player.ToggleFavourite(entry.Path));
+            if (LibraryTabs.SelectedIndex != 0 || Path.GetDirectoryName(entry.Path) != _player.Library.Folder)
+                Add("Show in the browser", () => ShowInFolder(entry.Path));
+        }
+        Add(OperatingSystem.IsWindows() ? "Show in Explorer" : OperatingSystem.IsMacOS() ? "Show in Finder" : "Show in the file manager",
+            () => _player.Run(() => { FileManager.Show(entry.Path); return null; }));
+        Add("Copy path", () => _ = Clipboard?.SetTextAsync(entry.Path));
+        menu.ShowAt(control, showAtPointer: true);
+        e.Handled = true;
+    }
+
+    // ---- the list of songs -------------------------------------------------
+
+    private void OnPickSong(object? sender, RoutedEventArgs e)
+    {
+        var songs = new ListBox { ItemsSource = _player.SongList(), MaxHeight = 380, MinWidth = 130, Background = null, FontFeatures = FontFeatureCollection.Parse("tnum") };
+        songs.SelectedIndex = _player.Session.Player.CurrentInfo.CurrentSong - 1;
+        var flyout = new Flyout { Content = songs, Placement = PlacementMode.Bottom };
+        songs.SelectionChanged += (_, _) =>
+        {
+            flyout.Hide();
+            _player.SelectSubtune(songs.SelectedIndex + 1);
+        };
+        flyout.ShowAt(SongButton);
+    }
+
+    private void OnVolumeWheel(object? sender, PointerWheelEventArgs e)
+    {
+        if (e.Delta.Y > 0)
+            _player.VolumeUp();
+        else if (e.Delta.Y < 0)
+            _player.VolumeDown();
+        e.Handled = true;
+    }
+
+    // ---- the window's size -------------------------------------------------
+
+    private void RestoreSize()
+    {
+        AppConfiguration config = _player.Session.Config;
+        if (config.WindowWidth > 0 && config.WindowHeight > 0)
+        {
+            // Left on a larger screen, it must still fit on this one.
+            Size screen = Screens.Primary is { } primary ? primary.WorkingArea.Size.ToSize(primary.Scaling) : new Size(double.MaxValue, double.MaxValue);
+            Width = Math.Clamp(config.WindowWidth, MinWidth, Math.Max(MinWidth, screen.Width));
+            Height = Math.Clamp(config.WindowHeight, MinHeight, Math.Max(MinHeight, screen.Height));
+        }
+        if (config.LibraryWidth > 0)
+            Columns.ColumnDefinitions[0].Width = new GridLength(Math.Clamp(config.LibraryWidth, 220, Math.Max(220, Width - 480)));
+        if (config.WindowMaximized)
+            WindowState = WindowState.Maximized;
+    }
+
+    private void SaveSize()
+    {
+        AppConfiguration config = _player.Session.Config;
+        var before = (config.WindowWidth, config.WindowHeight, config.LibraryWidth, config.WindowMaximized);
+        if (WindowState == WindowState.Normal)
+            (config.WindowWidth, config.WindowHeight) = ((int)Bounds.Width, (int)Bounds.Height);
+        config.LibraryWidth = (int)Columns.ColumnDefinitions[0].ActualWidth;
+        config.WindowMaximized = WindowState == WindowState.Maximized;
+        if (before != (config.WindowWidth, config.WindowHeight, config.LibraryWidth, config.WindowMaximized))
+            _player.Session.TrySaveConfig();
     }
 
     private void FocusSearch()
@@ -350,6 +496,7 @@ internal sealed partial class MainWindow : Window
         }
 
         _timer.Stop();
+        SaveSize();
         _player.Session.SaveVolume();
     }
 

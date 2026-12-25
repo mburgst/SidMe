@@ -3,7 +3,7 @@
         xmlns:gui="using:SidMe.Gui"
         x:Class="SidMe.Gui.MainWindow"
         x:DataType="gui:PlayerViewModel"
-        Title="SidMe" Icon="/Assets/sidme.png"
+        Title="{Binding WindowTitle, FallbackValue=SidMe}" Icon="/Assets/sidme.png"
         Width="1060" Height="720" MinWidth="820" MinHeight="560"
         DragDrop.AllowDrop="True">
 
@@ -57,6 +57,9 @@
       <Setter Property="Width" Value="16" />
       <Setter Property="Height" Value="16" />
     </Style>
+    <Style Selector="ListBoxItem:selected TextBlock.soft">
+      <Setter Property="Foreground" Value="#FFE0A0" />
+    </Style>
     <Style Selector="ListBoxItem">
       <Setter Property="Padding" Value="8,5" />
     </Style>
@@ -88,7 +91,7 @@
 
   <Panel>
     <Grid RowDefinitions="*,Auto" Margin="12" RowSpacing="10">
-      <Grid ColumnDefinitions="320,8,*">
+      <Grid x:Name="Columns" ColumnDefinitions="320,8,*">
         <Grid.Styles>
           <Style Selector="GridSplitter">
             <Setter Property="Background" Value="Transparent" />
@@ -127,8 +130,9 @@
                            AutomationProperties.Name="Folder" />
                   <Button Grid.Column="2" Content="Open…" Click="OnOpenFolder" ToolTip.Tip="Choose a folder (B)" />
                 </Grid>
-                <TextBox x:Name="FilterBox" Grid.Row="3" Text="{Binding Library.Filter}" PlaceholderText="Filter this folder" />
-                <ListBox x:Name="FolderList" Grid.Row="4" ItemsSource="{Binding Library.Entries}" Background="Transparent"
+                <TextBox x:Name="FilterBox" Grid.Row="3" Text="{Binding Library.Filter}" PlaceholderText="Filter this folder"
+                         ToolTip.Tip="Words from name, title, author or year (Ctrl+F). Escape clears it." />
+                <ListBox x:Name="FolderList" Grid.Row="4" ItemsSource="{Binding Library.Entries}" SelectedItem="{Binding Library.Selected}" Background="Transparent"
                          DoubleTapped="OnEntryActivated" />
               </Grid>
             </TabItem>
@@ -169,7 +173,8 @@
                 <StackPanel Spacing="2">
                   <TextBlock Text="{Binding Title}" FontSize="24" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
                   <TextBlock Text="{Binding Subtitle}" Foreground="{StaticResource Soft}" TextTrimming="CharacterEllipsis" />
-                  <TextBlock Text="{Binding FileName}" Classes="soft" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding FileName}" />
+                  <TextBlock Text="{Binding FileName}" Classes="soft" TextTrimming="CharacterEllipsis" Cursor="Hand" Tapped="OnShowPlaying"
+                             HorizontalAlignment="Left" ToolTip.Tip="Show it in the browser (J)" />
                 </StackPanel>
                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="10" VerticalAlignment="Top">
                   <Button Click="OnToggleFavourite" Focusable="False" Padding="6" Background="Transparent" IsVisible="{Binding HasTune}"
@@ -206,14 +211,17 @@
                   <Border Width="1" Background="{StaticResource PanelLine}" Margin="8,6" />
 
                   <Button Classes="transport" Click="OnPreviousSubtune" ToolTip.Tip="Previous subtune (P)"><PathIcon Data="{StaticResource LeftIcon}" /></Button>
-                  <StackPanel VerticalAlignment="Center" MinWidth="52">
-                    <TextBlock Text="Song" Classes="soft" HorizontalAlignment="Center" />
-                    <TextBlock Text="{Binding Song}" HorizontalAlignment="Center" FontFeatures="tnum" />
-                  </StackPanel>
+                  <Button x:Name="SongButton" Click="OnPickSong" Focusable="False" IsEnabled="{Binding HasTune}" Background="Transparent" Padding="6,0" MinWidth="60"
+                          HorizontalContentAlignment="Center" ToolTip.Tip="Pick a song from the list" AutomationProperties.Name="Songs">
+                    <StackPanel>
+                      <TextBlock Text="Song" Classes="soft" HorizontalAlignment="Center" />
+                      <TextBlock Text="{Binding Song}" HorizontalAlignment="Center" FontFeatures="tnum" />
+                    </StackPanel>
+                  </Button>
                   <Button Classes="transport" Click="OnNextSubtune" ToolTip.Tip="Next subtune (N)"><PathIcon Data="{StaticResource RightIcon}" /></Button>
                 </StackPanel>
 
-                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8">
+                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" Background="Transparent" PointerWheelChanged="OnVolumeWheel">
                   <PathIcon Data="{StaticResource VolumeIcon}" Foreground="{StaticResource Soft}" />
                   <Slider Width="120" Maximum="{x:Static gui:PlayerViewModel.MaxVolume}" Value="{Binding Volume}" Focusable="False"
                           VerticalAlignment="Center" ToolTip.Tip="Volume (+ and −)" />
@@ -332,11 +340,13 @@
       <!-- Status -->
       <Border Grid.Row="1" Classes="panel" Padding="12,8">
         <StackPanel Spacing="4">
-          <SelectableTextBlock Text="{Binding Status}" Classes.error="{Binding IsError}" TextWrapping="Wrap" MaxLines="3" />
-          <TextBlock Text="{Binding State}" Classes="soft" TextTrimming="CharacterEllipsis" />
           <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
-            <TextBlock Text="{Binding Cache}" Classes="soft" TextTrimming="CharacterEllipsis" />
-            <TextBlock Grid.Column="1" Text="{Binding Audio}" Classes="soft" />
+            <SelectableTextBlock Text="{Binding Status}" Classes.error="{Binding IsError}" TextWrapping="Wrap" MaxLines="3" />
+            <TextBlock Grid.Column="1" Text="{Binding Audio}" Classes="soft" VerticalAlignment="Center" />
+          </Grid>
+          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
+            <TextBlock Text="{Binding State}" Classes="soft" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding State}" />
+            <TextBlock Grid.Column="1" Text="{Binding Cache}" Classes="soft" FontFeatures="tnum" />
           </Grid>
         </StackPanel>
       </Border>

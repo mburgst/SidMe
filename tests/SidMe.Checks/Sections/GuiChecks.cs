@@ -193,6 +193,58 @@ internal static class GuiChecks
             }, CancellationToken.None).GetAwaiter().GetResult(),
             "0:30 inside the collection from either view, no length outside; G returns to where each view was");
 
+        Check("the folder list keeps its place: Backspace lands on the folder left, and J finds the playing tune again", () =>
+        {
+            (PlayerViewModel player, MainWindow window) = Open(new StartRequest.PlayFile(tunes[1], 0));
+            using PlayerSession session = player.Session;
+            LibraryViewModel library = player.Library;
+            ListBox list = window.FindControl<ListBox>("FolderList")!;
+            void Settle() => Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            string On() => (window.FocusManager?.GetFocusedElement() as ListBoxItem)?.DataContext is LibraryEntry entry ? entry.Name : "nothing";
+
+            Settle();
+            bool start = library.Selected?.Name == "B.sid";
+            Press(window, PhysicalKey.J);
+            Settle();
+            string playing = On();
+            Press(window, PhysicalKey.Backspace);
+            Settle();
+            string left = On();
+            Press(window, PhysicalKey.Enter);
+            Settle();
+            string back = On();
+            library.Filter = "A.sid";
+            window.FindControl<TextBox>("FilterBox")!.Focus();
+            Press(window, PhysicalKey.Escape);
+            Settle();
+            bool cleared = library.Filter.Length == 0 && library.Entries.Count == 2 && list.IsKeyboardFocusWithin;
+            library.Selected = library.Entries.Single(entry => entry.IsCurrent);
+            player.PreviousFile();
+            bool follows = library.Selected?.Name == "A.sid";
+            Console.WriteLine($"          start {start}, J on {playing}, Backspace on {left}, Enter on {back}, cleared {cleared}, follows {follows}");
+            window.Close();
+            return start && playing == "B.sid" && left == "T" && back == "B.sid" && cleared && follows;
+        }, "the keys stay in the list: B.sid, its folder T, B.sid; Escape clears the filter; the choice goes along with the player");
+
+        Check("any tune becomes a favourite without playing it, the songs are listed with lengths, and the window keeps its size", () =>
+        {
+            (PlayerViewModel player, MainWindow window) = Open(new StartRequest.PlayFile(tunes[0], 0));
+            using PlayerSession session = player.Session;
+            player.ToggleFavourite(tunes[1]);
+            bool favourite = session.Library.IsFavourite(tunes[1]) && Path.GetFileName(session.CurrentFile) == "A.sid";
+            player.ToggleFavourite(tunes[1]);
+            bool songs = player.SongList().SequenceEqual(["1   0:30", "2   0:30"]);
+            player.SelectSubtune(2);
+            bool picked = player.Song == "2 / 2" && window.Title == player.WindowTitle && window.Title!.EndsWith("SidMe", StringComparison.Ordinal);
+            window.Width = 1200;
+            window.Height = 800;
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            window.Close();
+            bool size = session.Config is { WindowWidth: 1200, WindowHeight: 800, LibraryWidth: > 200, WindowMaximized: false };
+            Console.WriteLine($"          {(favourite, songs, picked, size)} {session.Config.WindowWidth} x {session.Config.WindowHeight}, library {session.Config.LibraryWidth}");
+            return favourite && !session.Library.IsFavourite(tunes[1]) && songs && picked && size;
+        }, "marked and unmarked while A.sid plays, 0:30 for both songs, the second picked, 1200 x 800 kept");
+
         Check("the voice buttons mute and bring back, and the next tune has all voices", () =>
         {
             (PlayerViewModel player, MainWindow window) = Open(new StartRequest.PlayFile(tunes[0], 0));
