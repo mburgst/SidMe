@@ -174,7 +174,7 @@ internal static partial class SidFpNative
     }
 
     /// <summary>Must match SIDFP_ABI_VERSION in sidfp_bridge.h.</summary>
-    internal const int ExpectedAbiVersion = 10;
+    internal const int ExpectedAbiVersion = 11;
 
     // Every export is cdecl. Only sidfp_cache_start takes a string, marshalled as
     // UTF-8. The two const char* returns stay IntPtr on purpose: a string return

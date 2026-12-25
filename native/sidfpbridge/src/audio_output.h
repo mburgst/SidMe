@@ -3,6 +3,7 @@
 // A thin owner of one miniaudio playback device. It keeps miniaudio.h, all
 // 95,000 lines of it, out of every other translation unit.
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
 
@@ -35,6 +36,11 @@ namespace sidfp::detail
         /// Blocks until the callback has returned and will not be called again
         /// before the next start(). Safe to call when not started or not open.
         void stop();
+
+        /// Closes and reopens a device that is started but does not keep time, and
+        /// starts it again. Does nothing once playing is false: whoever cleared it
+        /// is about to stop the device, or has. True when the device was reopened.
+        bool restart(const std::atomic<bool>& playing);
 
         /// Releases the device and its context. Idempotent.
         void uninit();

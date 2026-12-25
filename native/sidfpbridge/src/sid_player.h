@@ -80,6 +80,10 @@ namespace sidfp::detail
 
         void pcmThreadMain();
 
+        /// Reopens an output device that plays in slow motion or not at all; for the render
+        /// thread, with mutex_ not held.
+        void watchDevice();
+
         /// Renders one live chunk. Must be called with mutex_ held. On failure the
         /// reason has been written to error.
         bool renderLive(std::vector<int16_t>& output, ErrorText& error);
@@ -162,6 +166,13 @@ namespace sidfp::detail
         PcmCache cache_;
 
         std::atomic<uint64_t> callbackCount_{0};
+        std::atomic<uint32_t> deviceRestarts_{0};
+        // The render thread's own: see watchDevice().
+        std::atomic<uint64_t> framesRequested_{0};
+        uint64_t windowFrames_ = 0;
+        std::chrono::steady_clock::time_point watchedAt_{};
+        std::chrono::milliseconds windowTime_{0};
+        std::chrono::milliseconds windowLength_{DeviceWatchWindow};
         std::atomic<uint64_t> renderChunkCount_{0};
         std::atomic<int> lastPlayFrames_{0};
         std::atomic<int> lastMixedSamples_{0};

@@ -22,6 +22,8 @@ internal struct NativeDebugInfo
     public NativeText256 LastError;
     // Appended in ABI 6, mirroring the tail of SidFpDebugInfo.
     public int OutputPeak;
+    // Appended in ABI 11.
+    public uint DeviceRestarts;
 
     public readonly AudioDebugInfo ToManaged() => new(
         CallbackCount,
@@ -35,5 +37,6 @@ internal struct NativeDebugInfo
         QueueSamples,
         Underruns,
         NativeText.Utf8(LastError),
-        OutputPeak);
+        OutputPeak,
+        DeviceRestarts);
 }

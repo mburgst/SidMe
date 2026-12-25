@@ -561,6 +561,7 @@ namespace sidfp::detail
         target->queueSamples = static_cast<uint32_t>(std::min<std::size_t>(pcmRing_.available(), UINT32_MAX));
         target->underruns = static_cast<uint32_t>(std::min<uint64_t>(underrunCount_.load(std::memory_order_acquire), UINT32_MAX));
         target->outputPeak = outputPeak_.load(std::memory_order_relaxed);
+        target->deviceRestarts = deviceRestarts_.load(std::memory_order_acquire);
         // While a live failure is playing out, or once it has, its reason is what
         // the debug line must show. It has its own slot because lastError_ is
         // cleared by the next successful call, and the prerender that follows
@@ -591,6 +592,7 @@ namespace sidfp::detail
     void SidFpPlayer::fillDeviceBuffer(int16_t* out, uint32_t frameCount)
     {
         callbackCount_.fetch_add(1, std::memory_order_acq_rel);
+        framesRequested_.fetch_add(frameCount, std::memory_order_acq_rel);
 
         const size_t requestedSamples = static_cast<size_t>(frameCount) * static_cast<size_t>(format_.channels);
         std::memset(out, 0, requestedSamples * sizeof(int16_t));
@@ -705,6 +707,57 @@ namespace sidfp::detail
         }
     }
 
+    /// Core Audio can play in slow motion without reporting anything: on Apple
+    /// silicon virtual machines it was seen to ask for audio 1.5 times a second in
+    /// place of 100, from the start or from the middle of a song, and the clock and
+    /// auto-advance crawled along. Reopening the device is the remedy. The live ring
+    /// and the cache cursor move only in the callback, so playback goes on at the
+    /// very sample where it was.
+    void SidFpPlayer::watchDevice()
+    {
+        using std::chrono::milliseconds;
+        const auto now = std::chrono::steady_clock::now();
+        const uint64_t frames = framesRequested_.load(std::memory_order_acquire);
+
+        const auto startWindow = [&]
+        {
+            windowFrames_ = frames;
+            windowTime_ = milliseconds(0);
+        };
+
+        // Capped, so time this thread did not run, a suspended computer or a
+        // stopped debugger, does not count against the device.
+        const milliseconds passed = std::min(milliseconds(100),
+            std::chrono::duration_cast<milliseconds>(now - watchedAt_));
+        if (!playing_.load(std::memory_order_acquire))
+        {
+            watchedAt_ = now;
+            startWindow();
+            return;
+        }
+        if (passed <= milliseconds(0))
+            return;
+
+        watchedAt_ = now;
+        windowTime_ += passed;
+        if (windowTime_ < windowLength_)
+            return;
+
+        const uint64_t due = static_cast<uint64_t>(format_.sampleRate) * static_cast<uint64_t>(windowTime_.count()) / 1000;
+        const bool slow = (frames - windowFrames_) * DeviceSlowDivisor < due;
+        startWindow();
+        if (!slow)
+        {
+            windowLength_ = DeviceWatchWindow;
+            return;
+        }
+
+        // A device that stays slow is reopened less and less often.
+        windowLength_ = std::min(windowLength_ * 2, DeviceWatchWindow * 16);
+        if (audio_.restart(playing_))
+            deviceRestarts_.fetch_add(1, std::memory_order_acq_rel);
+    }
+
     /// Producer for pcmRing_. Runs for the life of the player and idles unless
     /// the engine is actually the live audio source.
     void SidFpPlayer::pcmThreadMain()
@@ -782,6 +835,8 @@ namespace sidfp::detail
                         }
                     }
                 }
+
+                watchDevice();
 
                 // Release the output device once playback has ended by itself.
                 // Without this it stayed in the started state forever, holding the

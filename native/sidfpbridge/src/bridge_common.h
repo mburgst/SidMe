@@ -3,6 +3,7 @@
 // Constants and small helpers shared by every part of the bridge.
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -46,6 +47,12 @@ namespace sidfp::detail
     // change is heard only when what was rendered before it has played out, more
     // than a second with the ring full. As much as playback starts with.
     constexpr size_t PcmVoiceLead = PcmPrimeSamples;
+
+    // The playing device is judged over windows of this length, long enough for any
+    // device to start, wireless ones included. One that took less than a quarter
+    // of the audio the time called for is reopened.
+    constexpr std::chrono::milliseconds DeviceWatchWindow{1500};
+    constexpr int DeviceSlowDivisor = 4;
 
     // What libsidplayfp's romBank<N>::set copies out of each ROM pointer.
     constexpr size_t KernalRomBytes = 0x2000;

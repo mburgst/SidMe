@@ -23,6 +23,7 @@ static_assert(sizeof(SidFpTuneInfo) == 1688, "SidFpTuneInfo ABI changed - update
 static_assert(offsetof(SidFpTuneInfo, songLengthMs) == 1684, "SidFpTuneInfo tail moved - update NativeTuneInfo.cs");
 static_assert(sizeof(SidFpDebugInfo) == 312, "SidFpDebugInfo ABI changed - update NativeDebugInfo.cs and SIDFP_ABI_VERSION");
 static_assert(offsetof(SidFpDebugInfo, outputPeak) == 304, "SidFpDebugInfo tail moved - update NativeDebugInfo.cs");
+static_assert(offsetof(SidFpDebugInfo, deviceRestarts) == 308, "SidFpDebugInfo tail moved - update NativeDebugInfo.cs");
 static_assert(sizeof(SidFpCacheInfo) == 824, "SidFpCacheInfo ABI changed - update NativeCacheInfo.cs and SIDFP_ABI_VERSION");
 
 using sidfp::detail::SidFpPlayer;

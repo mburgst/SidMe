@@ -321,6 +321,20 @@ namespace sidfp::detail
         device_->idleSince = std::chrono::steady_clock::now();
     }
 
+    bool AudioOutput::restart(const std::atomic<bool>& playing)
+    {
+        std::lock_guard<std::mutex> guard(device_->lock);
+        if (!playing.load(std::memory_order_acquire)
+            || !device_->initialized || !ma_device_is_started(&device_->device))
+            return false;
+
+        device_->close();
+        if (device_->open() != MA_SUCCESS && device_->openOnAnyBackend() != MA_SUCCESS)
+            return false;
+        ma_device_start(&device_->device);
+        return true;
+    }
+
     void AudioOutput::uninit()
     {
         std::lock_guard<std::mutex> guard(device_->lock);

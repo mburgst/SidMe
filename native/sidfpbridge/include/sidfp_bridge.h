@@ -76,6 +76,9 @@ typedef struct SidFpDebugInfo
     // Appended in ABI 6: the largest sample magnitude in the last block handed to
     // the device, after volume scaling. 0 when paused or silent.
     int32_t outputPeak;
+    // Appended in ABI 11: how often the output device was reopened because it asked
+    // for audio far too slowly while playing. Never reset.
+    uint32_t deviceRestarts;
 } SidFpDebugInfo;
 
 typedef struct SidFpCacheInfo
@@ -159,7 +162,7 @@ typedef struct SidFpSettings
 // ABI handshake. Bumped whenever a struct passed across this boundary changes
 // shape or an export is added. The managed side checks it once at startup so a stale bridge DLL next
 // to the executable fails loudly instead of reading past the end of a struct.
-#define SIDFP_ABI_VERSION 10
+#define SIDFP_ABI_VERSION 11
 
 SIDFP_API int32_t sidfp_abi_version(void);
 

@@ -42,7 +42,8 @@ jobs:
 
       # A runner has no ROMs, no HVSC and no sound card. The check runner then
       # plays a synthetic PSID, a held triangle note, on libsidplayfp's built-in
-      # KERNAL replacement through miniaudio's null device, opens the graphical
+      # KERNAL replacement through miniaudio's null device (on macOS through Core
+      # Audio, which the runners do have), opens the graphical
       # player on a headless platform, and skips only the checks that need the real
       # HVSC or wall-clock audio timing. Exit 2 means the bridge could not be
       # loaded at all, which is a failure here.
