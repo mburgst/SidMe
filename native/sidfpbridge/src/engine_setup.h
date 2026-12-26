@@ -16,6 +16,7 @@
 
 class sidbuilder;
 class sidplayfp;
+class SidTune;
 
 namespace sidfp::detail
 {
@@ -31,16 +32,25 @@ namespace sidfp::detail
     /// Re-applies the ReSIDfp tunables to an existing builder. No-op for SIDLite.
     void applyReSidBuilderSettings(sidbuilder* builder, const SidFpSettings& settings);
 
-    /// Sets again what a SID reset clears. libresidfp 1.3.0 forgets the strong
-    /// pulse+saw flag in WaveformGenerator::reset, and every load and reset of a
-    /// tune resets the chips after the builder has configured them. Call after each.
+    /// Sets again what a SID reset clears: libresidfp forgets the strong pulse+saw
+    /// flag in WaveformGenerator::reset, and every load and reset of a tune resets
+    /// the chips after the builder has configured them. Call after each.
     void applyAfterSidReset(sidbuilder* builder, const SidFpSettings& settings);
 
     /// Mutes the voices of <paramref name="mask"/>, see sidfp_set_muted_voices, and
-    /// turns the others on. Call after every load: that installs fresh chips.
+    /// turns the others on.
     void applyMutedVoices(sidplayfp& engine, uint32_t mask);
 
-    /// The SidConfig both engines are configured with.
+    enum class SetupStatus { Ready, ConfigFailed, LoadFailed };
+
+    /// Configures the engine and loads the tune into it, with everything that has to
+    /// be set again on the chips a load installs. Live playback and the cache worker
+    /// both go through here, so a cache holds what is heard live. engine.error() says
+    /// why it failed.
+    SetupStatus loadConfigured(sidplayfp& engine, sidbuilder& builder, SidTune& tune,
+                               const SidFpSettings& settings, int sampleRate, uint32_t mutedVoices);
+
+    /// The SidConfig loadConfigured uses.
     SidConfig makeSidConfig(const SidFpSettings& settings, int sampleRate, sidbuilder* builder);
 
     /// The three C64 ROM images, each either exactly the size libsidplayfp copies

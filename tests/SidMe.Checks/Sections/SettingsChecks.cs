@@ -59,16 +59,15 @@ internal static class SettingsChecks
                     }
                 }
                 return ok;
-            }, "for each of the 20 rows, the settings read back from the bridge equal the ones applied");
+            }, "for every row, the settings read back from the bridge equal the ones applied");
 
-            r.Check("the bridge clamps what it is given itself, noise level 0 included", () =>
+            r.Check("the bridge clamps what it is given itself", () =>
             {
                 // The app normalises before it hands anything over, so the bridge's own
-                // clamps were never reached by a check; emptying them passed. They are
-                // what stands between noise level 0 and libresidfp's shift by -1.
+                // clamps were never reached by a check; emptying them passed.
                 using var bare = new SidPlayer(env.Roms);
                 NativeSidSettings raw = new SidPlaybackSettings().ToNative();
-                raw.NoiseLevel = 0;
+                raw.NoiseLevel = -3;
                 raw.Caps6581 = 9;
                 raw.CombinedWaveformsStrength = -3;
                 raw.DacLeakage = 7.5;
@@ -85,10 +84,10 @@ internal static class SettingsChecks
                     return false;
 
                 Console.WriteLine($"          noise {back.NoiseLevel} and {high.NoiseLevel}, caps {back.Caps6581}, waveforms {back.CombinedWaveformsStrength}, leakage {back.DacLeakage}, delay {back.PowerOnDelay}, engine {back.EmulationEngine}, C64 {back.DefaultC64Model}");
-                return back.NoiseLevel == 1 && high.NoiseLevel == 8 && back.Caps6581 == 2 && back.CombinedWaveformsStrength == 0
+                return back.NoiseLevel == 0 && high.NoiseLevel == 8 && back.Caps6581 == 2 && back.CombinedWaveformsStrength == 0
                     && back.DacLeakage == 1.0 && back.PowerOnDelay == SidPlaybackSettings.MaxPowerOnDelay
                     && back.EmulationEngine == 1 && back.DefaultC64Model == 4;
-            }, "noise 0 and 42 come back as 1 and 8, and every other out-of-range value at its nearest bound");
+            }, "noise -3 and 42 come back as 0 and 8, and every other out-of-range value at its nearest bound");
 
             r.Check("settings round-trip through the native bridge unchanged", () =>
             {
@@ -119,11 +118,9 @@ internal static class SettingsChecks
                 player.ApplySettings(s);
                 SidPlaybackSettings back = player.Settings;
 
-                // 0 is libresidfp's "no noise", which it shifts by -1: never passed on.
-                var native = (s with { NoiseLevel = 0 }).ToNative();
                 return back.DacLeakage == 1.0 && back.Offset6581 == 0.0 && back.DcbRes == 1.0
-                    && back.Caps6581 == 2 && back.NoiseLevel == 8 && native.NoiseLevel == 1;
-            }, "clamped into 0.0..1.0, caps to 0..2, the noise level to 1..8 with 0 never sent");
+                    && back.Caps6581 == 2 && back.NoiseLevel == 8;
+            }, "clamped into 0.0..1.0, caps to 0..2, the noise level to 0..8");
 
             r.Check("the background noise level reaches ReSIDfp", () =>
             {
@@ -131,10 +128,11 @@ internal static class SettingsChecks
                 // A silent tune leaves the noise as the whole output, so the top level
                 // has to be far louder than the bottom one.
                 (double quiet, double quietMean) = RenderSpread(env, Fixtures.SilentPsid(), s => s with { NoiseLevel = 1 }, "noise-1");
+                (double off, _) = RenderSpread(env, Fixtures.SilentPsid(), s => s with { NoiseLevel = 0 }, "noise-0");
                 (double loud, double loudMean) = RenderSpread(env, Fixtures.SilentPsid(), s => s with { NoiseLevel = 8 }, "noise-8");
-                Console.WriteLine($"          spread of a silent tune at noise level 1: {quiet:0.00} (mean {quietMean:0.00}), at 8: {loud:0.00} (mean {loudMean:0.00})");
-                return loud > 1.0 && loud > quiet * 8;
-            }, "a silent tune's spread at level 8 is above 1 and more than eight times that at level 1");
+                Console.WriteLine($"          spread of a silent tune without noise: {off:0.00}, at noise level 1: {quiet:0.00} (mean {quietMean:0.00}), at 8: {loud:0.00} (mean {loudMean:0.00})");
+                return off == 0 && loud > 1.0 && loud > quiet * 8;
+            }, "no spread at all at level 0, and a silent tune's spread at level 8 is above 1 and more than eight times that at level 1");
 
             r.Check("the 6581 filter caps reach ReSIDfp", () =>
             {
@@ -146,6 +144,27 @@ internal static class SettingsChecks
                 static bool Apart(double a, double b) => Math.Abs(a - b) > 0.02 * Math.Max(a, b);
                 return level.All(v => v > 100) && Apart(level[0], level[1]) && Apart(level[0], level[2]) && Apart(level[1], level[2]);
             }, "the spread differs by more than 2% between each pair of 470pF, 2200pF and 330pF");
+
+            r.Check("the filter can be switched off on both engines", () =>
+            {
+                bool ok = true;
+                for (int engine = 0; engine < 2; engine++)
+                {
+                    double[] level = [.. new[] { true, false }.Select(on => RenderSpread(env, Fixtures.FilteredPsid(),
+                        s => s with { EmulationEngine = engine, FilterEnabled = on }, $"filter-{engine}-{on}").Spread)];
+                    Console.WriteLine($"          {SettingsLabels.EmulationEngines[engine]}, spread of a filtered note: {level[0]:0} with the filter, {level[1]:0} without");
+                    ok &= level[0] > 100 && Math.Abs(level[0] - level[1]) > 0.05 * level[0];
+                }
+                return ok;
+            }, "a filtered note comes out at another level without it");
+
+            r.Check("X and Y are cleared before a tune's init when asked for", () =>
+            {
+                double[] level = [.. new[] { false, true }.Select(clear => RenderSpread(env, Fixtures.VolumeFromXPsid(),
+                    s => s with { ClearXyBeforeInit = clear, NoiseLevel = 0 }, $"xy-{clear}").Spread)];
+                Console.WriteLine($"          spread of a tune that takes its volume from X: {level[0]:0} as is, {level[1]:0} cleared");
+                return level[1] > 100 && level[0] != level[1];
+            }, "a tune that depends on X plays differently");
 
             r.Check("strong pulse+saw reaches ReSIDfp", () =>
             {
@@ -256,6 +275,7 @@ internal static class SettingsChecks
                 d with { DefaultSidModel = 1 }, d with { ForceSidModel = true }, d with { DigiBoost = true },
                 d with { CiaModel = 1 }, d with { SamplingMethod = 0 }, d with { PowerOnDelay = 0 },
                 d with { SecondSidAddress = 0xd420 }, d with { ThirdSidAddress = 0xd420 },
+                d with { ClearXyBeforeInit = true }, d with { FilterEnabled = false },
                 d with { Filter6581Curve = 0.55 }, d with { Filter6581Range = 0.55 }, d with { Filter8580Curve = 0.55 },
                 d with { Caps6581 = 1 }, d with { CombinedWaveformsStrength = 1 },
                 d with { StrongPulseSaw = true },
@@ -268,6 +288,7 @@ internal static class SettingsChecks
                 d with { DefaultSidModel = 1 }, d with { ForceSidModel = true }, d with { DigiBoost = true },
                 d with { CiaModel = 2 }, d with { SamplingMethod = 0 }, d with { PowerOnDelay = -1 },
                 d with { SecondSidAddress = 0xdfe0 }, d with { ThirdSidAddress = 0xdfe0 },
+                d with { ClearXyBeforeInit = true }, d with { FilterEnabled = false },
                 d with { Filter6581Curve = 0.45 }, d with { Filter6581Range = 0.45 }, d with { Filter8580Curve = 0.45 },
                 d with { Caps6581 = 2 }, d with { CombinedWaveformsStrength = 2 },
                 d with { StrongPulseSaw = true },
@@ -286,7 +307,7 @@ internal static class SettingsChecks
                 }
             }
             return true;
-        }, "the same result as the replaced switch for +1 and -1 on all 21 rows, the caps cycling 470/2200/330pF and the noise level stepping by one");
+        }, "the same result as the replaced switch for +1 and -1 on all 23 rows, the caps cycling 470/2200/330pF and the noise level stepping by one");
 
         r.Check("the 0.0 to 1.0 tunables stay exactly on the 0.05 grid", () =>
         {

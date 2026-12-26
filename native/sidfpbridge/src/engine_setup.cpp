@@ -4,6 +4,7 @@
 
 #include "residfp_compat.h"
 #include <sidplayfp/sidbuilder.h>
+#include <sidplayfp/SidTune.h>
 #include <sidplayfp/builders/residfp.h>
 #include <sidplayfp/builders/sidlite.h>
 
@@ -139,6 +140,8 @@ namespace sidfp::detail
         // libresidfp's own default, Noise::defLevel.
         settings.noiseLevel = 5;
         settings.strongPulseSaw = 0;
+        settings.filterEnabled = 1;
+        settings.clearXyBeforeInit = 0;
         return settings;
     }
 
@@ -169,10 +172,10 @@ namespace sidfp::detail
         settings.dacLeakage = clampUnit(settings.dacLeakage);
         settings.offset6581 = clampUnit(settings.offset6581);
         settings.dcbRes = clampUnit(settings.dcbRes);
-        // Never 0: libresidfp's Noise::setLevel computes 1 << (level - 1), a
-        // negative shift for 0, and its own clamp lets 0 through.
-        settings.noiseLevel = std::clamp(settings.noiseLevel, 1, 8);
+        settings.noiseLevel = std::clamp(settings.noiseLevel, 0, 8);
         settings.strongPulseSaw = settings.strongPulseSaw != 0 ? 1 : 0;
+        settings.filterEnabled = settings.filterEnabled != 0 ? 1 : 0;
+        settings.clearXyBeforeInit = settings.clearXyBeforeInit != 0 ? 1 : 0;
         return settings;
     }
 
@@ -218,6 +221,26 @@ namespace sidfp::detail
         for (unsigned int chip = 0; chip < 3; chip++)
             for (unsigned int voice = 0; voice < 4; voice++)
                 engine.mute(chip, voice, ((mask >> (chip * 4 + voice)) & 1u) != 0);
+    }
+
+    SetupStatus loadConfigured(sidplayfp& engine, sidbuilder& builder, SidTune& tune,
+                               const SidFpSettings& settings, int sampleRate, uint32_t mutedVoices)
+    {
+        // Configured with no tune loaded, then loaded: Player::config powers a loaded
+        // tune up before it stores the configuration it was given, so an explicit
+        // power-on delay would take effect one load late.
+        engine.load(nullptr);
+        engine.zeroXyHack(settings.clearXyBeforeInit != 0);
+        if (!engine.config(makeSidConfig(settings, sampleRate, &builder)))
+            return SetupStatus::ConfigFailed;
+        if (!engine.load(&tune))
+            return SetupStatus::LoadFailed;
+
+        applyAfterSidReset(&builder, settings);
+        applyMutedVoices(engine, mutedVoices);
+        for (unsigned int chip = 0; chip < engine.installedSIDs(); chip++)
+            engine.filter(chip, settings.filterEnabled != 0);
+        return SetupStatus::Ready;
     }
 
     SidConfig makeSidConfig(const SidFpSettings& settings, int sampleRate, sidbuilder* builder)

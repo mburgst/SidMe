@@ -21,14 +21,14 @@ internal struct NativeSidSettings
     public double Filter8580Curve;
     public int Caps6581;
     public int CombinedWaveformsStrength;
-    // ReSIDfp tunables added in libsidplayfp 3.1, then 3.2. Must stay at the end
-    // and in this order: they mirror SidFpSettings in
-    // native/sidfpbridge/include/sidfp_bridge.h, which the bridge asserts is 104
-    // bytes with dacLeakage at offset 72 and noiseLevel at 96 and
-    // strongPulseSaw at 100.
+    // From here on in the order they were added, which the end of SidFpSettings in
+    // native/sidfpbridge/include/sidfp_bridge.h keeps to as well: 112 bytes, with
+    // dacLeakage at offset 72, noiseLevel at 96 and filterEnabled at 104.
     public double DacLeakage;
     public double Offset6581;
     public double DcbRes;
     public int NoiseLevel;
     public int StrongPulseSaw;
+    public int FilterEnabled;
+    public int ClearXyBeforeInit;
 }

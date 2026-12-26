@@ -6,11 +6,9 @@
 #
 # The two refs are PINNED and must be upgraded together:
 #
-#   Both are release tags. libresidfp 1.3 has the adjusted 6581 combined
-#   waveforms, the 330pF "Galway" caps for the 6581 and a background noise level
-#   in place of the dithering; libsidplayfp 3.2 is the first release that sets
-#   them, and the first that emulates the FM OPL chip of a Sound Expander. The
-#   bridge needs at least those two.
+#   Both are release tags, and the bridge needs at least these two: libsidplayfp
+#   3.3 can clear X and Y before a tune's init, libresidfp 1.3.1 takes a background
+#   noise level of 0.
 #
 #   libsidplayfp only forwards the ReSIDfp tunables a libresidfp actually has,
 #   decided when libsidplayfp itself is built: against libresidfp 1.2, 3.2 turns
@@ -18,8 +16,8 @@
 #   libresidfp is built and installed first, and both versions are checked
 #   before anything is built.
 
-LIBRESIDFP_REF="${LIBRESIDFP_REF:-v1.3.0}"
-LIBSIDPLAYFP_REF="${LIBSIDPLAYFP_REF:-v3.2.0}"
+LIBRESIDFP_REF="${LIBRESIDFP_REF:-v1.3.1}"
+LIBSIDPLAYFP_REF="${LIBSIDPLAYFP_REF:-v3.3.0}"
 
 # Prepare an existing or fresh checkout at a pinned ref.
 # 'make distclean' matters: autoreconf on a tree that still carries generated
@@ -117,7 +115,9 @@ sidfp_build_libs() {
 
   echo "==== libsidplayfp $LIBSIDPLAYFP_REF ===="
   cd "$WORK_DIR/libsidplayfp"
-  ./configure --prefix="$PREFIX" CXXFLAGS="-g -O3"
+  # Left to itself, configure adds the drivers of USB SID devices when it finds libusb
+  # or an FTDI library, and the packages would then need that library as well.
+  ./configure --prefix="$PREFIX" CXXFLAGS="-g -O3" --with-usbsid=no --with-exsid=no
   make -j"$jobs"
   make install-strip   # without the debug info, which is most of the size
 }

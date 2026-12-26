@@ -12,7 +12,7 @@ set -euo pipefail
 #   SIDFP_PREFIX=$HOME/.local/sidfp
 #   SIDFP_WORK=$HOME/src/sidfp-deps
 #   LIBRESIDFP_REF=<ref>, LIBSIDPLAYFP_REF=<ref>   (pins in scripts/lib/sidfp-deps.sh;
-#                                                 the bridge needs libsidplayfp 3.2 and libresidfp 1.3)
+#                                                 the bridge needs libsidplayfp 3.3 and libresidfp 1.3.1)
 
 PREFIX="${SIDFP_PREFIX:-$HOME/.local/sidfp}"
 WORK_DIR="${SIDFP_WORK:-${1:-$HOME/src/sidfp-deps}}"

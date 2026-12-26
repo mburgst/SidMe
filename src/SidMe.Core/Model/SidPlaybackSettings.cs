@@ -36,11 +36,8 @@ public sealed record SidPlaybackSettings
     /// <summary>libsidplayfp's SidConfig::MAX_POWER_ON_DELAY.</summary>
     public const int MaxPowerOnDelay = 0x1fff;
 
-    /// <summary>
-    /// The background noise range. libresidfp's own 0, no noise, is left out: its
-    /// Noise::setLevel shifts by level - 1, which is undefined for 0.
-    /// </summary>
-    public const int MinNoiseLevel = 1, MaxNoiseLevel = 8, DefaultNoiseLevel = 5;
+    /// <summary>libresidfp's background noise, 0 for none.</summary>
+    public const int MinNoiseLevel = 0, MaxNoiseLevel = 8, DefaultNoiseLevel = 5;
 
     public int EmulationEngine { get; set; }
     public int DefaultC64Model { get; set; }
@@ -85,6 +82,12 @@ public sealed record SidPlaybackSettings
 
     /// <summary>The stronger 6581 pulse and sawtooth combination of libresidfp 1.3.</summary>
     public bool StrongPulseSaw { get; set; }
+
+    /// <summary>Off plays every voice past the SID's filter, on either engine.</summary>
+    public bool FilterEnabled { get; set; } = true;
+
+    /// <summary>Clears X and Y before a tune's init routine, for the few that wrongly rely on it.</summary>
+    public bool ClearXyBeforeInit { get; set; }
 
     /// <summary>
     /// A clamped copy. The index bounds come from <see cref="SettingsLabels"/>, so the
@@ -158,7 +161,9 @@ public sealed record SidPlaybackSettings
         Offset6581 = native.Offset6581,
         DcbRes = native.DcbRes,
         NoiseLevel = native.NoiseLevel,
-        StrongPulseSaw = native.StrongPulseSaw != 0
+        StrongPulseSaw = native.StrongPulseSaw != 0,
+        FilterEnabled = native.FilterEnabled != 0,
+        ClearXyBeforeInit = native.ClearXyBeforeInit != 0
     };
 
     internal NativeSidSettings ToNative()
@@ -186,7 +191,9 @@ public sealed record SidPlaybackSettings
             Offset6581 = s.Offset6581,
             DcbRes = s.DcbRes,
             NoiseLevel = s.NoiseLevel,
-            StrongPulseSaw = s.StrongPulseSaw ? 1 : 0
+            StrongPulseSaw = s.StrongPulseSaw ? 1 : 0,
+            FilterEnabled = s.FilterEnabled ? 1 : 0,
+            ClearXyBeforeInit = s.ClearXyBeforeInit ? 1 : 0
         };
     }
 

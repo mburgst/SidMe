@@ -85,8 +85,8 @@ through P/Invoke.
 The two native libraries are pinned to release tags, and they have to move together:
 
 ```text
-libresidfp    v1.3.0   (2026-11-13)
-libsidplayfp  v3.2.0   (2026-12-06)
+libresidfp    v1.3.1   (2026-12-25)
+libsidplayfp  v3.3.0   (2026-12-25)
 miniaudio     0.11.26
 ```
 
@@ -94,7 +94,7 @@ libresidfp 1.3 has the adjusted 6581 combined waveforms, 330pF "Galway" caps for
 the 6581 and a background noise level in place of the dithering. libsidplayfp 3.2
 is the first release that sets them, adds the "strong pulse+saw" tunable for 6581
 chips, and emulates the FM OPL chip of an SFX Sound Expander. The bridge sets
-"strong pulse+saw" again after every load and stop: libresidfp 1.3.0 forgets it
+"strong pulse+saw" again after every load and stop: libresidfp forgets it
 when the chip is reset, which happens right after it has been configured.
 
 The noise replaces dithering that was shared by every engine in the process
@@ -117,12 +117,24 @@ versions before they build anything. The pins, that check and the build steps
 live once, in `scripts/lib/sidfp-deps.sh`, which both bootstrap scripts source;
 it also stops on a `configure.ac` with merge-conflict markers.
 
-The bridge needs at least libsidplayfp 3.2 and libresidfp 1.3: CMake refuses
-older ones, as does the bridge's own source. It used to carry a fallback for
-the 3.1 releases that nothing built or checked, while this project follows the
-newest of both. The noise level runs from 1 to 8 (5 by default): libresidfp's
-0, no noise, shifts by `level - 1` in `Noise::setLevel`, which is undefined for
-0, so it is not offered.
+The bridge needs at least libsidplayfp 3.3 and libresidfp 1.3.1: CMake refuses
+older ones, as does the bridge's own source. 3.3 can clear the X and Y registers
+before a tune's init routine, which a few broken tunes rely on, and 1.3.1 is the
+first that takes a background noise level of 0, no noise at all.
+
+libsidplayfp is built without its drivers for USB SID devices (`--with-usbsid=no
+--with-exsid=no`). It would otherwise pick up a libusb that happens to be on the
+building computer, and the packages would need it everywhere.
+
+### Compared with VICE
+
+Every tunable libresidfp has can be set, for the 6581: filter curve and range,
+filter capacitors, combined waveforms, strong pulse+saw, DAC leakage, wave offset,
+and for both chips the DC blocker and the noise. Of what VICE offers for its SID,
+`SidFilters` is "SID filter", the 8580D model is "DigiBoost on 8580", and the
+`SidResid…FilterCurve`, `…FilterRange`, `…CombinedWaveformStrength` and
+`…OldCaps` resources have the same names here. VICE's passband, gain and filter
+bias belong to the older reSID engine; libresidfp has nothing that corresponds.
 
 ## Keys
 
@@ -309,8 +321,8 @@ to install. That needs the platform's linker: the C++ workload of Visual Studio 
 its Build Tools on Windows, `clang` on Linux, Xcode's command line tools on macOS.
 Building and running from source does not.
 
-To try other versions of the libraries (the bridge needs libsidplayfp 3.2 and
-libresidfp 1.3 or newer):
+To try other versions of the libraries (the bridge needs libsidplayfp 3.3 and
+libresidfp 1.3.1 or newer):
 
 ```bash
 LIBRESIDFP_REF=<ref> LIBSIDPLAYFP_REF=<ref> ./scripts/bootstrap-libsidplayfp-unix.sh

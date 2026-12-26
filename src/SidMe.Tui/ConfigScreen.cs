@@ -13,8 +13,8 @@ internal static class ConfigScreen
     // SIDLite one before it said what it ignores.
     internal const string HelpLine = "Use ↑/↓ to select, ←/→ or Space to change, A/F10 apply, D defaults, Esc cancel.";
     internal const string ReloadNote = "Applying a change rewinds the tune; it plays again only if it was playing.";
-    internal const string SidLiteNote = "SIDLite/cRSID ignores digiboost, sampling method, noise and filter/DAC options.";
-    internal const string ReSidFpNote = "ReSIDfp is the high quality backend. The filter and DAC options apply to it.";
+    internal const string SidLiteNote = "SIDLite/cRSID ignores digiboost, sampling, noise and the filter/DAC tunables.";
+    internal const string ReSidFpNote = "ReSIDfp is the high quality backend. The filter and DAC tunables apply to it.";
     internal const string DefaultsNote = "Safe for most tunes: PAL, 6581, tune SID addresses, resample interpolate.";
 
     /// <summary>

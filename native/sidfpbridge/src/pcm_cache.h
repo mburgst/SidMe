@@ -137,10 +137,13 @@ namespace sidfp::detail
 
         void workerMain(CacheRenderJob job);
         void exportMain(CacheRenderJob job);
+        /// Runs a worker's work and publishes how it ended; body is
+        /// int(std::string& error, std::string& wavPath).
+        template <typename Body>
+        void runAndPublish(const CacheRenderJob& job, Body body);
         /// Renders the job; wavPath receives the WAV path it wrote, if any.
         int render(const CacheRenderJob& job, std::string& error, std::string& wavPath);
         void publish(int result, const char* error, const CacheRenderJob& job, std::string wavPath);
-        void publishExport(int result, const char* error, std::string wavPath);
 
         /// Cancel and join. Caller holds threadMutex_.
         void cancelLocked();

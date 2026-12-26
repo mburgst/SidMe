@@ -131,6 +131,25 @@ internal static class Fixtures
         return tune;
     }
 
+    /// <summary>A held sawtooth whose init takes the volume from X: 15 when X is 0, less or silent otherwise.</summary>
+    public static byte[] VolumeFromXPsid()
+    {
+        byte[] tune = Psid(songs: 1, startSong: 1, load: 0x1000, payload: 64);
+        byte[] code =
+        [
+            0x4C, 0x06, 0x10,               // $1000 init: JMP $1006
+            0x60, 0x00, 0x00,               // $1003 play: RTS
+            0x8A, 0x49, 0x0F,               // $1006 TXA  EOR #$0F
+            0x29, 0x0F, 0x8D, 0x18, 0xD4,   //       AND #$0F  STA $D418
+            0xA9, 0x20, 0x8D, 0x01, 0xD4,   //       LDA #$20  STA $D401   frequency high byte
+            0xA9, 0xF0, 0x8D, 0x06, 0xD4,   //       LDA #$F0  STA $D406   sustain 15, release 0
+            0xA9, 0x21, 0x8D, 0x04, 0xD4,   //       LDA #$21  STA $D404   sawtooth, gate on
+            0x60,                           //       RTS
+        ];
+        code.CopyTo(tune, 0x7c);
+        return tune;
+    }
+
     /// <summary>
     /// A PSID v5 (libsidplayfp 3.2) with two silent subtunes whose own lengths,
     /// 0:07.5 and 1:02, end the file: four BCD bytes each, MM SS 0M MM.

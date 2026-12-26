@@ -126,13 +126,17 @@ typedef struct SidFpSettings
     double dacLeakage;                   // 0.0 none .. 1.0 standard leakage (default 1.0)
     double offset6581;                   // 0.0 average digis .. 1.0 loud digis (default 1.0)
     double dcbRes;                       // 0.0 ~1.6Hz .. 1.0 ~16Hz DC blocker (default 0.0)
-    // Appended in ABI 7, libsidplayfp 3.2 with libresidfp 1.3: the background
-    // noise that replaced libresidfp's dithering, 1 .. 8 (default 5). libresidfp's
-    // 0, no noise, is not accepted: Noise::setLevel shifts by level - 1.
+    // Appended in ABI 7: libresidfp's background noise, 0 none .. 8 (default 5).
     int32_t noiseLevel;
     // Appended in ABI 9, in what was padding: non-zero for the stronger 6581 pulse
     // and sawtooth combination of libresidfp 1.3 (default 0).
     int32_t strongPulseSaw;
+    // Appended in ABI 13, for either engine: 0 plays every voice past the SID's
+    // filter (default 1).
+    int32_t filterEnabled;
+    // Appended in ABI 13: non-zero clears the X and Y registers before a tune's init
+    // routine, for the few that wrongly rely on it (default 0).
+    int32_t clearXyBeforeInit;
 } SidFpSettings;
 
 // Result codes. Every int32_t-returning entry point returns 0 on success and a
@@ -162,7 +166,7 @@ typedef struct SidFpSettings
 // ABI handshake. Bumped whenever a struct passed across this boundary changes
 // shape or an export is added. The managed side checks it once at startup so a stale bridge DLL next
 // to the executable fails loudly instead of reading past the end of a struct.
-#define SIDFP_ABI_VERSION 12
+#define SIDFP_ABI_VERSION 13
 
 SIDFP_API int32_t sidfp_abi_version(void);
 

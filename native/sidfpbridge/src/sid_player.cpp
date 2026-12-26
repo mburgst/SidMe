@@ -982,31 +982,21 @@ namespace sidfp::detail
         // WAV cache renders with exactly the filter/DAC settings heard live.
         applyReSidBuilderSettings(builder_.get(), settings_);
 
-        // Configured with no tune loaded, then loaded. Player::config powers a
-        // loaded tune up before it stores the configuration it was given, so the
-        // power-on delay came from the configuration before: an explicit delay
-        // took effect one load late, and a cache render, always a fresh engine,
-        // started from libsidplayfp's random default whatever was set. With no
-        // tune loaded, config only records the configuration, and load powers up
-        // with it.
-        engine_.load(nullptr);
-        if (!engine_.config(makeSidConfig(effectiveSettings(), format_.sampleRate, builder_.get())))
+        switch (loadConfigured(engine_, *builder_, *tune_, effectiveSettings(), format_.sampleRate, mutedVoices_))
         {
-            releaseUnusedBuilders();
-            return fail(engine_.error(), -14);
+            case SetupStatus::Ready:
+                break;
+            case SetupStatus::ConfigFailed:
+                releaseUnusedBuilders();
+                return fail(engine_.error(), -14);
+            case SetupStatus::LoadFailed:
+                // A failed load runs sidRelease() in config's own catch, so retired
+                // builders can usually be freed here too; prune rather than leak one
+                // per failed attempt.
+                releaseUnusedBuilders();
+                return fail(engine_.error(), loadFailCode);
         }
 
-        if (!engine_.load(tune_.get()))
-        {
-            // A failed load runs sidRelease() in config's own catch, so retired
-            // builders can usually be freed here too; prune rather than leak one
-            // per failed attempt.
-            releaseUnusedBuilders();
-            return fail(engine_.error(), loadFailCode);
-        }
-
-        applyAfterSidReset(builder_.get(), settings_);
-        applyMutedVoices(engine_, mutedVoices_);
         return configureEngineForLoadedTune();
     }
 

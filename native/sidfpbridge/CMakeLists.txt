@@ -44,12 +44,12 @@ target_compile_definitions(sevenzip_decoder PRIVATE Z7_PPMD_SUPPORT)
 set_target_properties(sevenzip_decoder PROPERTIES C_VISIBILITY_PRESET hidden)
 
 find_package(PkgConfig REQUIRED)
-# The newest of both is the minimum: libsidplayfp 3.2 for the 330pF 6581 caps and
-# the noise level, libresidfp 1.3 for libsidplayfp to forward them to. Built
-# against an older libresidfp, libsidplayfp accepts them and ignores them; the
+# The newest of both is the minimum: libsidplayfp 3.3 for clearing X and Y before a
+# tune's init, libresidfp 1.3.1 for a noise level of 0, which 1.3.0 shifts by -1.
+# Built against an older libresidfp, libsidplayfp ignores what that one lacks; the
 # bootstrap scripts guard that pairing, this guards the bridge's own build.
-pkg_check_modules(SIDPLAYFP REQUIRED IMPORTED_TARGET libsidplayfp>=3.2)
-pkg_check_modules(LIBRESIDFP REQUIRED IMPORTED_TARGET libresidfp>=1.3)
+pkg_check_modules(SIDPLAYFP REQUIRED IMPORTED_TARGET libsidplayfp>=3.3)
+pkg_check_modules(LIBRESIDFP REQUIRED IMPORTED_TARGET libresidfp>=1.3.1)
 message(STATUS "Building against libsidplayfp ${SIDPLAYFP_VERSION} + libresidfp ${LIBRESIDFP_VERSION}.")
 
 add_library(sidfpbridge SHARED

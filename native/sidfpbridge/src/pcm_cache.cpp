@@ -65,11 +65,13 @@ namespace sidfp::detail
                 && a.offset6581 == b.offset6581
                 && a.dcbRes == b.dcbRes
                 && a.noiseLevel == b.noiseLevel
-                && a.strongPulseSaw == b.strongPulseSaw;
+                && a.strongPulseSaw == b.strongPulseSaw
+                && a.filterEnabled == b.filterEnabled
+                && a.clearXyBeforeInit == b.clearXyBeforeInit;
         }
 
         // Every field is listed above. A new one has to be added there as well.
-        static_assert(sizeof(SidFpSettings) == 104, "SidFpSettings changed - update sameSettings");
+        static_assert(sizeof(SidFpSettings) == 112, "SidFpSettings changed - update sameSettings");
     }
 
     bool PcmCache::sameSource(const CacheRenderJob& job) const
@@ -381,19 +383,20 @@ namespace sidfp::detail
         return written;
     }
 
-    void PcmCache::workerMain(CacheRenderJob job)
+    template <typename Body>
+    void PcmCache::runAndPublish(const CacheRenderJob& job, Body body)
     {
         int result = 0;
         std::string error;
+        std::string written;
         // Text for the catch blocks, which must not allocate: the likeliest
         // exception here is bad_alloc, and a second one thrown from a handler
         // would leave this thread function and call std::terminate.
         char caught[256]{};
 
-        std::string written;
         try
         {
-            result = render(job, error, written);
+            result = body(error, written);
         }
         catch (const std::exception& ex)
         {
@@ -403,70 +406,27 @@ namespace sidfp::detail
         catch (...)
         {
             result = -98;
-            copyText(caught, "Unknown exception in background PCM cache renderer.");
+            copyText(caught, "Unknown exception in the PCM cache worker.");
         }
 
         publish(result, caught[0] != '\0' ? caught : error.c_str(), job, std::move(written));
     }
 
+    void PcmCache::workerMain(CacheRenderJob job)
+    {
+        runAndPublish(job, [&](std::string& error, std::string& written) { return render(job, error, written); });
+    }
+
     void PcmCache::exportMain(CacheRenderJob job)
     {
-        int result = 0;
-        std::string error;
-        char caught[256]{};
-
-        try
+        runAndPublish(job, [&](std::string& error, std::string& written)
         {
             // samples_ is stable: complete_ is set, nothing appends, and start()
             // and clear() join this thread before they touch it. The device
             // callback only reads it, under mutex_.
-            if (!writeWavFile(job.wavPath, samples_, format_, error, &cancel_))
-                result = -96;
-        }
-        catch (const std::exception& ex)
-        {
-            result = -97;
-            copyText(caught, ex.what());
-        }
-        catch (...)
-        {
-            result = -98;
-            copyText(caught, "Unknown exception while writing the WAV export.");
-        }
-
-        publishExport(result, caught[0] != '\0' ? caught : error.c_str(), std::move(job.wavPath));
-    }
-
-    void PcmCache::publishExport(int result, const char* error, std::string wavPath)
-    {
-        {
-            std::lock_guard<std::mutex> guard(mutex_);
-            // The samples are untouched whatever happened to the file, so the
-            // cache stays complete and playable. Only the export is reported, and
-            // a file that was not written is not named. Success first: a cancel
-            // that arrived after the file had been renamed into place cannot undo
-            // it, and reporting it cancelled would hide a file that was replaced.
-            if (result == 0)
-            {
-                std::memset(error_, 0, sizeof(error_));
-                lastResult_.store(0, std::memory_order_release);
-                wavPath_ = std::move(wavPath);
-            }
-            else if (cancel_.load(std::memory_order_acquire))
-            {
-                copyText(error_, "WAV export cancelled.");
-                lastResult_.store(1, std::memory_order_release);
-                wavPath_.clear();
-            }
-            else
-            {
-                copyText(error_, error != nullptr && *error != '\0' ? error : "WAV export failed.");
-                lastResult_.store(result, std::memory_order_release);
-                wavPath_.clear();
-            }
-        }
-
-        rendering_.store(false, std::memory_order_release);
+            written = job.wavPath;
+            return writeWavFile(written, samples_, format_, error, &cancel_) ? 0 : -96;
+        });
     }
 
     int PcmCache::render(const CacheRenderJob& job, std::string& error, std::string& wavPath)
@@ -485,24 +445,13 @@ namespace sidfp::detail
 
         tune.selectSong(job.subtune);
 
-        // Configured before the tune is loaded, as the live engine is: Player::config
-        // powers a loaded tune up with the previous configuration's power-on delay,
-        // which in a fresh engine is libsidplayfp's random default, so every cache
-        // render ignored the delay it was given.
-        if (!engine.config(makeSidConfig(job.settings, format_.sampleRate, builder.get())))
+        const SetupStatus setup = loadConfigured(engine, *builder, tune, job.settings, format_.sampleRate, job.mutedVoices);
+        if (setup != SetupStatus::Ready)
         {
             error = engine.error();
-            return -92;
+            return setup == SetupStatus::ConfigFailed ? -92 : -91;
         }
 
-        if (!engine.load(&tune))
-        {
-            error = engine.error();
-            return -91;
-        }
-
-        applyAfterSidReset(builder.get(), job.settings);
-        applyMutedVoices(engine, job.mutedVoices);
         engine.initMixer(format_.channels == 2);
         if (engine.installedSIDs() == 0)
         {
@@ -606,8 +555,9 @@ namespace sidfp::detail
                 targetSamples_ = job.totalSamples;
             }
 
-            // Success first, as in publishExport: a cancel that arrived after the
-            // file had been renamed into place cannot undo it. A render stopped
+            // Success first: a cancel that arrived after the file had been renamed
+            // into place cannot undo it, and reporting it cancelled would hide a
+            // file that was replaced. A file not written is not named. A render stopped
             // by a cancel returns 0 too, so 0 alone is not success.
             if (rendered && result == 0)
             {
