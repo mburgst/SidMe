@@ -11,6 +11,9 @@
     <SolidColorBrush x:Key="CheckBoxCheckGlyphForegroundChecked" Color="#1A1104" />
     <SolidColorBrush x:Key="CheckBoxCheckGlyphForegroundCheckedPointerOver" Color="#1A1104" />
     <SolidColorBrush x:Key="CheckBoxCheckGlyphForegroundCheckedPressed" Color="#1A1104" />
+    <SolidColorBrush x:Key="ToggleButtonForegroundChecked" Color="#1A1104" />
+    <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPointerOver" Color="#1A1104" />
+    <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPressed" Color="#1A1104" />
   </Application.Resources>
 
   <Application.Styles>

@@ -58,6 +58,10 @@ internal sealed class PlayerApp : IDialogHost
     private Exception? _meanwhileError;
     private DateTime _rendersObservedUtc = DateTime.MinValue;
 
+    /// <summary>How long a second Esc counts as the answer to the first.</summary>
+    private static readonly TimeSpan EscapeAgain = TimeSpan.FromSeconds(3);
+    private DateTime _escapedUtc;
+
     /// <summary>What to do once the window is up: the command line's tune or folder, or reopening the last tune.</summary>
     private StartRequest? _start;
 
@@ -152,7 +156,7 @@ internal sealed class PlayerApp : IDialogHost
                 TextDialog.Show("Keys", HelpLines(), this);
                 return null;
             }, "F1 or ?", "this help", Chars: ['?'], KeepsStatus: true),
-            new([ConsoleKey.Q, ConsoleKey.Escape], NeedsTune: false, Modal: false, _ =>
+            new([ConsoleKey.Q, ConsoleKey.Escape], NeedsTune: false, Modal: false, key =>
             {
                 // A WAV export dies with the player. Only Y confirms: Esc also leaves
                 // every dialog and is how a question is backed out of, and a held key
@@ -163,9 +167,16 @@ internal sealed class PlayerApp : IDialogHost
                 if (_session.ExportInProgress is string wav)
                     return _quitQuestion = $"Y quits and discards the WAV export; any other key carries on. {wav} is still being written.";
 
+                // Esc also closes the browser, and one too many ended the music.
+                if (key.Key == ConsoleKey.Escape && DateTime.UtcNow - _escapedUtc > EscapeAgain)
+                {
+                    _escapedUtc = DateTime.UtcNow;
+                    return "Esc again quits, or Q.";
+                }
+
                 Quit();
                 return null;
-            }, "Q/Esc", "quit; while a WAV export is being written, Y confirms"),
+            }, "Q/Esc", "quit, with Esc twice; while a WAV export is being written, Y confirms"),
         ];
 
         foreach (Command command in commands)

@@ -109,100 +109,70 @@ public sealed record HvscTuneMetadata(
             : "not found in Songlengths.md5";
     }
 
-    /// <summary>The text of the HVSC info screen (I) for this tune, one entry per line.</summary>
+    /// <summary>
+    /// The text of the HVSC info screen (I) for this tune, one entry per line: what
+    /// STIL says, the song being played first, then the lengths, and where it all
+    /// comes from last.
+    /// </summary>
     public IReadOnlyList<string> DescribeFor(SidTuneInfo info)
     {
-        List<string> lines = new();
+        List<string> lines = [];
 
-        lines.Add("Song length database");
-        lines.Add("--------------------");
-        if (SongLengths is null)
+        void Part(string title)
         {
-            if (SongLengthDatabasePath is null)
-            {
-                lines.Add("Songlengths.md5 was not found.");
-                lines.Add("Expected location with the configured HVSC root:");
-                lines.Add("  <HVSC root>/DOCUMENTS/Songlengths.md5");
-            }
-            else if (SongLengthError is not null)
-            {
-                lines.Add($"Database : {SongLengthDatabasePath}");
-                lines.Add($"Result   : the database could not be read: {SongLengthError}");
-            }
-            else
-            {
-                lines.Add($"Database : {SongLengthDatabasePath}");
-                lines.Add("Result   : database loaded, but this tune's MD5 was not found.");
-                lines.Add($"Tune MD5 : {info.Md5}");
-            }
-        }
-        else
-        {
-            TimeSpan? current = SongLengths.GetLengthForSubtune(info.CurrentSong);
-            lines.Add($"Database : {SongLengths.DatabasePath}");
-            lines.Add($"Matched  : {SongLengths.MatchedMd5}");
-            lines.Add($"HVSC path: {SongLengths.HvscPath ?? "-"}");
-            lines.Add($"Current  : subtune #{info.CurrentSong} = {(current is null ? "-" : TimeFormat.SongLength(current.Value))}");
-            lines.Add($"All      : {SongLengths.FormatLengthList()}");
+            if (lines.Count > 0)
+                lines.Add(string.Empty);
+            lines.Add($"── {title} ──");
         }
 
-        lines.Add(string.Empty);
-        lines.Add("STIL");
-        lines.Add("----");
         if (Stil is null)
         {
-            if (StilDatabasePath is null)
-            {
-                lines.Add("STIL.txt was not found.");
-                lines.Add("Expected location with the configured HVSC root:");
-                lines.Add("  <HVSC root>/DOCUMENTS/STIL.txt");
-            }
-            else if (StilError is not null)
-            {
-                lines.Add($"Database : {StilDatabasePath}");
-                lines.Add($"Result   : the database could not be read: {StilError}");
-            }
-            else
-            {
-                lines.Add($"Database : {StilDatabasePath}");
-                lines.Add("Result   : database loaded, but no STIL entry was found for this tune.");
-            }
+            Part("STIL");
+            lines.Add(StilDatabasePath is null ? "STIL.txt was not found. It is expected as <HVSC root>/DOCUMENTS/STIL.txt."
+                : StilError is not null ? $"STIL.txt could not be read: {StilError}"
+                : "STIL has no entry for this tune.");
         }
         else
         {
-            lines.Add($"Database : {Stil.DatabasePath}");
-            lines.Add($"HVSC path: {Stil.HvscPath}");
-            lines.Add(string.Empty);
-
-            if (Stil.CurrentSubtuneLines.Count > 0)
+            bool all = Stil.EntryLines.SequenceEqual(Stil.CurrentSubtuneLines);
+            if (Stil.CurrentSubtuneLines.Count > 0 && !all)
             {
-                lines.Add($"Current subtune #{info.CurrentSong}");
-                lines.Add("----------------");
+                Part($"STIL, song {info.CurrentSong}");
                 lines.AddRange(Stil.CurrentSubtuneLines);
-                lines.Add(string.Empty);
             }
 
+            Part(all || Stil.CurrentSubtuneLines.Count == 0 ? "STIL" : "STIL, the whole entry");
             if (Stil.EntryLines.Count > 0)
-            {
-                lines.Add("Full STIL entry");
-                lines.Add("---------------");
                 lines.AddRange(Stil.EntryLines);
-            }
             else
-            {
                 lines.Add("This tune has no STIL entry of its own.");
-            }
 
             // For many tunes the folder comment is the only STIL text that exists.
             if (Stil.DirectoryLines.Count > 0)
             {
-                lines.Add(string.Empty);
-                lines.Add("Folder comment");
-                lines.Add("--------------");
+                Part("STIL about the folder");
                 lines.AddRange(Stil.DirectoryLines);
             }
         }
 
+        Part("Song lengths");
+        if (SongLengths is not null)
+            lines.Add(SongLengths.FormatLengthList());
+        else
+        {
+            lines.Add(SongLengthDatabasePath is null ? "Songlengths.md5 was not found. It is expected as <HVSC root>/DOCUMENTS/Songlengths.md5."
+                : SongLengthError is not null ? $"Songlengths.md5 could not be read: {SongLengthError}"
+                : "Songlengths.md5 does not know this tune.");
+        }
+
+        Part("Source");
+        if ((Stil?.HvscPath ?? SongLengths?.HvscPath) is string path)
+            lines.Add($"HVSC path: {path}");
+        lines.Add($"MD5: {SongLengths?.MatchedMd5 ?? info.Md5}");
+        if (SongLengthDatabasePath is not null)
+            lines.Add(SongLengthDatabasePath);
+        if (StilDatabasePath is not null)
+            lines.Add(StilDatabasePath);
         return lines;
     }
 

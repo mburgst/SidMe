@@ -83,6 +83,12 @@ internal sealed partial class MainWindow : Window
 
         AddHandler(ContextRequestedEvent, OnEntryMenu);
         RestoreSize();
+        // Another folder starts at its top; the list kept the last one's offset.
+        player.Library.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(LibraryViewModel.Folder))
+                Dispatcher.UIThread.Post(() => { if (_player.Library.Selected is null && FolderList.ItemCount > 0) FolderList.ScrollIntoView(0); }, DispatcherPriority.Loaded);
+        };
 
         _timer.Tick += (_, _) => player.Tick();
         Opened += (_, _) =>

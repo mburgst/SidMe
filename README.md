@@ -156,7 +156,7 @@ C          configuration screen for libsidplayfp/libresidfp options
 R          re-probe local roms folder
 L          message log: everything the status line has shown
 F1 or ?    help: every key, and where the settings and WAVs are kept
-Q/Esc      quit (while a WAV export is being written, asks first: Y quits)
+Q/Esc      quit, with Esc pressed twice (while a WAV export is being written, asks first: Y quits)
 ```
 
 The player reopens the last tune and subtune at startup, paused, so Space carries

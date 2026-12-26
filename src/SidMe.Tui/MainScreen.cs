@@ -17,14 +17,14 @@ internal sealed class MainScreen
     private const int FileRow = 4;
     private const int StateRow = 5;
     private const int TimeRow = 6;
-    private const int AudioRow = 7;
-    private const int NativeRow = 8;
-    private const int RomsRow = 9;
-    private const int ConfigRow = 10;
-    private const int HvscRow = 11;
-    private const int CacheRow = 12;
-    private const int TuneHeaderRow = 14;
-    private const int FirstInfoRow = 16;
+    private const int CacheRow = 7;
+    private const int AudioRow = 8;
+    private const int HvscRow = 9;
+    private const int TuneHeaderRow = 11;
+    private const int FirstInfoRow = 13;   // at 25 rows the memory map still fits
+
+    /// <summary>Where the engine's counters are, below the tune's rows; null while the window has no room for them.</summary>
+    private int? _nativeRow;
 
     private static readonly TimeSpan TimeRefresh = TimeSpan.FromMilliseconds(200);
     private static readonly TimeSpan DebugRefresh = TimeSpan.FromMilliseconds(500);
@@ -119,16 +119,18 @@ internal sealed class MainScreen
         Screen.WritePairAt(StateRow, "State", PlayerText.State(snapshot.HasTune, snapshot.Playing, session.Player.CurrentInfo, session.AutoAdvance, session.CurrentSongLength is not null, session.Config.PlayOrder, session.Voices));
         Screen.WritePairAt(TimeRow, "Time", PlayerText.Time(snapshot.Time, session.CurrentSongLength));
         Screen.WritePairAt(AudioRow, "Audio", AudioText(session));
-        Screen.WritePairAt(NativeRow, "Native", snapshot.Debug.ToShortString());
-        Screen.WritePairAt(RomsRow, "ROMs", $"{session.Roms.Summary} [{session.Roms.SourceDirectory}]");
-        Screen.WritePairAt(ConfigRow, "Config", snapshot.Settings.ToOneLineSummary());
         PaintHvsc(session);
         Screen.WritePairAt(CacheRow, "PCM cache", snapshot.Cache.ToShortString());
-        Screen.WriteAt(CacheRow + 1, string.Empty, ConsoleColor.Gray);
+        Screen.WriteAt(HvscRow + 1, string.Empty, ConsoleColor.Gray);
 
         Screen.WriteAt(TuneHeaderRow, "Tune information", ConsoleColor.Cyan);
         Screen.DrawLineAt(TuneHeaderRow + 1);
-        PaintTuneInfo(session.Player.CurrentInfo, session.Hvsc, session.Header, session.Routine);
+        _nativeRow = PaintTuneInfo(session.Player.CurrentInfo, session.Hvsc, session.Header, session.Routine,
+        [
+            ("Config", snapshot.Settings.ToOneLineSummary()),
+            ("ROMs", $"{session.Roms.Summary} [{session.Roms.SourceDirectory}]"),
+            ("Native", snapshot.Debug.ToShortString()),
+        ]);
 
         PaintStatus(status);
         Screen.WriteAt(KeysRow, KeyHints.FirstOrDefault(hint => hint.Length < Console.WindowWidth) ?? KeyHints[^1], ConsoleTheme.Dim);
@@ -182,7 +184,8 @@ internal sealed class MainScreen
         if (DateTime.UtcNow - _debugDrawnUtc < DebugRefresh)
             return null;
 
-        Screen.WritePairAt(NativeRow, "Native", player.AudioDebug.ToShortString());
+        if (_nativeRow is int native)
+            Screen.WritePairAt(native, "Native", player.AudioDebug.ToShortString());
         AudioCacheInfo cache = player.CacheInfo;
         Screen.WritePairAt(CacheRow, "PCM cache", cache.ToShortString());
         _debugDrawnUtc = DateTime.UtcNow;
@@ -248,8 +251,8 @@ internal sealed class MainScreen
         return [(upperRow, StatusLabel + wrapped[0]), (lowerRow, indent + second)];
     }
 
-    // Floored below the fixed block at rows 0-12. On a very short console these
-    // used to land on row 12, where the cache row overwrites them twice a second,
+    // Floored below the fixed block at the top. On a very short console these
+    // used to land on the cache row, which overwrites them twice a second,
     // which silently destroyed the app's only error channel.
     private static int StatusRow => Math.Max(TuneHeaderRow, Console.WindowHeight - 3);
 
@@ -261,13 +264,15 @@ internal sealed class MainScreen
 
     /// <summary>
     /// Whether the bottom row is below every row a paint writes, and so free to be
-    /// blanked. At 17 rows the tune information's Title is there, and was blanked
+    /// blanked. At 14 rows the tune information's Title is there, and was blanked
     /// over it. The status rows always sit above the keys row.
     /// </summary>
     internal static bool BottomRowFree(int height) =>
         height - 1 > Math.Max(KeysRowFor(height), LastInfoRowFor(height));
 
-    private static void PaintTuneInfo(SidTuneInfo info, HvscTuneMetadata hvsc, SidHeader? header, MusicRoutine? routine)
+    /// <param name="technical">What says nothing about the tune: below it, where the window is tall enough.</param>
+    /// <returns>The row of the last technical entry, or null when it did not fit.</returns>
+    private static int? PaintTuneInfo(SidTuneInfo info, HvscTuneMetadata hvsc, SidHeader? header, MusicRoutine? routine, (string Key, string Value)[] technical)
     {
         int row = FirstInfoRow;
         int lastInfoRow = LastInfoRowFor(Console.WindowHeight);
@@ -287,9 +292,17 @@ internal sealed class MainScreen
             }
         }
 
+        if (row < lastInfoRow)
+            Screen.WriteAt(row++, string.Empty, ConsoleColor.Gray);
+        int shown = 0;
+        for (; shown < technical.Length && row <= lastInfoRow; shown++)
+            Screen.WritePairAt(row++, technical[shown].Key, technical[shown].Value);
+        int? last = shown == technical.Length ? row - 1 : null;
+
         // A tall window has room left over below the list.
         while (row <= lastInfoRow)
             Screen.WriteAt(row++, string.Empty, ConsoleColor.Gray);
+        return last;
     }
 
     /// <summary>

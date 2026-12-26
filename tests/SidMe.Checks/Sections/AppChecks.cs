@@ -510,10 +510,10 @@ internal static class AppChecks
         }, "\"no audio device, silent\" at 80 columns, the hint to retry where it fits, a real backend by name");
 
         r.Check("the bottom row is blanked only below every row a paint writes", () =>
-            // At 17 rows the tune information's Title is there, and was blanked over it.
-            !MainScreen.BottomRowFree(15) && !MainScreen.BottomRowFree(16) && !MainScreen.BottomRowFree(17)
-            && MainScreen.BottomRowFree(18) && MainScreen.BottomRowFree(25) && MainScreen.BottomRowFree(50),
-            "not at 15 to 17 rows, where the keys or the Title are; from 18 rows on");
+            // At 14 rows the tune information's Title is there, and was blanked over it.
+            !MainScreen.BottomRowFree(12) && !MainScreen.BottomRowFree(13) && !MainScreen.BottomRowFree(14)
+            && MainScreen.BottomRowFree(15) && MainScreen.BottomRowFree(25) && MainScreen.BottomRowFree(50),
+            "not at 12 to 14 rows, where the keys or the Title are; from 15 rows on");
 
         r.Check("the HVSC row looks for the root again after a dialog, so re-selecting it once it exists drops \"[not found]\"", () =>
         {
@@ -863,7 +863,12 @@ internal static class AppChecks
             // With no export, Q quits at once; the prerender of a load is no export.
             var idle = new PlayerApp(session, null, null);
             idle.Dispatch(ConsoleKey.Q);
-            bool quitAtOnce = idle.Quitting;
+            // One Esc too many after closing the browser must not end the music.
+            var escaped = new PlayerApp(session, null, null);
+            escaped.Dispatch(ConsoleKey.Escape);
+            bool escapeAsks = !escaped.Quitting && escaped.StatusMessage == "Esc again quits, or Q.";
+            escaped.Dispatch(ConsoleKey.Escape);
+            bool quitAtOnce = idle.Quitting && escapeAsks && escaped.Quitting;
 
             // A long render to a file in the scratch folder stands in for K, which
             // writes to LocalAppData.

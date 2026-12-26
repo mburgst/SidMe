@@ -4,7 +4,7 @@
         x:Class="SidMe.Gui.MainWindow"
         x:DataType="gui:PlayerViewModel"
         Title="{Binding WindowTitle, FallbackValue=SidMe}" Icon="/Assets/sidme.png"
-        Width="1060" Height="720" MinWidth="820" MinHeight="560"
+        Width="1060" Height="720" MinWidth="820" MinHeight="620"
         DragDrop.AllowDrop="True">
 
   <Window.Resources>
@@ -224,30 +224,35 @@
                   <Button Classes="transport" Click="OnNextSubtune" ToolTip.Tip="Next subtune (N)"><PathIcon Data="{StaticResource RightIcon}" /></Button>
                 </StackPanel>
 
-                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" Background="Transparent" PointerWheelChanged="OnVolumeWheel">
+              </Grid>
+
+              <DockPanel>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8" Margin="12,-8,0,-8" Background="Transparent" PointerWheelChanged="OnVolumeWheel">
                   <PathIcon Data="{StaticResource VolumeIcon}" Foreground="{StaticResource Soft}" />
                   <Slider Width="120" Maximum="{x:Static gui:PlayerViewModel.MaxVolume}" Value="{Binding Volume}" Focusable="False"
                           VerticalAlignment="Center" ToolTip.Tip="Volume (+ and −)" />
                   <TextBlock Text="{Binding Volume, StringFormat={}{0:0} %}" Width="46" VerticalAlignment="Center" FontFeatures="tnum" />
                 </StackPanel>
-              </Grid>
-
-              <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding HasTune}">
-                <TextBlock Text="Voices" Classes="soft" VerticalAlignment="Center" />
-                <ItemsControl ItemsSource="{Binding Voices}">
-                  <ItemsControl.ItemsPanel>
-                    <ItemsPanelTemplate><StackPanel Orientation="Horizontal" Spacing="4" /></ItemsPanelTemplate>
-                  </ItemsControl.ItemsPanel>
-                  <ItemsControl.ItemTemplate>
-                    <DataTemplate DataType="gui:VoiceButton">
-                      <ToggleButton Content="{Binding Label}" IsChecked="{Binding IsOn, Mode=OneWay}" ToolTip.Tip="{Binding Tip}" Focusable="False"
-                                    MinWidth="36" Padding="8,3" HorizontalContentAlignment="Center" AutomationProperties.Name="{Binding Tip}"
-                                    Click="OnVoice" PointerPressed="OnVoicePressed" />
-                    </DataTemplate>
-                  </ItemsControl.ItemTemplate>
-                </ItemsControl>
-                <Button Content="All on" Click="OnAllVoices" Focusable="False" Padding="8,3" IsVisible="{Binding AnyMuted}" ToolTip.Tip="Every voice again (U)" />
-              </StackPanel>
+                <DockPanel IsVisible="{Binding HasTune}">
+                  <Panel DockPanel.Dock="Left" MinWidth="38" Margin="0,0,8,0">
+                    <TextBlock Text="Voices" Classes="soft" VerticalAlignment="Center" IsVisible="{Binding !AnyMuted}" />
+                    <Button Content="All on" Click="OnAllVoices" Focusable="False" Padding="6,3" VerticalAlignment="Center"
+                            IsVisible="{Binding AnyMuted}" ToolTip.Tip="Every voice again (U)" />
+                  </Panel>
+                  <ItemsControl ItemsSource="{Binding Voices}" VerticalAlignment="Center">
+                    <ItemsControl.ItemsPanel>
+                      <ItemsPanelTemplate><WrapPanel ItemSpacing="4" LineSpacing="4" /></ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate DataType="gui:VoiceButton">
+                        <ToggleButton Content="{Binding Label}" IsChecked="{Binding IsOn, Mode=OneWay}" ToolTip.Tip="{Binding Tip}" Focusable="False"
+                                      MinWidth="36" Padding="8,3" HorizontalContentAlignment="Center" AutomationProperties.Name="{Binding Tip}"
+                                      Click="OnVoice" PointerPressed="OnVoicePressed" />
+                      </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                  </ItemsControl>
+                </DockPanel>
+              </DockPanel>
 
               <WrapPanel ItemSpacing="10" LineSpacing="8">
                 <CheckBox Content="Auto-advance" IsChecked="{Binding AutoAdvance}" Focusable="False"
