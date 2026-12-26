@@ -1,5 +1,6 @@
 using SidMe.App;
 using SidMe.Hvsc;
+using SidMe.Text;
 
 namespace SidMe.Tui;
 
@@ -31,16 +32,16 @@ internal static class SearchScreen
     /// <summary>The favourites, then the tunes played last, with every word typed in title, author or path.</summary>
     internal static (List<FileBrowser.Entry> Entries, string Count) Search(UserLibrary library, string query)
     {
-        string[] words = query.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        var filter = new WordFilter(query);
         List<FileBrowser.Entry> Listed(IReadOnlyList<LibraryTune> tunes, string mark) =>
             [.. tunes.Select(tune => new FileBrowser.Entry(FileBrowser.EntryKind.Sid, $"{mark} {tune.Title} - {tune.Author}  {tune.Path}", tune.Path))
-                .Where(entry => words.All(word => entry.Text.Contains(word, StringComparison.OrdinalIgnoreCase)))];
+                .Where(entry => filter.Matches(entry.Text))];
 
         List<FileBrowser.Entry> favourites = Listed(library.Favourites, "*");
         List<FileBrowser.Entry> recent = Listed(library.Recent, " ");
         List<FileBrowser.Entry> entries = [.. favourites, .. recent];
         if (entries.Count == 0)
-            entries.Add(Nothing(words.Length == 0 ? "<nothing yet: V marks a favourite>" : "<no tune matches>"));
+            entries.Add(Nothing(filter.IsEmpty ? "<nothing yet: V marks a favourite>" : "<no tune matches>"));
         return (entries, $"{favourites.Count} favourites (*), then {recent.Count} played last");
     }
 

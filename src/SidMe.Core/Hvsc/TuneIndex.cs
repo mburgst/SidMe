@@ -277,7 +277,7 @@ internal sealed class TuneIndex
         Parallel.For(0, tunes.Length, options, () => new byte[HeaderLength], (i, _, header) =>
         {
             string path = paths[first + i];
-            tunes[i] = ReadHeader(path, Path.Combine(root, path.TrimStart('/').Replace('/', Path.DirectorySeparatorChar)), header);
+            tunes[i] = ReadHeader(path, HvscCollection.FilePath(root, path), header);
             int read = Interlocked.Increment(ref done);
             if (read % 100 == 0)
                 progress?.Invoke((double)(first + read) / paths.Count);
@@ -363,12 +363,11 @@ internal sealed class TuneIndex
 
     private static void WriteCache(string file, string stamp, FoundTune[] tunes)
     {
-        string temporary = $"{file}.{Environment.ProcessId}.tmp";
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
-            using (var writer = new BinaryWriter(new BufferedStream(File.Create(temporary), 1 << 16)))
+            AtomicFile.Write(file, stream =>
             {
+                using var writer = new BinaryWriter(new BufferedStream(stream, 1 << 16));
                 writer.Write(stamp);
                 writer.Write(tunes.Length);
                 foreach (FoundTune tune in tunes)
@@ -378,13 +377,11 @@ internal sealed class TuneIndex
                     writer.Write(tune.Author);
                     writer.Write(tune.Released);
                 }
-            }
-            File.Move(temporary, file, overwrite: true);
+            });
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             // Built again next time.
-            try { File.Delete(temporary); } catch (Exception inner) when (inner is IOException or UnauthorizedAccessException) { }
         }
     }
 }

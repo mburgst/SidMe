@@ -86,8 +86,6 @@ public static class ConsoleTheme
 
     public static void WriteHeader(string text) => WriteLine(text, ConsoleColor.Cyan);
     public static void WriteError(string text) => WriteLine(text, ConsoleColor.Red);
-    public static void WriteSuccess(string text) => WriteLine(text, ConsoleColor.Green);
-    public static void WriteDim(string text) => WriteLine(text, Dim);
 
     private static void WriteLine(string text, ConsoleColor colour)
     {

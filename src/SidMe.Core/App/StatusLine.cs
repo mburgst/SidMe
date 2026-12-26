@@ -7,9 +7,16 @@ internal sealed class StatusLine
     internal const int HistoryLimit = 200;
 
     /// <param name="Time">Local time, for the log.</param>
-    internal readonly record struct Entry(DateTime Time, string Text, bool IsError);
+    internal readonly record struct Entry(DateTime Time, string Text, bool IsError)
+    {
+        /// <summary>The entry as a line of the log.</summary>
+        public override string ToString() => $"{Time:HH:mm:ss}  {(IsError ? "Error: " : string.Empty)}{Text}";
+    }
 
     private readonly List<Entry> _history = new();
+
+    /// <summary>Moves with every change of <see cref="History"/>, for a view that shows it.</summary>
+    public int Version { get; private set; }
 
     public string? Message { get; private set; }
     public Exception? Error { get; private set; }
@@ -42,6 +49,8 @@ internal sealed class StatusLine
 
     private void Remember(string text, bool isError)
     {
+        Version++;
+
         // A message shown again, "Paused." after "Playing." after "Paused." aside,
         // is one entry at its latest time: a held key repeats about 30 times a
         // second and would otherwise fill the log with one line.

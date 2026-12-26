@@ -46,7 +46,7 @@ internal static class PlayerText
     public static string Time(TimeSpan time, TimeSpan? length) =>
         length is TimeSpan l ? $"{TimeFormat.ClockTenths(time)} / {TimeFormat.ClockTenths(l)}" : TimeFormat.ClockTenths(time);
 
-    public static string Hex16(ushort value) => "$" + value.ToString("X4");
+    public static string Hex16(ushort value) => $"${value:X4}";
     public static string HexSidBase(ushort value) => value == 0 ? "-" : Hex16(value);
 
     /// <summary>The tune's details, what a tune is first: an 80x25 window has room for the first five.</summary>

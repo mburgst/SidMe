@@ -254,16 +254,9 @@ public static class FileBrowser
             }
 
             // Listening through a folder: the browser used to close with every tune.
-            if (session is not null && filter is null && entries[selected] is { Kind: EntryKind.Sid } tune && key is ConsoleKey.Spacebar or ConsoleKey.V)
+            if (session is not null && host is not null && filter is null && entries[selected] is { Kind: EntryKind.Sid } tune && key is ConsoleKey.Spacebar or ConsoleKey.V)
             {
-                try
-                {
-                    notice = key == ConsoleKey.V ? session.ToggleFavourite(tune.Path) : session.LoadTune(tune.Path);
-                }
-                catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException)
-                {
-                    notice = ex.Message;
-                }
+                notice = host.Run(() => key == ConsoleKey.V ? session.ToggleFavourite(tune.Path) : session.LoadTune(tune.Path));
                 continue;
             }
 
@@ -284,7 +277,7 @@ public static class FileBrowser
                     break;
 
                 case ActionKind.Prompt:
-                    BrowseAction typed = PromptForPath(current, mode);
+                    BrowseAction typed = PathPrompt.Ask(current, mode);
                     if (typed.Kind == ActionKind.Return)
                         return typed.Path;
                     if (typed.Kind == ActionKind.Navigate)
@@ -321,15 +314,13 @@ public static class FileBrowser
     /// <param name="details">Titles and authors as far as they are read; a tune is found by them too.</param>
     internal static List<Entry> Filter(IReadOnlyList<Entry> all, string text, Func<string, TuneDetails?>? details = null)
     {
-        string[] terms = text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        var filter = new WordFilter(text);
         List<Entry> matches = all
-            .Where(e => InFolder(e) && Matches(e.Text + "\n" + (e.Kind == EntryKind.Sid ? details?.Invoke(e.Path)?.Credits(e.Text) : null)))
+            .Where(e => InFolder(e) && filter.Matches(e.Text, e.Kind == EntryKind.Sid ? details?.Invoke(e.Path)?.Credits(e.Text) ?? string.Empty : string.Empty))
             .ToList();
         if (matches.Count == 0)
             matches.Add(new Entry(EntryKind.Notice, $"<no match for \"{text.Trim()}\">", string.Empty));
         return matches;
-
-        bool Matches(string words) => terms.All(term => words.Contains(term, StringComparison.OrdinalIgnoreCase));
     }
 
     /// <summary>The row under the help while filtering: what was typed, and how many of the folder's entries match.</summary>
@@ -488,22 +479,10 @@ public static class FileBrowser
 
         try
         {
-            // One pass over the folder for both lists: reading it once for the
-            // folders and again for the tunes doubled the wait on WSL's /mnt and on
-            // network shares. A link to a folder comes back as a DirectoryInfo, as
-            // it did from EnumerateDirectories.
-            var folders = new List<Entry>();
-            var tunes = new List<Entry>();
-            foreach (FileSystemInfo item in new DirectoryInfo(current).EnumerateFileSystemInfos("*", Paths.SidFiles))
-            {
-                if (item is DirectoryInfo)
-                    folders.Add(new Entry(EntryKind.Directory, item.Name, item.FullName));
-                else if (!mode.PickDirectory && item.Name.EndsWith(".sid", StringComparison.OrdinalIgnoreCase))
-                    tunes.Add(new Entry(EntryKind.Sid, item.Name, item.FullName));
-            }
-
-            entries.AddRange(folders.OrderBy(e => e.Text, StringComparer.OrdinalIgnoreCase));
-            entries.AddRange(tunes.OrderBy(e => e.Text, StringComparer.OrdinalIgnoreCase));
+            FolderListing listing = FolderListing.Read(current);
+            entries.AddRange(listing.Folders.Select(folder => new Entry(EntryKind.Directory, folder.Name, folder.Path)));
+            if (!mode.PickDirectory)
+                entries.AddRange(listing.Tunes.Select(tune => new Entry(EntryKind.Sid, tune.Name, tune.Path)));
         }
         catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
         {
@@ -511,137 +490,5 @@ public static class FileBrowser
         }
 
         return entries;
-    }
-
-    /// <summary>Asks for a path and decides what it means; says why when it means nothing.</summary>
-    private static BrowseAction PromptForPath(string currentDirectory, BrowseMode mode)
-    {
-        string? path = PromptManualPath(currentDirectory, mode.ManualTitle);
-        if (string.IsNullOrWhiteSpace(path))
-            return new(ActionKind.Stay);
-
-        (BrowseAction action, string? notice) = Typed(path, mode);
-        if (notice is not null)
-            ShowNotice(notice);
-        return action;
-    }
-
-    /// <summary>
-    /// What a typed full path does. Pure, so the checks pin it. A folder typed
-    /// into the SID picker opens it, the quickest way into a deep HVSC folder, and
-    /// a path that is not accepted is named. Both used to fall silently back to
-    /// the listing, which looked as though the typing had been lost.
-    /// </summary>
-    internal static (BrowseAction Action, string? Notice) Typed(string path, BrowseMode mode)
-    {
-        if (mode.Accepts(path))
-            return (new(ActionKind.Return, path), null);
-
-        if (!mode.PickDirectory && System.IO.Directory.Exists(path))
-            return (new(ActionKind.Navigate, path), null);
-
-        string problem = mode.PickDirectory && File.Exists(path) ? "That is a file, not a folder" : "Not found";
-        return (new(ActionKind.Stay), $"{problem}: {path}");
-    }
-
-    private static void ShowNotice(string message)
-    {
-        ConsoleTheme.WriteError(Screen.ClipToWidth(SidCharset.ForDisplay(message)));
-        Console.WriteLine("Press any key.");
-        Console.ReadKey(intercept: true);
-    }
-
-    private static string? PromptManualPath(string currentDirectory, string title)
-    {
-        Screen.Clear();
-        ConsoleTheme.WriteHeader(title);
-        Console.WriteLine("Enter a full path or a path relative to:");
-        Console.WriteLine(Screen.ClipToWidth(SidCharset.ForDisplay(currentDirectory)));
-        Console.WriteLine();
-        Console.Write("> ");
-
-        // The main screen hides the cursor, so without this the user types blind.
-        bool cursorWasVisible = false;
-        try
-        {
-            cursorWasVisible = OperatingSystem.IsWindows() && Console.CursorVisible;
-            Console.CursorVisible = true;
-        }
-        catch (IOException)
-        {
-            // Some terminals refuse; typing still works.
-        }
-
-        string? raw;
-        try
-        {
-            raw = Console.ReadLine();
-        }
-        finally
-        {
-            try { Console.CursorVisible = cursorWasVisible; } catch (IOException) { }
-        }
-
-        if (string.IsNullOrWhiteSpace(raw))
-            return null;
-
-        try
-        {
-            string literal = ResolveTyped(raw.Trim().Trim('"'), currentDirectory);
-
-            // A path dropped or pasted into a Unix terminal arrives shell-quoted:
-            // GNOME Terminal and the other VTE terminals wrap it in single quotes,
-            // and a path copied from a shell carries backslash escapes. The
-            // unquoted form is tried only when the literal one names nothing,
-            // because quotes and backslashes are legal in Linux file names.
-            if (!File.Exists(literal) && !System.IO.Directory.Exists(literal)
-                && ShellUnquote(raw.Trim(), OperatingSystem.IsWindows()) is string unquoted)
-            {
-                string candidate = ResolveTyped(unquoted, currentDirectory);
-                if (File.Exists(candidate) || System.IO.Directory.Exists(candidate))
-                    return candidate;
-            }
-
-            return literal;
-        }
-        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
-        {
-            // A malformed path threw out of the browser entirely. Treat it as a
-            // cancelled entry so the user stays where they were.
-            ShowNotice($"That is not a usable path: {ex.Message}");
-            return null;
-        }
-    }
-
-    private static string ResolveTyped(string path, string currentDirectory) =>
-        Path.GetFullPath(Path.IsPathRooted(path) ? path : Path.Combine(currentDirectory, path));
-
-    /// <summary>
-    /// <paramref name="text"/> with one layer of shell quoting removed: a matching
-    /// pair of outer quotes, with g_shell_quote's '\'' inside single quotes, or
-    /// backslash escapes outside Windows, where a backslash is a path separator.
-    /// Null when there is no quoting to remove.
-    /// </summary>
-    internal static string? ShellUnquote(string text, bool isWindows)
-    {
-        if (text.Length >= 2 && (text[0] == '\'' || text[0] == '"') && text[^1] == text[0])
-        {
-            string inner = text[1..^1];
-            return text[0] == '\'' ? inner.Replace("'\\''", "'", StringComparison.Ordinal) : inner;
-        }
-
-        if (!isWindows && text.Contains('\\'))
-        {
-            var unescaped = new System.Text.StringBuilder(text.Length);
-            for (int i = 0; i < text.Length; i++)
-            {
-                if (text[i] == '\\' && i + 1 < text.Length)
-                    i++;
-                unescaped.Append(text[i]);
-            }
-            return unescaped.ToString();
-        }
-
-        return null;
     }
 }

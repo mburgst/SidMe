@@ -14,6 +14,8 @@ internal sealed class PlayerApp : IDialogHost
     /// <summary>How often a dialog's wait looks for a render that has ended, as the main screen's cache row does.</summary>
     private static readonly TimeSpan RenderObserveInterval = TimeSpan.FromMilliseconds(500);
 
+    private const string NoCollection = "No HVSC collection yet: D downloads it, H picks its folder.";
+
     /// <param name="Keys">Every key that runs this command.</param>
     /// <param name="NeedsTune">Says "Load a SID first." instead of running when nothing is loaded.</param>
     /// <param name="Modal">Opens another full-screen view, so the main screen is cleared and repainted after.</param>
@@ -51,11 +53,7 @@ internal sealed class PlayerApp : IDialogHost
     private string? _quitQuestion;
     private bool _quit;
 
-    // What happened while a dialog was open, for the status once it closes: the
-    // dialog's command sets the status from its result afterwards, so writing it
-    // from the dialog's wait would be lost.
-    private readonly List<string> _meanwhile = new();
-    private Exception? _meanwhileError;
+    private readonly Meanwhile _meanwhile = new();
     private DateTime _rendersObservedUtc = DateTime.MinValue;
 
     /// <summary>How long a second Esc counts as the answer to the first.</summary>
@@ -91,7 +89,7 @@ internal sealed class PlayerApp : IDialogHost
             new([ConsoleKey.G], NeedsTune: false, Modal: true, _ =>
             {
                 if (_session.Views.Switch(!_session.Views.IsHvsc) is not string folder)
-                    return "No HVSC collection yet: D downloads it, H picks its folder.";
+                    return NoCollection;
                 string? selected = FileBrowser.BrowseForSid(folder, _session.SidBrowserHighlight, this, _session);
                 return selected is null ? null : _session.LoadTune(selected);
             }, "G", "browse the other view, files or HVSC; G changes over in the browser too"),
@@ -292,19 +290,12 @@ internal sealed class PlayerApp : IDialogHost
     /// <summary>Plays what was dropped, as the text the terminal typed for it.</summary>
     internal void Drop(string typed)
     {
-        long renderGeneration = _session.RenderGeneration;
-        try
+        _driver.Run(() =>
         {
             IReadOnlyList<string> paths = DroppedPaths.Parse(typed, OperatingSystem.IsWindows());
             string? missing = paths.FirstOrDefault(path => !File.Exists(path) && !Directory.Exists(path));
-            _status.Set(paths.Count == 0 ? null : missing is not null ? $"There is no file {missing}." : _session.PlayDropped(paths));
-        }
-        catch (Exception ex)
-        {
-            _status.Fail(ex);
-        }
-
-        _driver.CommandDone(renderGeneration);
+            return paths.Count == 0 ? null : missing is not null ? $"There is no file {missing}." : _session.PlayDropped(paths);
+        });
         _screen.Invalidate(clear: false);
     }
 
@@ -332,7 +323,7 @@ internal sealed class PlayerApp : IDialogHost
             StartRequest.PlayFile file => () => _session.LoadTune(file.Path, file.Subtune),
             StartRequest.BrowseFolder folder => () =>
                 FileBrowser.BrowseForSid(folder.Path, highlight: null, this, _session) is string picked ? _session.LoadTune(picked) : null,
-            StartRequest.Resume when _session.Config.ResumeLastTune && _session.Config.LastSidFile is string last && File.Exists(last) =>
+            StartRequest.Resume when _session.ResumeFile is string last =>
                 () => _session.Reopen(last, _session.Config.LastSubtune),
             _ => null,
         };
@@ -343,17 +334,15 @@ internal sealed class PlayerApp : IDialogHost
         Exception? earlierError = _status.Error;
         long renderGeneration = _session.RenderGeneration;
         _meanwhile.Clear();
-        _meanwhileError = null;
         if (start is StartRequest.BrowseFolder)
             _screen.Invalidate(clear: true);
 
         try
         {
             string? result = run();
-            string? meanwhile = _meanwhile.Count > 0 ? "Meanwhile: " + string.Join(' ', _meanwhile) : null;
-            _meanwhile.Clear();
-            if (earlierError is not null)
-                _status.Fail(new InvalidOperationException(Join(earlierError.Message, result, meanwhile), earlierError));
+            (string? meanwhile, Exception? failure) = _meanwhile.Take();
+            if ((earlierError ?? failure) is Exception error)
+                _status.Fail(new InvalidOperationException(Join(earlierError?.Message, result, meanwhile, earlier), error));
             else
                 _status.Set(Join(result, meanwhile, earlier));
         }
@@ -400,7 +389,6 @@ internal sealed class PlayerApp : IDialogHost
 
         long renderGeneration = _session.RenderGeneration;
         _meanwhile.Clear();
-        _meanwhileError = null;
         try
         {
             if (command.NeedsTune && !_session.HasTune)
@@ -437,7 +425,7 @@ internal sealed class PlayerApp : IDialogHost
     private string? FindInHvsc()
     {
         if (_session.HvscSongLengthsPath is not string songLengths)
-            return "No HVSC collection to search: D downloads it, H picks its folder.";
+            return NoCollection;
 
         if (!Hvsc.HvscDatabaseIndex.PathListIsBuilt(songLengths))
         {
@@ -446,7 +434,7 @@ internal sealed class PlayerApp : IDialogHost
         }
 
         if (_session.Search is not Hvsc.HvscSearch search)
-            return "No HVSC collection to search: D downloads it, H picks its folder.";
+            return NoCollection;
         if (SearchScreen.Show($"Find in HVSC ({search.Count:N0} tunes)", query => SearchScreen.Search(search, query), this) is not string picked)
             return null;
 
@@ -496,17 +484,7 @@ internal sealed class PlayerApp : IDialogHost
         int number = int.Parse(_subtuneDigits, CultureInfo.InvariantCulture);
         _subtuneDigits = string.Empty;
 
-        long renderGeneration = _session.RenderGeneration;
-        try
-        {
-            _status.Set(_session.SelectSubtune(number));
-        }
-        catch (Exception ex)
-        {
-            _status.Fail(ex);
-        }
-
-        _driver.CommandDone(renderGeneration);
+        _driver.Run(() => _session.SelectSubtune(number));
         _screen.Invalidate(clear: false);
     }
 
@@ -524,14 +502,10 @@ internal sealed class PlayerApp : IDialogHost
     /// </summary>
     private void ShowResult(Command command, string? result)
     {
-        string? meanwhile = _meanwhile.Count > 0 ? "Meanwhile: " + string.Join(' ', _meanwhile) : null;
-        Exception? failure = _meanwhileError;
-        _meanwhile.Clear();
-        _meanwhileError = null;
-
+        (string? meanwhile, Exception? failure) = _meanwhile.Take();
         if (failure is not null)
         {
-            _status.Fail(new InvalidOperationException(Join(result, meanwhile, $"Meanwhile: {failure.Message}"), failure));
+            _status.Fail(new InvalidOperationException(Join(result, meanwhile), failure));
             return;
         }
 
@@ -545,16 +519,8 @@ internal sealed class PlayerApp : IDialogHost
         _status.Set(Join(result, meanwhile));
     }
 
-    private Exception WithMeanwhile(Exception error)
-    {
-        if (_meanwhile.Count == 0 && _meanwhileError is null)
-            return error;
-
-        string meanwhile = Join(string.Join(' ', _meanwhile), _meanwhileError?.Message);
-        _meanwhile.Clear();
-        _meanwhileError = null;
-        return new InvalidOperationException($"{error.Message} Meanwhile: {meanwhile}", error);
-    }
+    private Exception WithMeanwhile(Exception error) =>
+        _meanwhile.Take().Text is string meanwhile ? new InvalidOperationException(Join(error.Message, meanwhile), error) : error;
 
     private static string Join(params string?[] parts) =>
         string.Join(' ', parts.Where(part => !string.IsNullOrWhiteSpace(part)));
@@ -619,52 +585,41 @@ internal sealed class PlayerApp : IDialogHost
     /// <summary>
     /// The main loop's watch, run from a dialog's wait: an advance at the song's
     /// length, an engine failure, a finished render, a settled volume. Kept for the
-    /// status when the dialog closes; it never opens a dialog or runs a command.
+    /// status when the dialog closes; it never opens a dialog.
     /// </summary>
     void IDialogHost.Idle()
     {
         long renderGeneration = _session.RenderGeneration;
-        try
+        _meanwhile.Watch(() =>
         {
-            if (_driver.RunMedia(out Exception? failed) is string done)
-                _meanwhile.Add(done);
-            _meanwhileError ??= failed;
-            if (_session.Poll() is string message)
-                _meanwhile.Add(message);
-        }
-        catch (Exception ex)
-        {
-            _meanwhileError ??= ex;
-        }
+            _meanwhile.Add(_driver.RunMedia(out Exception? failed));
+            _meanwhile.Add(failed);
+            _meanwhile.Add(_session.Poll());
+        });
         _driver.Rebaseline(renderGeneration);
 
         DateTime now = DateTime.UtcNow;
         if (now - _rendersObservedUtc >= RenderObserveInterval)
         {
             _rendersObservedUtc = now;
-            try
+            _meanwhile.Watch(() =>
             {
-                string? ended = _driver.ObserveRender(_session.Player.CacheInfo, out Exception? failure);
-                if (failure is not null)
-                    _meanwhileError ??= failure;
-                else if (ended is not null)
-                    _meanwhile.Add(ended);
-            }
-            catch (Exception ex)
-            {
-                _meanwhileError ??= ex;
-            }
+                _meanwhile.Add(_driver.ObserveRender(_session.Player.CacheInfo, out Exception? failure));
+                _meanwhile.Add(failure);
+            });
         }
 
-        try
+        _meanwhile.Watch(() =>
         {
             if (_session.SaveSettledSettings() is string warning)
                 _meanwhile.Add($"Settings not saved: {warning}");
-        }
-        catch (Exception ex)
-        {
-            _meanwhileError ??= ex;
-        }
+        });
+    }
+
+    string? IDialogHost.Run(Func<string?> command)
+    {
+        _driver.Run(command);
+        return _status.Error?.Message ?? _status.Message;
     }
 
     /// <summary>What is playing, for a dialog's bottom row: an advance shows there while the dialog is open.</summary>
@@ -693,7 +648,7 @@ internal sealed class PlayerApp : IDialogHost
     internal void IdleForChecks() => ((IDialogHost)this).Idle();
 
     /// <summary>For the checks: what the dialog's wait collected, as the status would show it.</summary>
-    internal string? MeanwhileForChecks => _meanwhile.Count > 0 ? string.Join(' ', _meanwhile) : null;
+    internal string? MeanwhileForChecks => _meanwhile.Text;
 
     /// <summary>
     /// The help screen: every command, from the same table the keys run from, so a
@@ -746,12 +701,7 @@ internal sealed class PlayerApp : IDialogHost
     /// <summary>The message log: every status shown, oldest first, errors marked.</summary>
     internal IReadOnlyList<string> MessageLogLines()
     {
-        if (_status.History.Count == 0)
-            return ["No messages yet."];
-
-        return _status.History
-            .Select(entry => $"{entry.Time:HH:mm:ss}  {(entry.IsError ? "Error: " : string.Empty)}{entry.Text}")
-            .ToList();
+        return _status.History.Count == 0 ? ["No messages yet."] : [.. _status.History.Select(entry => entry.ToString())];
     }
 
     private void ReportFinishedRender(AudioCacheInfo cache)

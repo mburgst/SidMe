@@ -113,10 +113,10 @@ internal sealed class HvscInstaller(string root)
         if (failure is not null)
             throw new IOException(failure.Message, failure);
         cancel.ThrowIfCancellationRequested();
-        if (!documents.ContainsKey(SongLengths) || !documents.ContainsKey(ReleaseNote))
+        if (!documents.TryGetValue(SongLengths, out byte[]? songLengths) || !documents.ContainsKey(ReleaseNote))
             throw new InvalidDataException("The archive does not hold the HVSC.");
 
-        int removed = Remove(before, ReadMd5s(documents[SongLengths]), cancel);
+        int removed = Remove(before, ReadMd5s(songLengths), cancel);
         foreach ((string path, byte[] data) in documents.OrderBy(document => document.Key switch { ReleaseNote => 2, SongLengths => 1, _ => 0 }))
             WriteDocument(path, data);
         return new Result(_written, removed);

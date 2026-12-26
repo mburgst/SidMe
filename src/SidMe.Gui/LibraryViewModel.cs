@@ -1,5 +1,6 @@
 using SidMe.App;
 using SidMe.Hvsc;
+using SidMe.Text;
 using Avalonia.Threading;
 
 namespace SidMe.Gui;
@@ -142,18 +143,9 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
         IReadOnlyList<LibraryEntry> tunes;
         try
         {
-            var found = new List<LibraryEntry>();
-            foreach (DirectoryInfo item in new DirectoryInfo(folder).EnumerateDirectories())
-            {
-                if ((item.Attributes & (FileAttributes.Hidden | FileAttributes.System)) == 0)
-                    found.Add(new LibraryEntry(item.Name, item.FullName, isFolder: true));
-            }
-            found.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase));
-
-            tunes = [.. Directory.EnumerateFiles(folder, "*.sid", Paths.SidFiles)
-                .Select(file => new LibraryEntry(Path.GetFileName(file), file, isFolder: false))
-                .OrderBy(entry => entry.Name, StringComparer.OrdinalIgnoreCase)];
-            _all = [.. found, .. tunes];
+            FolderListing listing = FolderListing.Read(folder);
+            tunes = [.. listing.Tunes.Select(tune => new LibraryEntry(tune.Name, tune.Path, isFolder: false))];
+            _all = [.. listing.Folders.Select(item => new LibraryEntry(item.Name, item.Path, isFolder: true)), .. tunes];
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
         {
@@ -332,10 +324,10 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
     private void ApplyFilter()
     {
         LibraryEntry? selected = Selected;
-        string[] words = Filter.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-        Entries = words.Length == 0
+        var filter = new WordFilter(Filter);
+        Entries = filter.IsEmpty
             ? _all
-            : [.. _all.Where(entry => words.All(word => entry.Name.Contains(word, StringComparison.OrdinalIgnoreCase) || entry.Detail.Contains(word, StringComparison.OrdinalIgnoreCase)))];
+            : [.. _all.Where(entry => filter.Matches(entry.Name, entry.Detail))];
         // A new list has let go of the choice.
         Selected = selected is not null && Entries.Contains(selected) ? selected : null;
     }

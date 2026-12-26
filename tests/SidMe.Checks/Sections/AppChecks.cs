@@ -556,12 +556,12 @@ internal static class AppChecks
             "plain amber for xterm, screen and an unset TERM; shades of it where there are 256 colours");
 
         r.Check("a path pasted with shell quoting can be unquoted", () =>
-            FileBrowser.ShellUnquote("'/home/u/My Music/x.sid'", isWindows: false) == "/home/u/My Music/x.sid"
-            && FileBrowser.ShellUnquote("'/home/u/it'\\''s.sid'", isWindows: false) == "/home/u/it's.sid"
-            && FileBrowser.ShellUnquote("/home/u/My\\ Music/x.sid", isWindows: false) == "/home/u/My Music/x.sid"
-            && FileBrowser.ShellUnquote("\"C:\\Music\\x.sid\"", isWindows: true) == "C:\\Music\\x.sid"
-            && FileBrowser.ShellUnquote("C:\\Music\\x.sid", isWindows: true) is null
-            && FileBrowser.ShellUnquote("/plain/path.sid", isWindows: false) is null,
+            PathPrompt.ShellUnquote("'/home/u/My Music/x.sid'", isWindows: false) == "/home/u/My Music/x.sid"
+            && PathPrompt.ShellUnquote("'/home/u/it'\\''s.sid'", isWindows: false) == "/home/u/it's.sid"
+            && PathPrompt.ShellUnquote("/home/u/My\\ Music/x.sid", isWindows: false) == "/home/u/My Music/x.sid"
+            && PathPrompt.ShellUnquote("\"C:\\Music\\x.sid\"", isWindows: true) == "C:\\Music\\x.sid"
+            && PathPrompt.ShellUnquote("C:\\Music\\x.sid", isWindows: true) is null
+            && PathPrompt.ShellUnquote("/plain/path.sid", isWindows: false) is null,
             "single quotes (with '\\'' inside), double quotes and backslash escapes, but no unescaping of Windows paths");
 
         r.Check("the Time row shows the HVSC length after the clock when there is one", () =>
@@ -581,11 +581,11 @@ internal static class AppChecks
                 var sid = FileBrowser.BrowseMode.Sid();
                 var folder = FileBrowser.BrowseMode.Folder("t", allowClear: false);
 
-                var fileInSid = FileBrowser.Typed(tune, sid);
-                var dirInSid = FileBrowser.Typed(dir, sid);
-                var dirInFolder = FileBrowser.Typed(dir, folder);
-                var missingInSid = FileBrowser.Typed(missing, sid);
-                var fileInFolder = FileBrowser.Typed(tune, folder);
+                var fileInSid = PathPrompt.Typed(tune, sid);
+                var dirInSid = PathPrompt.Typed(dir, sid);
+                var dirInFolder = PathPrompt.Typed(dir, folder);
+                var missingInSid = PathPrompt.Typed(missing, sid);
+                var fileInFolder = PathPrompt.Typed(tune, folder);
 
                 return fileInSid == (new FileBrowser.BrowseAction(FileBrowser.ActionKind.Return, tune), null)
                     && dirInSid == (new FileBrowser.BrowseAction(FileBrowser.ActionKind.Navigate, dir), null)

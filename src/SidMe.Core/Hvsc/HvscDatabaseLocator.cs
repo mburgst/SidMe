@@ -21,6 +21,10 @@ public sealed record HvscCollection(string? Root, string? RelativePath, string? 
         return (FindDatabase(configured, configured, "Songlengths.md5"), FindDatabase(configured, configured, "STIL.txt"));
     }
 
+    /// <summary>The file for an HVSC path such as /MUSICIANS/H/Hubbard_Rob/Commando.sid in a collection.</summary>
+    internal static string FilePath(string? root, string hvscPath) =>
+        Path.Combine(root ?? string.Empty, hvscPath.TrimStart('/').Replace('/', Path.DirectorySeparatorChar));
+
     /// <summary>
     /// Resolves the tune's collection once, and derives the STIL key and both
     /// database paths from that one root.

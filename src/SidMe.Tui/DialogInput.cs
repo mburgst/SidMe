@@ -10,10 +10,16 @@ internal interface IDialogHost
 {
     /// <summary>
     /// What the main loop does between keys: watch playback (auto-advance
-    /// included), observe renders, write a settled volume. It never opens a dialog
-    /// or runs a command, and keeps what it would report for when the dialog closes.
+    /// included), observe renders, write a settled volume. It never opens a dialog,
+    /// and keeps what it would report for when the dialog closes.
     /// </summary>
     void Idle();
+
+    /// <summary>
+    /// Runs a command of the session for an open dialog, as the main screen runs its
+    /// own, and returns what it said, a failure included.
+    /// </summary>
+    string? Run(Func<string?> command);
 
     /// <summary>One line on what is playing, for the dialog's bottom row.</summary>
     string NowPlaying { get; }

@@ -131,6 +131,18 @@ internal static class GuiChecks
             return marked && list && unmarked;
         }, "the star on and off again, the tune on top of the recent ones, the favourites as the playlist");
 
+        Check("a play order that needs a collection is refused without one, and the list shows the one that holds", () =>
+        {
+            using var session = new PlayerSession(new SidPlayer(env.Roms), new AppConfiguration { HvscRootFolder = null }, env.Roms);
+            var player = new PlayerViewModel(session, "Hello.", null);
+            int told = 0;
+            player.PropertyChanged += (_, e) => told += e.PropertyName == nameof(player.PlayOrder) ? 1 : 0;
+            player.PlayOrder = PlayerViewModel.PlayOrderChoices.Single(choice => choice.Order == PlayOrders.ShuffleHvsc);
+            Console.WriteLine($"          {player.Status}");
+            return session.HvscSongLengthsPath is not null
+                || (session.Config.PlayOrder == PlayOrders.Folder && player.PlayOrder.Order == PlayOrders.Folder && told > 0);
+        }, "still the folder order, and the list told to show it");
+
         Check("the volume, play order and position controls reach the session, and its changes reach them", () =>
         {
             (PlayerViewModel player, MainWindow window) = Open(new StartRequest.PlayFile(tunes[0], 0));

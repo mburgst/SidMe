@@ -9,10 +9,7 @@ public sealed record StilInfo(
     string HvscPath,
     IReadOnlyList<string> EntryLines,
     IReadOnlyList<string> CurrentSubtuneLines,
-    IReadOnlyList<string> DirectoryLines)
-{
-    public bool HasAnyText => EntryLines.Count > 0 || DirectoryLines.Count > 0;
-}
+    IReadOnlyList<string> DirectoryLines);
 
 public static class StilDatabase
 {

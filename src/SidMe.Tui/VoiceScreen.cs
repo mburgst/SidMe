@@ -9,7 +9,7 @@ internal static class VoiceScreen
     private const int FirstRow = 6;
     internal const string HelpLine = "↑/↓ select  Space mute  S solo  1-9 mute  A all on  Esc close";
 
-    public static void Show(PlayerSession session, IDialogHost? host = null)
+    public static void Show(PlayerSession session, IDialogHost host)
     {
         int selected = 0;
         string? said = null;
@@ -39,19 +39,12 @@ internal static class VoiceScreen
             if (key.Key is ConsoleKey.Escape or ConsoleKey.Q or ConsoleKey.U)
                 return;
 
-            try
-            {
-                if (key.Key == ConsoleKey.UpArrow)
-                    selected = (selected + voices.Length - 1) % voices.Length;
-                else if (key.Key == ConsoleKey.DownArrow)
-                    selected = (selected + 1) % voices.Length;
-                else if (Press(key, session.Voices, voices, selected) is VoiceSet changed)
-                    said = session.SetVoices(changed);
-            }
-            catch (InvalidOperationException ex)
-            {
-                said = ex.Message;
-            }
+            if (key.Key == ConsoleKey.UpArrow)
+                selected = (selected + voices.Length - 1) % voices.Length;
+            else if (key.Key == ConsoleKey.DownArrow)
+                selected = (selected + 1) % voices.Length;
+            else if (Press(key, session.Voices, voices, selected) is VoiceSet changed)
+                said = host.Run(() => session.SetVoices(changed));
         }
     }
 

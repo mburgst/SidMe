@@ -98,18 +98,7 @@ internal sealed partial class UserLibrary(string? path = null)
     {
         Lists lists = Read();
         change(lists);
-        Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
-        string temporary = $"{_path}.{Environment.ProcessId}.tmp";
-        try
-        {
-            File.WriteAllText(temporary, JsonSerializer.Serialize(lists, LibraryJson.Default.Lists));
-            File.Move(temporary, _path, overwrite: true);
-        }
-        catch
-        {
-            try { File.Delete(temporary); } catch (IOException) { } catch (UnauthorizedAccessException) { }
-            throw;
-        }
+        AtomicFile.WriteText(_path, JsonSerializer.Serialize(lists, LibraryJson.Default.Lists));
         _lists = lists;
         Version++;
     }

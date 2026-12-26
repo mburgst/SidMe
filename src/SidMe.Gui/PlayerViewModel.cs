@@ -1,7 +1,10 @@
+using System.Globalization;
 using SidMe.App;
 using SidMe.Config;
+using SidMe.Hvsc;
 using SidMe.Media;
 using SidMe.Model;
+using SidMe.Players;
 using SidMe.Text;
 
 namespace SidMe.Gui;
@@ -76,7 +79,7 @@ internal sealed class PlayerViewModel : ViewModel
         SidTuneInfo info = Session.Player.CurrentInfo;
         return [.. Enumerable.Range(1, info.Songs).Select(song => Session.LengthOf(song) is TimeSpan length
             // Sound effects last less than a second, and "0:00" says nothing about them.
-            ? $"{song}   {(length < TimeSpan.FromSeconds(10) ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{length.TotalSeconds:0.0} s") : $"{(int)length.TotalMinutes}:{length.Seconds:00}")}" : $"{song}")];
+            ? $"{song}   {(length < TimeSpan.FromSeconds(10) ? string.Create(CultureInfo.InvariantCulture, $"{length.TotalSeconds:0.0} s") : TimeFormat.Length(length))}" : $"{song}")];
     }
 
     public void NextFile() => Run(() => Session.StepFile(+1));
@@ -114,7 +117,7 @@ internal sealed class PlayerViewModel : ViewModel
             case StartRequest.BrowseFolder folder:
                 Library.Open(folder.Path);
                 return;
-            case StartRequest.Resume when Session.Config.ResumeLastTune && Session.Config.LastSidFile is string last && File.Exists(last):
+            case StartRequest.Resume when Session.ResumeFile is string last:
                 Run(() => Session.Reopen(last, Session.Config.LastSubtune));
                 break;
         }
@@ -159,6 +162,8 @@ internal sealed class PlayerViewModel : ViewModel
     private IReadOnlyList<VoiceButton> _voices = [];
     private bool _anyMuted;
     private VoiceSet _shownVoices;
+    private (SidTuneInfo? Info, HvscTuneMetadata? Hvsc, SidHeader? Header, MusicRoutine? Routine) _shownTune;
+    private int _shownMessages = -1;
 
     public IReadOnlyList<VoiceButton> Voices { get => _voices; private set => Set(ref _voices, value); }
     public bool AnyMuted { get => _anyMuted; private set => Set(ref _anyMuted, value); }
@@ -249,16 +254,10 @@ internal sealed class PlayerViewModel : ViewModel
                 return;
             }
 
-            // The session steps through the orders, as Z does; the list picks one.
             if (value is null || value.Order == Session.Config.PlayOrder)
                 return;
-            Run(() =>
-            {
-                string? said = null;
-                for (int i = 0; i < PlayOrderChoices.Count && Session.Config.PlayOrder != value.Order; i++)
-                    said = Session.CyclePlayOrder();
-                return said;
-            });
+            Run(() => Session.SetPlayOrder(value.Order));
+            Raise(nameof(PlayOrder));   // refused without a collection: the list goes back to what holds
         }
     }
 
@@ -322,17 +321,27 @@ internal sealed class PlayerViewModel : ViewModel
         string backend = player.AudioBackend == "Null" ? "no audio device, playing silently" : player.AudioBackend;
         Audio = $"{player.SampleRate / 1000} kHz {(player.Stereo ? "stereo" : "mono")}, {backend}  ·  ROMs {Session.Roms.Summary}";
 
-        InfoRow[] rows = [.. PlayerText.TuneRows(info, Session.Hvsc, Session.Header, Session.Routine).Select(row => new InfoRow(row.Key, row.Value))];
-        if (!rows.SequenceEqual(Info))
-            Info = rows;
-        Memory = HasTune ? MemoryMap.For(info) : null;
-        MemoryTip = MemoryBar.Tip(Memory);
-        HvscText = HasTune ? string.Join('\n', Session.Hvsc.DescribeFor(info)) : "Load a tune to see its HVSC song lengths and STIL text.";
+        ShowTune(info);
 
         IsFavourite = HasTune && Session.Library.IsFavourite(Session.CurrentFile);
         Library.RefreshLists();
         Library.MarkPlaying(HasTune ? Session.CurrentFile : null);
         Settings.SessionChanged();
+    }
+
+    /// <summary>What changes only with the tune, its song or the collection, and is not worded anew twice a second.</summary>
+    private void ShowTune(SidTuneInfo info)
+    {
+        var tune = (info, Session.Hvsc, Session.Header, Session.Routine);
+        if (ReferenceEquals(tune.info, _shownTune.Info) && ReferenceEquals(tune.Hvsc, _shownTune.Hvsc)
+            && ReferenceEquals(tune.Header, _shownTune.Header) && ReferenceEquals(tune.Routine, _shownTune.Routine))
+            return;
+        _shownTune = tune;
+
+        Info = [.. PlayerText.TuneRows(info, Session.Hvsc, Session.Header, Session.Routine).Select(row => new InfoRow(row.Key, row.Value))];
+        Memory = HasTune ? MemoryMap.For(info) : null;
+        MemoryTip = MemoryBar.Tip(Memory);
+        HvscText = HasTune ? string.Join('\n', Session.Hvsc.DescribeFor(info)) : "Load a tune to see its HVSC song lengths and STIL text.";
     }
 
     private void ShowVoices(VoiceSet set)
@@ -352,7 +361,10 @@ internal sealed class PlayerViewModel : ViewModel
         StatusLine status = _driver.Status;
         IsError = status.Error is not null;
         Status = status.Error?.Message ?? (string.IsNullOrWhiteSpace(status.Message) ? "Ready." : status.Message);
-        Messages = string.Join('\n', status.History.Reverse()
-            .Select(entry => $"{entry.Time:HH:mm:ss}  {(entry.IsError ? "Error: " : string.Empty)}{entry.Text}"));
+        if (_shownMessages != status.Version)
+        {
+            _shownMessages = status.Version;
+            Messages = string.Join('\n', status.History.Reverse());
+        }
     }
 }

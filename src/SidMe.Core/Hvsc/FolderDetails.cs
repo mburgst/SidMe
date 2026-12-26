@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using SidMe.Text;
 
 namespace SidMe.Hvsc;
 
@@ -22,7 +23,7 @@ internal sealed record TuneDetails(string Title, string Author, string Released,
     /// <summary>"3:57  19 songs  STIL", whichever of them there is.</summary>
     public string Facts => string.Join("  ", new[]
     {
-        Length is TimeSpan length ? $"{(int)length.TotalMinutes}:{length.Seconds:00}" : string.Empty,
+        Length is TimeSpan length ? TimeFormat.Length(length) : string.Empty,
         Songs > 1 ? $"{Songs} songs" : string.Empty,
         HasStil ? "STIL" : string.Empty,
     }.Where(text => text.Length > 0));

@@ -1,0 +1,242 @@
+using SidMe.Model;
+using SidMe.Text;
+
+namespace SidMe.App;
+
+/// <summary>The PCM cache: the prerender behind every tune, seeking and playing in it, and the WAV export.</summary>
+internal sealed partial class PlayerSession
+{
+    /// <summary>
+    /// Moves whenever a command started, replaced or cancelled a PCM cache render,
+    /// including the bridge discarding the cache on a load, subtune or settings
+    /// change. The loop compares it around each command: a render the command
+    /// itself ended is not news, but one that finished on its own while a dialog
+    /// was open must still be reported.
+    /// </summary>
+    public long RenderGeneration { get; private set; }
+
+    /// <summary>The cache state the most recent render change left, when the command read it.</summary>
+    public AudioCacheInfo? RenderBaseline { get; private set; }
+
+    private void RenderChanged(AudioCacheInfo? state = null)
+    {
+        RenderGeneration++;
+        RenderBaseline = state;
+    }
+
+    /// <summary>
+    /// A note for a command that is about to discard a running WAV export:
+    /// changing the tune, the subtune or the settings clears the cache in the
+    /// bridge, export and all, and it used to vanish without a word. Read before
+    /// the command acts.
+    /// </summary>
+    private string? AbandonedExportNote()
+    {
+        if (!HasTune)
+            return null;
+
+        AudioCacheInfo cache = Player.CacheInfo;
+        return cache.Rendering && cache.WavPath.Length > 0
+            ? $"The WAV export to {Path.GetFileName(cache.WavPath)} was cancelled."
+            : null;
+    }
+
+    /// <summary>How the WAV export that auto-advance waited for ended, or null.</summary>
+    private static string? ExportOutcome(AudioCacheInfo cache) =>
+        cache.LastResult < 0 ? $"WAV export failed: {(cache.LastError.Length > 0 ? cache.LastError.TrimEnd('.') : $"result {cache.LastResult}")}."
+        : cache.LastResult > 0 ? "WAV export cancelled."
+        : cache.WavPath.Length > 0 ? $"WAV written: {cache.WavPath}."
+        : null;
+
+    /// <summary>
+    /// Renders the current subtune into memory in the background, so cache mode
+    /// (M) and seeking work right away. Any change of subtune or settings discards
+    /// the cache in the bridge, so every path that does that calls this again;
+    /// only a load used to, and after N, P or C the cache that had just been ready
+    /// was gone. Memory only: writing a WAV each time filled LocalAppData with
+    /// tens of megabytes per tune that nothing read back. K is the export.
+    /// </summary>
+    /// <returns>
+    /// The target length, and why the render could not start, if it could not. A
+    /// failure is a note on the command, not its result: the tune is loaded and
+    /// playing, the subtune changed, the settings applied, and saying only
+    /// "Error: ..." made each of those look as though it had failed.
+    /// </returns>
+    private (TimeSpan TargetLength, string? Failure) TryStartPrerender()
+    {
+        TimeSpan targetLength = CacheFiles.TargetLength(Hvsc, Player.CurrentInfo);
+
+        // Counted before the attempt: the bridge cancels any running render first,
+        // so even a start that then fails has replaced it.
+        RenderChanged();
+        try
+        {
+            Player.StartCacheRender(targetLength, wavPath: null);
+            RenderBaseline = Player.CacheInfo;
+            return (targetLength, null);
+        }
+        catch (InvalidOperationException ex)
+        {
+            return (targetLength, ex.Message);
+        }
+    }
+
+    private static string WithPrerenderNote(string status, string? prerenderFailure) =>
+        prerenderFailure is null ? status : $"{status} PCM cache not started: {prerenderFailure}";
+
+    public string ExportWav()
+    {
+        if (CurrentFile is null)
+            return "Load a SID first.";
+
+        TimeSpan targetLength = CacheFiles.TargetLength(Hvsc, Player.CurrentInfo);
+        string folder = CacheFiles.DefaultFolder;
+        Directory.CreateDirectory(folder);
+        string wavPath = CacheFiles.WavPathFor(CurrentFile, Player.CurrentInfo, folder, Voices);
+        RenderChanged();   // before the attempt: the bridge cancels the running render first
+        Player.StartCacheRender(targetLength, wavPath);
+        AudioCacheInfo cache = Player.CacheInfo;
+        RenderBaseline = cache;
+
+        // Name the destination: it lands in LocalAppData, where nobody would think
+        // to look for it. A cache that was already complete is written out as it
+        // is, with playback undisturbed, and is complete from the start.
+        if (cache.Rendering)
+        {
+            return cache.Complete
+                ? $"Writing the PCM cache to {wavPath}"
+                : $"Rendering {TimeFormat.ClockTenths(targetLength)} to {wavPath}";
+        }
+
+        // Finished before this could look: a tiny tune, or a write that failed at once.
+        if (cache.LastResult < 0)
+            throw new InvalidOperationException(cache.LastError.Length > 0 ? cache.LastError : $"WAV export failed with result {cache.LastResult}.");
+
+        return $"WAV written: {wavPath}";
+    }
+
+    public string ToggleCacheSource()
+    {
+        AudioCacheInfo cache = Player.CacheInfo;
+        if (cache.PlayingFromCache)
+        {
+            Player.SetCachePlayback(false);
+            // The live engine stands still while the cache plays and cannot seek,
+            // so it carries on from where it was when the cache took over. Say so,
+            // or the jump sounds like a fault.
+            return $"Playback source: live SID emulation, resuming at {TimeFormat.ClockTenths(Player.CurrentTime)}.";
+        }
+
+        if (RestartIdlePrerender(cache, needed: null) is string restarted)
+            return restarted + " M works in a moment.";
+
+        // Enabled goes true the moment rendering starts, but the cache is empty
+        // until the first samples land, and switching to it then failed.
+        if (cache.RenderedSamples == 0)
+            return "Still rendering. Try again in a moment.";
+
+        // Continue from what is being heard: the cursor stays wherever the last
+        // cache playback left it, 0:00 after every load, so the switch used to
+        // restart the tune. The bridge switches between two device blocks at the
+        // very sample being played, and the cache holds the same samples as the
+        // live stream, from the same power-on delay. Seeking to the heard time in
+        // milliseconds and switching after it repeated or skipped whatever the
+        // device played in between.
+        try
+        {
+            Player.TakeOverCache();
+        }
+        catch (InvalidOperationException ex)
+        {
+            // Rendered too little so far, right after a load on a slow machine; or
+            // the cache ends before what is being heard and renders no further, as
+            // a tune without a known length plays on past its three minutes. The
+            // bridge's text says which, and only the first is worth a retry.
+            return ex.Message;
+        }
+
+        return $"Playback source: PCM cache at {TimeFormat.ClockTenths(Player.CacheInfo.Position)}. Use ←/→ to seek.";
+    }
+
+    /// <summary>The file a WAV export is being written to, or null when none is.</summary>
+    public string? ExportInProgress
+    {
+        get
+        {
+            AudioCacheInfo cache = Player.CacheInfo;
+            return cache.Rendering && cache.WavPath.Length > 0 ? Path.GetFileName(cache.WavPath) : null;
+        }
+    }
+
+    /// <summary>
+    /// Starts the prerender again when there is no cache for a seek or for M: after
+    /// X, or a render that failed or never started, or one cancelled short of
+    /// <paramref name="needed"/>. They answered "Start PCM cache rendering first
+    /// with K", but K is the WAV export, which writes a file. Never while the cache
+    /// plays: a new render swaps its samples out. Null when nothing was started.
+    /// </summary>
+    private string? RestartIdlePrerender(AudioCacheInfo cache, TimeSpan? needed)
+    {
+        if (cache.Rendering || cache.Complete || cache.PlayingFromCache)
+            return null;
+        if (cache.RenderedSamples > 0 && (needed is null || needed.Value <= cache.Rendered))
+            return null;
+
+        string? failure = TryStartPrerender().Failure;
+        return failure is null ? "Rendering the PCM cache again." : $"PCM cache not started: {failure}";
+    }
+
+    public string CancelRender()
+    {
+        // The bridge cancels only the worker and leaves the playback source alone,
+        // so a key press with nothing running changes nothing and says so.
+        if (!Player.CacheInfo.Rendering)
+        {
+            if (!HvscDownload.Running)
+                return "No PCM cache render is running.";
+            HvscDownload.Cancel();
+            return "Cancelling the HVSC download.";
+        }
+
+        RenderChanged();
+        Player.CancelCacheRender();
+        return "PCM cache render cancelled. ←/→ or M render it again.";
+    }
+
+    /// <summary>Seeks <paramref name="steps"/> times 5 s, ←/→.</summary>
+    public string Seek(int steps) => Seek(steps * SeekStep);
+
+    /// <summary>Seeks the PCM cache by <paramref name="delta"/> from the position heard.</summary>
+    public string Seek(TimeSpan delta)
+    {
+        AudioCacheInfo cache = Player.CacheInfo;
+
+        // Offset from where the user is actually listening. cache.Position only
+        // advances while playing FROM the cache, so during live playback it sits at
+        // zero and every seek jumped back to the start of the tune.
+        TimeSpan requested = Player.CurrentTime + delta;
+        if (requested < TimeSpan.Zero)
+            requested = TimeSpan.Zero;
+
+        if (RestartIdlePrerender(cache, requested) is string restarted)
+            return restarted + " Seeking works once it has rendered that far.";
+
+        // Enabled goes true the moment rendering starts, but the cache is empty
+        // until the first samples land and seeking into it then fails.
+        if (cache.RenderedSamples == 0)
+            return "Still rendering. Try again in a moment.";
+
+        if (cache.Rendered > TimeSpan.Zero && requested > cache.Rendered)
+            requested = cache.Rendered;
+
+        // Positioned before switching, so the first buffer comes from the target.
+        // No Play() afterwards. A running device switches to the cache by itself,
+        // and play() rewinds a cache that is at its end, so a seek that reached the
+        // end of the song started it over from 0:00. Landing there now ends the
+        // stream as playing through to it would, and auto-advance takes over.
+        Player.SeekCache(requested);
+        Player.SetCachePlayback(true);
+
+        return $"Seeked PCM cache to {TimeFormat.ClockTenths(requested)}.";
+    }
+}

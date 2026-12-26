@@ -1,4 +1,4 @@
-using System.Runtime.InteropServices;
+using System.Runtime.CompilerServices;
 using SidMe.Interop;
 using SidMe.Model;
 
@@ -45,7 +45,6 @@ public sealed class SidPlayer : IDisposable
         }
     }
 
-
     /// <summary>
     /// Catches a stale sidfpbridge next to the executable. The settings struct is
     /// passed by raw pointer with no length, so a mismatched build would read past
@@ -67,7 +66,7 @@ public sealed class SidPlayer : IDisposable
                 "Rebuild it with scripts/build-native-msys2.sh and copy it over the old one.", ex);
         }
 
-        int managedSize = Marshal.SizeOf<NativeSidSettings>();
+        int managedSize = Unsafe.SizeOf<NativeSidSettings>();
         if (abi != SidFpNative.ExpectedAbiVersion || nativeSize != managedSize)
         {
             throw new InvalidOperationException(
@@ -79,9 +78,9 @@ public sealed class SidPlayer : IDisposable
         // Every struct the bridge fills through a raw pointer, not just the settings.
         // The bridge memsets each one to its own sizeof, so a layout disagreement
         // writes past the end of the managed struct with nothing reporting it.
-        VerifyStructSize("SidFpTuneInfo", SidFpNative.sidfp_tune_info_size(), Marshal.SizeOf<NativeTuneInfo>());
-        VerifyStructSize("SidFpDebugInfo", SidFpNative.sidfp_debug_info_size(), Marshal.SizeOf<NativeDebugInfo>());
-        VerifyStructSize("SidFpCacheInfo", SidFpNative.sidfp_cache_info_size(), Marshal.SizeOf<NativeCacheInfo>());
+        VerifyStructSize("SidFpTuneInfo", SidFpNative.sidfp_tune_info_size(), Unsafe.SizeOf<NativeTuneInfo>());
+        VerifyStructSize("SidFpDebugInfo", SidFpNative.sidfp_debug_info_size(), Unsafe.SizeOf<NativeDebugInfo>());
+        VerifyStructSize("SidFpCacheInfo", SidFpNative.sidfp_cache_info_size(), Unsafe.SizeOf<NativeCacheInfo>());
     }
 
     private static void VerifyStructSize(string name, int nativeSize, int managedSize)
@@ -120,7 +119,7 @@ public sealed class SidPlayer : IDisposable
 
     public void LoadSidFile(string path, int subtune = 0)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        EnsureAlive();
 
         if (!File.Exists(path))
             throw new FileNotFoundException("SID file was not found.", path);
@@ -168,37 +167,37 @@ public sealed class SidPlayer : IDisposable
 
     public void Play()
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        EnsureAlive();
         ThrowIfNativeError(SidFpNative.sidfp_play(_handle));
     }
 
     public void Pause()
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        EnsureAlive();
         ThrowIfNativeError(SidFpNative.sidfp_pause(_handle));
     }
 
     public void Stop()
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        EnsureAlive();
         ThrowIfNativeError(SidFpNative.sidfp_stop(_handle));
     }
 
     public void SetSubtune(int subtune)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        EnsureAlive();
         RefreshAfter(SidFpNative.sidfp_set_subtune(_handle, subtune));
     }
 
     public void SetVolume(float volume)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        EnsureAlive();
         SidFpNative.sidfp_set_volume(_handle, Math.Clamp(volume, 0f, 1.5f));
     }
 
     public void ApplySettings(SidPlaybackSettings settings)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        EnsureAlive();
         NativeSidSettings nativeSettings = settings.ToNative();
 
         // Forgotten first: a call that fails partway may still have changed them.
@@ -206,10 +205,9 @@ public sealed class SidPlayer : IDisposable
         RefreshAfter(SidFpNative.sidfp_set_settings(_handle, in nativeSettings));
     }
 
-
     public void StartCacheRender(TimeSpan targetLength, string? wavPath)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        EnsureAlive();
         uint targetMs = targetLength <= TimeSpan.Zero
             ? 180_000u
             : (uint)Math.Clamp(targetLength.TotalMilliseconds, 1000, uint.MaxValue);
@@ -218,13 +216,13 @@ public sealed class SidPlayer : IDisposable
 
     public void CancelCacheRender()
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        EnsureAlive();
         ThrowIfNativeError(SidFpNative.sidfp_cache_cancel(_handle));
     }
 
     public void SetCachePlayback(bool enabled)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        EnsureAlive();
         ThrowIfNativeError(SidFpNative.sidfp_cache_set_playback(_handle, enabled ? 1 : 0));
     }
 
@@ -234,7 +232,7 @@ public sealed class SidPlayer : IDisposable
     /// </summary>
     public void TakeOverCache()
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        EnsureAlive();
         ThrowIfNativeError(SidFpNative.sidfp_cache_take_over(_handle));
     }
 
@@ -244,13 +242,13 @@ public sealed class SidPlayer : IDisposable
     /// </summary>
     public void SetMutedVoices(uint mask)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        EnsureAlive();
         ThrowIfNativeError(SidFpNative.sidfp_set_muted_voices(_handle, mask));
     }
 
     public void SeekCache(TimeSpan position)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        EnsureAlive();
         uint ms = position <= TimeSpan.Zero ? 0u : (uint)Math.Clamp(position.TotalMilliseconds, 0, uint.MaxValue);
         ThrowIfNativeError(SidFpNative.sidfp_cache_seek_ms(_handle, ms));
     }
