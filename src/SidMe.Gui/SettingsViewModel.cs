@@ -50,6 +50,13 @@ internal sealed class SettingsViewModel : ViewModel
         _player.Run(() => _player.Session.ApplySettings(edited));
     }
 
+    /// <summary>Hears the edited settings beside the ones in use, without applying them.</summary>
+    public void Compare()
+    {
+        SidPlaybackSettings edited = Edited;
+        _player.Run(() => _player.Session.CompareWith(edited), needsTune: true);
+    }
+
     public void Revert() => Edited = _applied;
     public void Defaults() => Edited = new SidPlaybackSettings();
 

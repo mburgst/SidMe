@@ -58,6 +58,10 @@ namespace sidfp::detail
         int setCachePlayback(int enabled);
         int takeOverCache();
         int setMutedVoices(uint32_t mask);
+        int startCompare(const SidFpSettings* other, uint32_t targetMs);
+        int selectCompared(bool other);
+        int endCompare();
+        int getCompareInfo(SidFpCompareInfo* target);
         const char* audioBackend() const { return audio_.backendName(); }
         int getDebugInfo(SidFpDebugInfo* target);
         const char* lastError() const;
@@ -77,6 +81,35 @@ namespace sidfp::detail
         /// settings_ with the pinned power-on delay in place of a random one, for
         /// the live engine and every cache render alike. Caller holds mutex_.
         SidFpSettings effectiveSettings() const;
+
+        /// A render of the tune as it is loaded, with the settings and the length still
+        /// to be filled in. Caller holds mutex_ and has made sure of a tune.
+        CacheRenderJob makeRenderJob() const;
+
+        /// Clamps the length and works out the samples. False when there are none.
+        bool setRenderLength(CacheRenderJob& job, uint32_t targetMs) const;
+
+        /// The cache that is playing, null while the live engine is.
+        PcmCache* heardCache()
+        {
+            return other_.playbackActive() ? &other_ : cache_.playbackActive() ? &cache_ : nullptr;
+        }
+        const PcmCache* heardCache() const { return const_cast<SidFpPlayer*>(this)->heardCache(); }
+
+        /// What is being heard, in samples from the tune's start.
+        uint64_t heardPosition() const;
+
+        /// Changes over to a cache at the position being heard, between two device
+        /// blocks. Caller holds mutex_. <paramref name="reserve"/> is how many samples a
+        /// render that is still running must be ahead.
+        int switchTo(PcmCache& target, float ownGain, float otherGain, bool fade, uint64_t reserve, const char* name);
+
+        /// The change itself, by the device callback or, with the device standing still,
+        /// by the caller.
+        void performSwitch();
+
+        /// Drops both renders and the comparison. After stopDevice().
+        void clearCaches();
 
         void pcmThreadMain();
 
@@ -164,6 +197,9 @@ namespace sidfp::detail
         std::atomic<bool> liveExhausted_{false};
 
         PcmCache cache_;
+        // The render with the other settings of a comparison.
+        PcmCache other_;
+        bool comparing_ = false;   // guarded by mutex_
 
         std::atomic<uint64_t> callbackCount_{0};
         std::atomic<uint32_t> deviceRestarts_{0};
@@ -181,9 +217,23 @@ namespace sidfp::detail
         // What the device was last given, for the checks and the debug line.
         std::atomic<int> outputPeak_{0};
 
-        // Set by takeOverCache() for the device callback, which switches to the
-        // cache at a block boundary, at exactly the next sample of the live stream.
-        std::atomic<bool> takeOverPending_{false};
+        // A change of source asked for by switchTo() and made by the device callback at a
+        // block boundary, at exactly the next sample. The fields after the state belong
+        // to whoever holds it: the caller while None, the callback once it is Taken.
+        enum class SwitchState { None, Asked, Taken };
+        std::atomic<SwitchState> switchState_{SwitchState::None};
+        PcmCache* switchTarget_ = nullptr;
+        float switchOwnGain_ = 1.0f;
+        float switchOtherGain_ = 1.0f;
+        bool switchFade_ = false;
+
+        // The last moment of the source just left, faded out under the new one: two
+        // settings meet at different sample values, which would click. The callback's
+        // own, or the caller's while the device stands still.
+        const PcmCache* fadeFrom_ = nullptr;
+        uint64_t fadePosition_ = 0;
+        float fadeGain_ = 1.0f;
+        std::atomic<size_t> fadeLeft_{0};
 
         // The power-on delay the live engine and every cache render use while the
         // settings ask for a random one, drawn once per load. Guarded by mutex_.

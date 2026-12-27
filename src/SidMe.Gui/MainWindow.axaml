@@ -8,6 +8,12 @@
         DragDrop.AllowDrop="True">
 
   <Window.Resources>
+      <DataTemplate x:Key="InfoRowTemplate" DataType="gui:InfoRow">
+        <Grid ColumnDefinitions="130,*" Margin="0,0,12,6">
+          <TextBlock Text="{Binding Key}" Foreground="{StaticResource Soft}" />
+          <SelectableTextBlock Grid.Column="1" Text="{Binding Value}" TextWrapping="Wrap" />
+        </Grid>
+      </DataTemplate>
     <SolidColorBrush x:Key="Panel" Color="#1A1104" />
     <SolidColorBrush x:Key="PanelLine" Color="#4A340E" />
     <SolidColorBrush x:Key="Soft" Color="#C99A45" />
@@ -142,8 +148,8 @@
             <TabItem Header="Search">
               <Grid RowDefinitions="Auto,Auto,*" RowSpacing="8" Margin="0,8,0,0">
                 <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
-                  <TextBox x:Name="SearchBox" Text="{Binding Library.Query}" PlaceholderText="Title, author, 1985-1989, stil:…"
-                           ToolTip.Tip="Words from title, author, folder or STIL. title:, author: and stil: look in one of them, year:1987 or 1985-1989 at the year." />
+                  <TextBox x:Name="SearchBox" Text="{Binding Library.Query}" PlaceholderText="Title, author, 1985-1989, size:&lt;4k…"
+                           ToolTip.Tip="Words from title, author, folder or STIL. title:, author: and stil: look in one of them, year:1987 or 1985-1989 at the year.&#10;For programmers: routine:goattracker  size:&lt;4k  load:$1000  free:$c000-$cfff  init:  play:  chip:8580  clock:ntsc  sids:2  songs:&gt;9  format:rsid  speed:cia" />
                   <Button Grid.Column="1" Content="HVSC…" Click="OnHvscRoot" ToolTip.Tip="Choose the folder of the High Voltage SID Collection (H)" />
                 </Grid>
                 <TextBlock Grid.Row="1" Text="{Binding Library.Hits}" Classes="soft" TextWrapping="Wrap" />
@@ -261,9 +267,20 @@
                           ToolTip.Tip="What comes after a file's last song (Z)" />
                 <Button Content="{Binding Source}" Click="OnToggleSource" Focusable="False"
                         ToolTip.Tip="Play from the live emulation or from the PCM cache (M)" />
+                <Button Content="{Binding Compare}" Click="OnToggleCompare" Focusable="False" IsEnabled="{Binding HasTune}"
+                        ToolTip.Tip="Hear the tune with other emulation settings, B, and change over at the same position (E). It starts with the other SID chip; the Emulation tab sets anything else." />
                 <Button Content="Save as WAV" Click="OnExportWav" Focusable="False" ToolTip.Tip="Write this song to a WAV file (K)" />
                 <Button Content="Cancel rendering" Click="OnCancelRender" IsVisible="{Binding IsRendering}" Focusable="False" ToolTip.Tip="X" />
               </WrapPanel>
+
+              <DockPanel IsVisible="{Binding IsComparing}">
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="6" Margin="12,0,0,0">
+                  <Button Content="Keep B" Click="OnKeepCompared" Focusable="False" Padding="8,3" ToolTip.Tip="Apply the settings of B (Y)" />
+                  <Button Content="End" Click="OnEndCompare" Focusable="False" Padding="8,3" ToolTip.Tip="End the comparison and go on with your settings (X)" />
+                </StackPanel>
+                <TextBlock Text="{Binding CompareNote}" Foreground="{StaticResource AccentText}" VerticalAlignment="Center"
+                           TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding CompareNote}" />
+              </DockPanel>
             </StackPanel>
           </Border>
 
@@ -274,22 +291,21 @@
                 <DockPanel>
                 <gui:MemoryBar DockPanel.Dock="Top" Margin="8,10,12,0" Map="{Binding Memory}" ToolTip.Tip="{Binding MemoryTip}" />
                 <ScrollViewer Margin="8,8,0,0">
-                  <ItemsControl ItemsSource="{Binding Info}">
-                    <ItemsControl.ItemTemplate>
-                      <DataTemplate DataType="gui:InfoRow">
-                        <Grid ColumnDefinitions="130,*" Margin="0,0,12,6">
-                          <TextBlock Text="{Binding Key}" Foreground="{StaticResource Soft}" />
-                          <SelectableTextBlock Grid.Column="1" Text="{Binding Value}" TextWrapping="Wrap" />
-                        </Grid>
-                      </DataTemplate>
-                    </ItemsControl.ItemTemplate>
-                  </ItemsControl>
+                  <ItemsControl ItemsSource="{Binding Info}" ItemTemplate="{StaticResource InfoRowTemplate}" />
                 </ScrollViewer>
                 </DockPanel>
               </TabItem>
               <TabItem Header="HVSC / STIL">
                 <ScrollViewer Margin="8,10,0,0">
                   <SelectableTextBlock Text="{Binding HvscText}" TextWrapping="Wrap" Margin="0,0,12,0" />
+                </ScrollViewer>
+              </TabItem>
+              <TabItem Header="Data sheet">
+                <ScrollViewer Margin="8,10,0,0">
+                  <StackPanel>
+                    <ItemsControl ItemsSource="{Binding Sheet}" ItemTemplate="{StaticResource InfoRowTemplate}" />
+                    <TextBlock Text="Measured by running the song's code without sound." Classes="soft" TextWrapping="Wrap" IsVisible="{Binding HasTune}" Margin="0,4,12,0" />
+                  </StackPanel>
                 </ScrollViewer>
               </TabItem>
               <TabItem Header="Emulation">
@@ -315,6 +331,8 @@
                   </ScrollViewer>
                   <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="8">
                     <Button Content="Apply" Classes="accent" Click="OnSettingsApply" IsEnabled="{Binding Settings.IsChanged}" />
+                    <Button Content="Compare" Click="OnSettingsCompare" IsEnabled="{Binding Settings.IsChanged}"
+                            ToolTip.Tip="Hear these settings as B beside the ones in use" />
                     <Button Content="Revert" Click="OnSettingsRevert" IsEnabled="{Binding Settings.IsChanged}" />
                     <Button Content="Defaults" Click="OnSettingsDefaults" />
                     <TextBlock Text="Applying restarts the tune." Classes="soft" VerticalAlignment="Center" />

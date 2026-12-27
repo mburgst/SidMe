@@ -26,6 +26,7 @@ static_assert(sizeof(SidFpDebugInfo) == 312, "SidFpDebugInfo ABI changed - updat
 static_assert(offsetof(SidFpDebugInfo, outputPeak) == 304, "SidFpDebugInfo tail moved - update NativeDebugInfo.cs");
 static_assert(offsetof(SidFpDebugInfo, deviceRestarts) == 308, "SidFpDebugInfo tail moved - update NativeDebugInfo.cs");
 static_assert(sizeof(SidFpCacheInfo) == 824, "SidFpCacheInfo ABI changed - update NativeCacheInfo.cs and SIDFP_ABI_VERSION");
+static_assert(sizeof(SidFpCompareInfo) == 288, "SidFpCompareInfo ABI changed - update NativeCompareInfo.cs and SIDFP_ABI_VERSION");
 
 using sidfp::detail::SidFpPlayer;
 
@@ -100,6 +101,11 @@ SIDFP_API int32_t sidfp_debug_info_size(void)
 SIDFP_API int32_t sidfp_cache_info_size(void)
 {
     return static_cast<int32_t>(sizeof(SidFpCacheInfo));
+}
+
+SIDFP_API int32_t sidfp_compare_info_size(void)
+{
+    return static_cast<int32_t>(sizeof(SidFpCompareInfo));
 }
 
 SIDFP_API SidFpHandle sidfp_create(
@@ -238,6 +244,26 @@ SIDFP_API int32_t sidfp_cache_take_over(SidFpHandle handle)
 SIDFP_API int32_t sidfp_set_muted_voices(SidFpHandle handle, uint32_t mask)
 {
     return callResult(handle, [&](SidFpPlayer& p) { return p.setMutedVoices(mask); });
+}
+
+SIDFP_API int32_t sidfp_compare_start(SidFpHandle handle, const SidFpSettings* other, uint32_t targetMs)
+{
+    return callResult(handle, [&](SidFpPlayer& p) { return p.startCompare(other, targetMs); });
+}
+
+SIDFP_API int32_t sidfp_compare_select(SidFpHandle handle, int32_t other)
+{
+    return callResult(handle, [&](SidFpPlayer& p) { return p.selectCompared(other != 0); });
+}
+
+SIDFP_API int32_t sidfp_compare_end(SidFpHandle handle)
+{
+    return callResult(handle, [](SidFpPlayer& p) { return p.endCompare(); });
+}
+
+SIDFP_API int32_t sidfp_compare_get_info(SidFpHandle handle, SidFpCompareInfo* info)
+{
+    return callResult(handle, [&](SidFpPlayer& p) { return p.getCompareInfo(info); });
 }
 
 SIDFP_API const char* sidfp_audio_backend(SidFpHandle handle)

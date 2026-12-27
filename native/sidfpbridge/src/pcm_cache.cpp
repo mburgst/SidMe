@@ -9,6 +9,8 @@
 #include <sidplayfp/sidbuilder.h>
 #include <sidplayfp/SidTune.h>
 
+#include "filter_gate.h"
+#include "loudness.h"
 #include "wav_writer.h"
 
 namespace sidfp::detail
@@ -192,6 +194,7 @@ namespace sidfp::detail
             }
             playPrevious_ = playOn;
             previous.swap(samples_);
+            steps_.clear();
             if (!playOn)
                 cursor_ = 0;
             targetMs_ = job.targetMs;
@@ -225,6 +228,8 @@ namespace sidfp::detail
             rendering_.store(false, std::memory_order_release);
             cancel_.store(false, std::memory_order_release);
             previous.swap(samples_);
+            steps_.clear();
+            gain_.store(1.0f, std::memory_order_release);
             cursor_ = 0;
             targetSamples_ = 0;
             targetMs_ = 0;
@@ -318,12 +323,10 @@ namespace sidfp::detail
         return true;
     }
 
-    bool PcmCache::takeOverAt(uint64_t sample, std::atomic<bool>* claim)
+    bool PcmCache::takeOverAt(uint64_t sample)
     {
         std::lock_guard<std::mutex> guard(mutex_);
         if (samples_.empty())
-            return false;
-        if (claim != nullptr && !claim->exchange(false, std::memory_order_acq_rel))
             return false;
 
         const uint64_t channels = static_cast<uint64_t>(format_.channels);
@@ -347,6 +350,7 @@ namespace sidfp::detail
                           std::atomic<bool>& playing, std::atomic<bool>& endOfStream)
     {
         size_t written = 0;
+        volume *= gain();
 
         std::lock_guard<std::mutex> guard(mutex_);
         const std::vector<int16_t>& source_samples = active();
@@ -381,6 +385,49 @@ namespace sidfp::detail
         }
 
         return written;
+    }
+
+    void PcmCache::fadeOut(int16_t* out, size_t count, uint64_t sample, float volume, size_t left, size_t total) const
+    {
+        std::lock_guard<std::mutex> guard(mutex_);
+        const std::vector<int16_t>& from = active();
+        const size_t channels = static_cast<size_t>(format_.channels);
+        for (size_t i = 0; i < count && i < left && sample + i < from.size(); i++)
+        {
+            // The same weight for both channels of a frame.
+            const float weight = static_cast<float>(left - (i - i % channels)) / static_cast<float>(total);
+            const float old = static_cast<float>(from[static_cast<size_t>(sample) + i]) * volume;
+            const float mixed = static_cast<float>(out[i]) * (1.0f - weight) + old * weight;
+            out[i] = static_cast<int16_t>(std::clamp(static_cast<int>(mixed), -32768, 32767));
+        }
+    }
+
+    uint64_t PcmCache::position() const
+    {
+        std::lock_guard<std::mutex> guard(mutex_);
+        return cursor_;
+    }
+
+    bool PcmCache::louderThan(const PcmCache& other, double& db) const
+    {
+        // Copied one after the other: never two caches' locks at once.
+        std::vector<float> mine, theirs;
+        {
+            std::lock_guard<std::mutex> guard(mutex_);
+            mine = steps_;
+        }
+        {
+            std::lock_guard<std::mutex> guard(other.mutex_);
+            theirs = other.steps_;
+        }
+
+        const size_t common = std::min(mine.size(), theirs.size());
+        double mineLufs = 0.0;
+        double theirLufs = 0.0;
+        if (!loudnessOf(mine, common, mineLufs) || !loudnessOf(theirs, common, theirLufs))
+            return false;
+        db = mineLufs - theirLufs;
+        return true;
     }
 
     template <typename Body>
@@ -445,7 +492,11 @@ namespace sidfp::detail
 
         tune.selectSong(job.subtune);
 
-        const SetupStatus setup = loadConfigured(engine, *builder, tune, job.settings, format_.sampleRate, job.mutedVoices);
+        SetupStatus setup;
+        {
+            const FilterGate gate(job.settings);
+            setup = loadConfigured(engine, *builder, tune, job.settings, format_.sampleRate, job.mutedVoices);
+        }
         if (setup != SetupStatus::Ready)
         {
             error = engine.error();
@@ -467,10 +518,13 @@ namespace sidfp::detail
             // is reported as -97.
             std::lock_guard<std::mutex> guard(mutex_);
             samples_.reserve(static_cast<size_t>(job.totalSamples));
+            steps_.reserve(static_cast<size_t>(job.targetMs / 100u + 1u));
         }
 
         std::vector<int16_t> chunk;
         std::vector<int16_t> scratch;
+        LoudnessMeter meter(format_);
+        std::vector<float> steps;
         chunk.reserve(static_cast<size_t>(std::min<uint64_t>(job.totalSamples, 48000ull * static_cast<uint64_t>(format_.channels))));
 
         while (!cancel_.load(std::memory_order_acquire))
@@ -481,7 +535,12 @@ namespace sidfp::detail
                     break;
             }
 
-            switch (renderChunk(engine, format_.channels, scratch, chunk, nullptr))
+            RenderStatus status;
+            {
+                const FilterGate gate(job.settings);
+                status = renderChunk(engine, format_.channels, scratch, chunk, nullptr);
+            }
+            switch (status)
             {
                 case RenderStatus::Ok:
                     break;
@@ -496,6 +555,9 @@ namespace sidfp::detail
                     return -95;
             }
 
+            steps.clear();
+            meter.add(chunk.data(), chunk.size(), steps);
+
             std::vector<int16_t> heard;   // freed after the lock is released
             std::lock_guard<std::mutex> guard(mutex_);
             const uint64_t remaining = job.totalSamples > samples_.size()
@@ -503,6 +565,7 @@ namespace sidfp::detail
                 : 0;
             const size_t toAppend = static_cast<size_t>(std::min<uint64_t>(remaining, chunk.size()));
             samples_.insert(samples_.end(), chunk.begin(), chunk.begin() + toAppend);
+            steps_.insert(steps_.end(), steps.begin(), steps.end());
             if (!previous_.empty() && (!playPrevious_ || caughtUp()))
             {
                 heard.swap(previous_);

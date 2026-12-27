@@ -1,0 +1,162 @@
+using SidMe.App;
+using SidMe.Checks.Harness;
+using SidMe.Config;
+using SidMe.Model;
+
+namespace SidMe.Checks.Sections;
+
+/// <summary>The A/B comparison of two settings.</summary>
+internal static class CompareChecks
+{
+    public static void Run(CheckRunner r, TestEnv env)
+    {
+        if (!r.Section("A/B comparison", Needs.Player))
+            return;
+
+        r.Check("a render keeps its own 6581 filter while one with another filter runs beside it", () =>
+        {
+            // libresidfp has one filter range and one set of capacitors for the whole
+            // process: without the gate, each engine played with the values set last.
+            string tune = Path.Combine(env.Scratch, "compare-filter.sid");
+            File.WriteAllBytes(tune, Fixtures.FilteredPsid());
+            var own = new SidPlaybackSettings { ForceSidModel = true, Filter6581Range = 0.2, PowerOnDelay = 1000 };
+            SidPlaybackSettings other = own with { Filter6581Range = 0.9, Caps6581 = 1 };
+
+            short[] Render(bool beside, SidPlaybackSettings settings, SidPlaybackSettings neighbour, string name)
+            {
+                using var player = new SidPlayer(env.Roms);
+                player.ApplySettings(settings);
+                player.LoadSidFile(tune);
+                string wav = Path.Combine(env.Scratch, name + ".wav");
+                if (beside)
+                    player.StartCompare(neighbour, TimeSpan.FromSeconds(24));
+                player.StartCacheRender(TimeSpan.FromSeconds(8), wav);
+                if (!Fixtures.WaitWhileRendering(player, TimeSpan.FromSeconds(60)).Complete)
+                    throw new InvalidOperationException("the render did not complete");
+                return Fixtures.WavSamples(wav);
+            }
+
+            short[] alone = Render(false, own, other, "compare-alone");
+            short[] together = Render(true, own, other, "compare-together");
+            short[] different = Render(false, other, own, "compare-other");
+            bool same = alone.AsSpan().SequenceEqual(together);
+            bool heard = !alone.AsSpan().SequenceEqual(different);
+            Console.WriteLine($"          alone and beside another: {(same ? "identical" : "different")}; the two settings: {(heard ? "different" : "identical")}");
+            return same && heard;
+        }, "8 s rendered alone and beside another filter range are identical, and the two filters differ");
+
+        r.Check("the change to B and back keeps the position, and B's loudness is measured", () =>
+        {
+            string tune = Path.Combine(env.Scratch, "compare-voices.sid");
+            File.WriteAllBytes(tune, Fixtures.FilteredPsid());
+            using var player = new SidPlayer(env.Roms);
+            player.ApplySettings(player.Settings with { PowerOnDelay = 1000 });
+            player.LoadSidFile(tune);
+            SidPlaybackSettings unfiltered = player.Settings with { FilterEnabled = false };
+
+            // What the meter should find, near enough: the two as files, by their plain level.
+            double Level(SidPlaybackSettings settings)
+            {
+                using var one = new SidPlayer(env.Roms);
+                one.ApplySettings(settings);
+                one.LoadSidFile(tune);
+                string wav = Path.Combine(env.Scratch, "compare-level.wav");
+                one.StartCacheRender(TimeSpan.FromSeconds(3), wav);
+                Fixtures.WaitWhileRendering(one, TimeSpan.FromSeconds(60));
+                double[] samples = [.. Fixtures.WavSamples(wav).Select(sample => (double)sample)];
+                double mean = samples.Average();
+                return 10 * Math.Log10(samples.Average(sample => (sample - mean) * (sample - mean)));
+            }
+            double expected = Level(unfiltered) - Level(player.Settings);
+
+            player.StartCacheRender(TimeSpan.FromSeconds(10), null);
+            player.StartCompare(unfiltered, TimeSpan.FromSeconds(10));
+            Fixtures.WaitWhileRendering(player, TimeSpan.FromSeconds(60));
+            if (!WaitFor(() => player.CompareInfo.Complete))
+                return false;
+
+            player.Play();
+            WaitFor(() => player.CurrentTime > TimeSpan.FromMilliseconds(400));
+            var steps = new List<double>();
+            bool followed = true;
+            for (int i = 0; i < 6; i++)
+            {
+                bool other = i % 2 == 0;
+                TimeSpan before = player.CurrentTime;
+                long clock = System.Diagnostics.Stopwatch.GetTimestamp();
+                followed &= player.SelectCompared(other) && player.CompareInfo.HeardOther == other && player.CacheInfo.PlayingFromCache;
+                TimeSpan moved = player.CurrentTime - before;
+                steps.Add((moved - System.Diagnostics.Stopwatch.GetElapsedTime(clock)).TotalMilliseconds);
+                Thread.Sleep(60);
+            }
+
+            CompareInfo info = player.CompareInfo;
+            player.EndCompare();
+            Console.WriteLine($"          moved beyond the time it took, in ms: {string.Join(", ", steps.Select(step => $"{step:0}"))}; B is {info.DifferenceDb:0.0} dB louder, by plain level {expected:0.0} dB");
+            return followed && steps.All(step => Math.Abs(step) < 60) && info.DifferenceDb is float db && Math.Abs(db - expected) < 3
+                && !player.CompareInfo.Active && player.IsPlaying && player.CacheInfo.PlayingFromCache;
+        }, "six changes within 60 ms of the clock, the difference in loudness within 3 dB of that in level, and A plays on after the end");
+
+        r.Check("E compares with the other SID chip, changes over, and Y keeps B", () =>
+        {
+            string tune = Path.Combine(env.Scratch, "compare-session.sid");
+            File.WriteAllBytes(tune, Fixtures.FilteredPsid());
+            using var session = new PlayerSession(new SidPlayer(env.Roms), new AppConfiguration { AutoAdvance = false }, env.Roms);
+            string none = session.ToggleCompare();
+            session.LoadTune(tune);
+            string started = session.ToggleCompare();
+            if (!WaitFor(() => { session.Poll(); return session.Player.CompareInfo.HeardOther; }))
+            {
+                Console.WriteLine($"          never got to B: {started}, at {session.Player.CurrentTime}, {session.Player.CompareInfo}, {session.Player.CacheInfo}");
+                return false;
+            }
+            string? note = session.CompareNote;
+            string back = session.ToggleCompare();
+            bool ownText = back.StartsWith("Hearing A", StringComparison.Ordinal) || back.StartsWith("A, your settings", StringComparison.Ordinal);
+            WaitFor(() => { session.Poll(); return !session.Player.CompareInfo.HeardOther; });
+            bool own = !session.Player.CompareInfo.HeardOther;
+
+            // Voices render both again; the comparison goes on.
+            session.ToggleVoice(session.Voices.Voices.First());
+            bool still = session.Compared is not null;
+            session.AllVoices();
+
+            string same = session.CompareWith(session.Player.Settings);
+            string kept = session.KeepCompared();
+            Console.WriteLine($"          {started} / {note} / {back} / {same} / {kept}");
+            return none == "Load a SID first." && note is not null && note.Contains("hearing B: MOS 8580", StringComparison.Ordinal)
+                && own && ownText && still
+                && same.StartsWith("Nothing to compare", StringComparison.Ordinal)
+                && session.Player.CurrentInfo.EffectiveSidModel1 == "8580" && session.Compared is null
+                && session.Config.Compared is { ForceSidModel: true, DefaultSidModel: 1 };
+        }, "B is the 8580, E goes back to A, muting a voice keeps the comparison, and Y applies the 8580 and ends it");
+
+        r.Check("another tune ends the comparison, E starts it again with the same settings, and X ends it", () =>
+        {
+            string tune = Path.Combine(env.Scratch, "compare-next.sid");
+            File.WriteAllBytes(tune, Fixtures.FilteredPsid());
+            using var session = new PlayerSession(new SidPlayer(env.Roms), new AppConfiguration { AutoAdvance = false }, env.Roms);
+            session.LoadTune(tune);
+            session.CompareWith(session.Player.Settings with { Filter6581Curve = 0.9 });
+            session.LoadTune(tune);
+            bool ended = session.Compared is null;
+            session.ToggleCompare();
+            bool again = session.Compared is { Filter6581Curve: 0.9 };
+            Fixtures.WaitWhileRendering(session.Player, TimeSpan.FromSeconds(120));
+            string x = session.CancelRender();
+            return ended && again && x.StartsWith("Comparison ended", StringComparison.Ordinal) && session.Compared is null;
+        }, "no comparison after the load, filter curve 0.9 again with E, and none after X");
+    }
+
+    private static bool WaitFor(Func<bool> condition)
+    {
+        DateTime deadline = DateTime.UtcNow.AddSeconds(60);
+        while (!condition())
+        {
+            if (DateTime.UtcNow > deadline)
+                return false;
+            Thread.Sleep(10);
+        }
+        return true;
+    }
+}

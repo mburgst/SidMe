@@ -9,11 +9,15 @@ internal static class TextDialog
 
     /// <summary>
     /// Shows the lines until the user presses Esc, Q, Enter, or one of the keys that
-    /// open a text screen (I, L, F1, ?). With <paramref name="host"/>, playback goes
+    /// open a text screen (I, W, L, F1, ?). With <paramref name="host"/>, playback goes
     /// on being watched meanwhile. <paramref name="startAtEnd"/> opens on the last
     /// page, for the message log.
     /// </summary>
-    public static void Show(string title, IReadOnlyList<string> lines, IDialogHost? host = null, bool startAtEnd = false)
+    public static void Show(string title, IReadOnlyList<string> lines, IDialogHost? host = null, bool startAtEnd = false) =>
+        Show(title, () => lines, host, startAtEnd);
+
+    /// <param name="read">Asked again whenever the page is drawn, for text that is still being found out.</param>
+    public static void Show(string title, Func<IReadOnlyList<string>> read, IDialogHost? host = null, bool startAtEnd = false)
     {
         int scroll = startAtEnd ? int.MaxValue : 0;
 
@@ -23,7 +27,7 @@ internal static class TextDialog
         while (true)
         {
             int usableRows = Math.Max(5, Console.WindowHeight - 7);
-            List<string> wrapped = WrapLines(lines, Math.Max(20, Console.WindowWidth - 2));
+            List<string> wrapped = WrapLines(read(), Math.Max(20, Console.WindowWidth - 2));
             int lastScroll = Math.Max(0, wrapped.Count - usableRows);
             scroll = Math.Clamp(scroll, 0, lastScroll);
 
@@ -32,9 +36,8 @@ internal static class TextDialog
 
             Screen.Banner(title);
 
-            int row = FirstTextRow;
-            foreach (string line in wrapped.Skip(scroll).Take(usableRows))
-                Screen.WriteAt(row++, line, ConsoleColor.Gray);
+            for (int row = 0; row < usableRows; row++)
+                Screen.WriteAt(FirstTextRow + row, scroll + row < wrapped.Count ? wrapped[scroll + row] : string.Empty, ConsoleColor.Gray);
 
             Screen.WriteAt(Math.Max(0, Console.WindowHeight - 2), "Keys    ↑/↓ scroll   PgUp/PgDn page   Home/End   Esc close", ConsoleTheme.Dim);
 
@@ -70,7 +73,7 @@ internal static class TextDialog
 
     /// <summary>The keys that close a text screen: the usual ones, and each key that opens one.</summary>
     internal static bool Closes(ConsoleKeyInfo key) =>
-        key.Key is ConsoleKey.Escape or ConsoleKey.Q or ConsoleKey.Enter or ConsoleKey.I or ConsoleKey.L or ConsoleKey.F1
+        key.Key is ConsoleKey.Escape or ConsoleKey.Q or ConsoleKey.Enter or ConsoleKey.I or ConsoleKey.L or ConsoleKey.W or ConsoleKey.F1
         || key.KeyChar == '?';
 
     /// <summary>

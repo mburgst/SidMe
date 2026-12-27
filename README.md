@@ -11,7 +11,7 @@ or in the terminal. Both are thin front ends to the same core.
 - Cycle-exact emulation by [libsidplayfp](https://github.com/libsidplayfp/libsidplayfp)
   with [libresidfp](https://github.com/libsidplayfp/libresidfp), or the lighter SIDLite/cRSID
 - PSID and RSID up to version 5, several SID chips, FM OPL tunes
-- [HVSC](https://www.hvsc.c64.org/): song lengths, STIL texts, and a search over title, author, year and STIL; downloaded and kept up to date at the press of a button
+- [HVSC](https://www.hvsc.c64.org/): song lengths, STIL texts, and a search over title, author, year, STIL and technical facts (`routine:goattracker size:<4k`); downloaded and kept up to date at the press of a button
 - Everything the SID file says, the memory its data occupies, and the music routine it was written with
 - A file browser for any folder and one for the HVSC collection, side by side, with title, author, year, length and STIL in the list
 - Voices muted or played alone, with one click or key
@@ -19,6 +19,8 @@ or in the terminal. Both are thin front ends to the same core.
 - Favourites, recently played tunes, and drag and drop
 - Auto-advance, folder and HVSC shuffle, seeking, export to WAV
 - Every emulation option adjustable: C64 and SID model, filter curves, combined waveforms, DAC, noise
+- A/B comparison of two settings at the same position, with their loudness evened out
+- A measured data sheet for programmers: raster time, zero page, memory written, SID use, and where the header is wrong
 
 ## Quick start
 
@@ -62,6 +64,7 @@ src/SidMe.Core/                everything but the screen
   Config/                        settings file, the table of emulation options
   Interop/                       LibraryImport stubs, SafeHandle, struct mirrors
   Hvsc/                          collection lookup, song lengths, STIL, search index
+  Measure/                       the 6510 and the machine behind the data sheet
 src/SidMe.Tui/                 the terminal player: main, config, browser and text screens
 src/SidMe.Gui/                 the graphical player, Avalonia
 native/sidfpbridge/            C++ bridge using libsidplayfp + miniaudio
@@ -221,9 +224,43 @@ of memory for a while.
 The search takes any words in any order: `hubbard 1985-1986`, `turrican 2` (which
 also finds "Turrican II"), `stil:jarre`. `title:`, `author:` and `stil:` look in
 that field alone, `year:1987` and a range at the year; words with one typing error
-are found when nothing else matches. The first search of a collection reads the
-header of every tune in the background, which can take some minutes. Until then
-file and folder names are searched. After a download there is nothing left to read.
+are found when nothing else matches. The first search of a collection reads
+every tune in the background, which can take some minutes. Until then file and
+folder names are searched. After a download there is nothing left to read.
+
+Technical words ask about the file, alone or beside others:
+
+| Word | Finds |
+| --- | --- |
+| `routine:goattracker`, `routine:none` | the play routine, by name or author as the tune's details show it |
+| `size:<4k`, `size:2k-4k` | bytes in memory |
+| `load:$1000`, `load:$8000-$9fff`, `init:`, `play:` | addresses; `play:0` is a tune with its own interrupt |
+| `free:$c000-$cfff` | tunes whose header promises to leave all of that range alone |
+| `chip:6581`, `chip:8580`, `chip:both` | the SID model asked for |
+| `clock:pal`, `clock:ntsc`, `clock:both` | the video standard asked for |
+| `sids:2`, `songs:>9` | how many SID chips, how many songs |
+| `format:psid`, `format:rsid`, `format:basic` | the kind of file |
+| `speed:vbi`, `speed:cia` | what calls the play routine |
+
+Numbers are decimal, `$` or `0x` for hexadecimal, `k` for 1,024 bytes, and take
+`<`, `<=`, `>`, `>=` or a range.
+
+`E` (Compare A/B in the window) plays the tune with other emulation settings, B,
+beside your own, A, and changes over between them at the same position. The first
+time B is the other SID chip; after that it is what was compared last. `E` or
+Compare on the settings page hears the settings being edited there as B. The
+louder of the two is turned down to the other, so that the ear judges the sound
+and not the volume, and the status names the difference. `Y` keeps B, `X` ends the
+comparison. B has to be rendered up to the position first, which takes a moment
+late in a song.
+
+`W` shows the data sheet of the song. It comes from running its code on a small
+6510 of SidMe's own, without sound, for the length of the song, or about a minute
+of a tune that never rests: average and worst raster time, calls per second, zero
+page, memory written outside its own data, stack, the voices, waveforms and
+filters used, and what contradicts the header. Bad lines and sprites are not
+counted, and a small stand-in takes the KERNAL's place. BASIC tunes are not
+measured.
 
 The browser, the search, the configuration screen and the text screens leave the
 player running: a song that reaches its length moves on while one of them is open,

@@ -137,6 +137,31 @@ internal static class ConfigOptions
             OptionScope.ReSidFp),
     ];
 
+    /// <summary>What <paramref name="other"/> does differently, in a few words; empty when nothing.</summary>
+    public static string Difference(SidPlaybackSettings settings, SidPlaybackSettings other)
+    {
+        // A model and whether it is forced are two options, and one thing to say.
+        const string DefaultPrefix = "Default ", ForcePrefix = "Force ";
+        var parts = new List<string>();
+        foreach (ConfigOption option in All.Where(option => option.Value(settings) != option.Value(other)))
+        {
+            string model = option.Label.StartsWith(DefaultPrefix, StringComparison.Ordinal) ? option.Label[DefaultPrefix.Length..]
+                : option.Label.StartsWith(ForcePrefix, StringComparison.Ordinal) ? option.Label[ForcePrefix.Length..] : string.Empty;
+            if (model.Length == 0)
+            {
+                parts.Add($"{option.Label} {option.Value(other)}");
+                continue;
+            }
+
+            bool forced = All.First(each => each.Label == ForcePrefix + model).Value(other) == OnOff(true);
+            string value = All.First(each => each.Label == DefaultPrefix + model).Value(other);
+            string text = forced ? $"{value} for every tune" : $"{value} unless the tune says otherwise";
+            if (!parts.Contains(text))
+                parts.Add(text);
+        }
+        return string.Join(", ", parts);
+    }
+
     /// <summary>
     /// One 0.05 step, landing exactly on the grid. Adding 0.05 to a double drifts:
     /// ten presses down from 0.5 used to store 6.9e-17, shown as "0.00" but sent to

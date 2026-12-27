@@ -94,8 +94,15 @@ internal sealed class PlayerApp : IDialogHost
                 return selected is null ? null : _session.LoadTune(selected);
             }, "G", "browse the other view, files or HVSC; G changes over in the browser too"),
             new([ConsoleKey.C], NeedsTune: false, Modal: true, _ =>
-                _session.ApplySettings(ConfigScreen.Show(_session.Player.Settings, this)),
-                "C", "configure the emulation: engine, C64 and SID models, filter, sampling"),
+            {
+                // While B is heard, B is what one goes on turning.
+                SidPlaybackSettings inUse = _session.Player.Settings;
+                SidPlaybackSettings start = _session.Compared is SidPlaybackSettings other && _session.Player.CompareInfo.HeardOther ? other : inUse;
+                ConfigScreen.Choice? choice = ConfigScreen.Show(inUse, start, this);
+                return choice is { Compare: true } ? _session.CompareWith(choice.Settings) : _session.ApplySettings(choice?.Settings);
+            }, "C", "configure the emulation: engine, C64 and SID models, filter, sampling"),
+            new([ConsoleKey.E], NeedsTune: true, Modal: false, _ => _session.ToggleCompare(), "E", "compare two settings (A/B): start, then change over at the same position; C sets B"),
+            new([ConsoleKey.Y], NeedsTune: true, Modal: false, _ => _session.KeepCompared(), "Y", "keep the settings of B; X ends the comparison"),
             new([ConsoleKey.Spacebar], NeedsTune: true, Modal: false, _ => _session.TogglePlay(), "Space", "play / pause"),
             new([ConsoleKey.S], NeedsTune: true, Modal: false, _ => _session.Stop(), "S", "stop and rewind to the start of the song"),
             new([ConsoleKey.N], NeedsTune: true, Modal: false, _ => _session.StepSubtune(+1), "N", "next subtune"),
@@ -128,6 +135,11 @@ internal sealed class PlayerApp : IDialogHost
                 TextDialog.Show("HVSC songlength / STIL information", _session.Hvsc.DescribeFor(_session.Player.CurrentInfo), this);
                 return "Returned from HVSC info.";
             }, "I", "the tune's HVSC song lengths and STIL text"),
+            new([ConsoleKey.W], NeedsTune: true, Modal: true, _ =>
+            {
+                TextDialog.Show("What the song's code does, measured", () => [.. _session.DataSheet().Select(row => $"{row.Key,-15} {row.Value}")], this);
+                return "Returned from the data sheet.";
+            }, "W", "data sheet for programmers: raster time, zero page, memory written, SID use"),
             new([ConsoleKey.H], NeedsTune: false, Modal: true, _ =>
                 _session.SetHvscRoot(FileBrowser.BrowseForDirectory(_session.HvscBrowserStart, "HVSC root folder selector",
                     allowClear: true, highlight: _session.Config.HvscRootFolder, host: this)),

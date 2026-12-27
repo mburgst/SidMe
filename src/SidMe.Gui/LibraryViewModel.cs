@@ -356,15 +356,17 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
             if (search != _search)
                 return;
 
+            bool technical = TechnicalTerm.AnyIn(query);
             Found = [.. shown.Select(tune =>
             {
                 int slash = tune.Path.LastIndexOf('/');
                 string folder = tune.Path[..Math.Max(slash, 0)].TrimStart('/');
                 return new LibraryEntry(tune.Title.Length > 0 ? tune.Title : tune.Path[(slash + 1)..], player.Session.HvscFilePath(tune.Path), isFolder: false,
-                    tune.Credits.Length > 0 ? tune.Credits : folder);
+                    technical && tune.Facts is not null ? tune.Facts.Describe() : tune.Credits.Length > 0 ? tune.Credits : folder);
             })];
+            string note = hvsc.NoteOn(query);
             Hits = (total > shown.Count ? $"{shown.Count} of {total:N0} tunes" : $"{total:N0} {(total == 1 ? "tune" : "tunes")}")
-                + (hvsc.IsComplete ? "" : $", {hvsc.Note}");
+                + (note.Length == 0 ? "" : $", {note}");
             Mark();
 
             // The first search of a collection answers from the names; ask again

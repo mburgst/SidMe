@@ -16,9 +16,11 @@ internal static class SearchScreen
     internal static (List<FileBrowser.Entry> Entries, string Count) Search(HvscSearch search, string query)
     {
         (List<FoundTune> shown, int total) = search.Find(query, MaxShown);
+        bool technical = TechnicalTerm.AnyIn(query);
         List<FileBrowser.Entry> entries = shown
             .Select(tune => new FileBrowser.Entry(FileBrowser.EntryKind.Sid,
-                tune.Title.Length > 0 ? $"{tune.Title} - {tune.Credits}  {tune.Path}" : tune.Path, tune.Path))
+                (technical ? $"{tune.Facts?.Describe()}  " : string.Empty)
+                    + (tune.Title.Length > 0 ? $"{tune.Title} - {tune.Credits}  {tune.Path}" : tune.Path), tune.Path))
             .ToList();
         if (entries.Count == 0)
             entries.Add(Nothing($"<no tune matches \"{query.Trim()}\">"));
@@ -26,7 +28,10 @@ internal static class SearchScreen
         string count = total > shown.Count
             ? $"{total:N0} tunes match, the first {shown.Count:N0} are listed; keep typing"
             : total == 1 ? "1 tune matches" : $"{total:N0} tunes match";
-        return (entries, search.IsComplete ? count : $"{count} ({search.Note})");
+        if (string.IsNullOrWhiteSpace(query))
+            count = $"also {TechnicalTerm.Help}";
+        string note = search.NoteOn(query);
+        return (entries, note.Length == 0 ? count : $"{count} ({note})");
     }
 
     /// <summary>The favourites, then the tunes played last, with every word typed in title, author or path.</summary>

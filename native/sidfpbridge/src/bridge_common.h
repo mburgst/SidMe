@@ -48,6 +48,9 @@ namespace sidfp::detail
     // than a second with the ring full. As much as playback starts with.
     constexpr size_t PcmVoiceLead = PcmPrimeSamples;
 
+    // How long a comparison takes to fade from one setting to the other.
+    constexpr uint32_t SwitchFadeMs = 10;
+
     // The playing device is judged over windows of this length, long enough for any
     // device to start, wireless ones included. One that took less than a quarter
     // of the audio the time called for is reopened.

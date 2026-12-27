@@ -22,8 +22,10 @@ internal sealed class HvscSearch(string root, string songLengthsPath, string? st
 
     public bool Failed => _failure is not null;
 
-    /// <summary>What a list adds while only paths are searched, empty after that.</summary>
-    public string Note => IsComplete ? string.Empty
+    /// <summary>What a list adds to its count: how far the reading is, and what an unfinished word is missing.</summary>
+    public string NoteOn(string query) => string.Join("; ", new[] { TechnicalTerm.NoteOn(query), Progress }.Where(text => text.Length > 0));
+
+    private string Progress => IsComplete ? string.Empty
         : _failure is not null ? $"names only: {_failure}"
         : $"names only so far, reading titles: {_progress:P0}";
 

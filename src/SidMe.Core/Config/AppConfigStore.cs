@@ -7,6 +7,10 @@ namespace SidMe.Config;
 public sealed class AppConfiguration
 {
     public SidPlaybackSettings Playback { get; set; } = new();
+
+    /// <summary>The other settings of the last comparison, null before the first one.</summary>
+    public SidPlaybackSettings? Compared { get; set; }
+
     public string? LastDirectory { get; set; }
     public string? LastSidFile { get; set; }
     public string? HvscRootFolder { get; set; } = AppConfigStore.DefaultHvscRootFolder;
@@ -167,6 +171,8 @@ public static partial class AppConfigStore
     internal static AppConfiguration Normalize(AppConfiguration configuration)
     {
         configuration.Playback = SidPlaybackSettings.Normalize(configuration.Playback);
+        if (configuration.Compared is SidPlaybackSettings compared)
+            configuration.Compared = SidPlaybackSettings.Normalize(compared);
         configuration.Volume = float.IsFinite(configuration.Volume) ? Math.Clamp(configuration.Volume, 0.0f, 1.5f) : 1.0f;
 
         if (string.IsNullOrWhiteSpace(configuration.LastDirectory) || !Directory.Exists(configuration.LastDirectory))

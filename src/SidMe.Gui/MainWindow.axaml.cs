@@ -20,6 +20,9 @@ internal sealed partial class MainWindow : Window
 {
     private readonly PlayerViewModel _player = null!;
     private readonly StartRequest _start = new StartRequest.Nothing();
+    /// <summary>Where the data sheet stands among the detail pages; it is measured while it is open.</summary>
+    private const int SheetPage = 2;
+
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(100) };
     private readonly Shortcut[] _shortcuts = [];
     private bool _quitConfirmed;
@@ -46,9 +49,11 @@ internal sealed partial class MainWindow : Window
             new("A", "auto-advance on / off", [Key.A], _ => player.ToggleAutoAdvance()),
             new("Z", "next play order", [Key.Z], _ => player.CyclePlayOrder()),
             new("M", "play from the live emulation or the PCM cache", [Key.M], _ => player.ToggleSource()),
+            new("E", "compare two settings (A/B): start, then change over at the same position", [Key.E], _ => player.ToggleCompare()),
+            new("Y", "keep the settings of B", [Key.Y], _ => player.KeepCompared()),
             new("U", "every voice on again; the buttons mute them", [Key.U], _ => player.AllVoices()),
             new("K", "write the song to a WAV file", [Key.K], _ => player.ExportWav()),
-            new("X", "cancel a running cache render, WAV export or HVSC download", [Key.X], _ => player.CancelRender()),
+            new("X", "cancel a running cache render, WAV export or HVSC download; end a comparison", [Key.X], _ => player.CancelRender()),
             new("B / O", "choose a folder of tunes", [Key.B, Key.O], _ => OnOpenFolder(null, new RoutedEventArgs())),
             new("G", "browse files / browse HVSC", [Key.G], _ => { LibraryTabs.SelectedIndex = 0; ShowView(!player.Library.IsHvsc); }),
             new("J", "show the playing tune in the browser", [Key.J], _ => ShowPlaying()),
@@ -59,9 +64,10 @@ internal sealed partial class MainWindow : Window
             new("H", "choose the HVSC folder", [Key.H], _ => OnHvscRoot(null, new RoutedEventArgs())),
             new("D", "download the HVSC, or update the collection", [Key.D], _ => OnUpdateHvsc(null, new RoutedEventArgs())),
             new("I", "the tune's HVSC song lengths and STIL text", [Key.I], _ => DetailTabs.SelectedIndex = 1),
-            new("C", "emulation settings", [Key.C], _ => DetailTabs.SelectedIndex = 2),
-            new("L", "messages", [Key.L], _ => DetailTabs.SelectedIndex = 3),
-            new("F1", "these keys", [Key.F1], _ => DetailTabs.SelectedIndex = 4),
+            new("W", "data sheet for programmers: raster time, zero page, memory written, SID use", [Key.W], _ => DetailTabs.SelectedIndex = SheetPage),
+            new("C", "emulation settings", [Key.C], _ => DetailTabs.SelectedIndex = 3),
+            new("L", "messages", [Key.L], _ => DetailTabs.SelectedIndex = 4),
+            new("F1", "these keys", [Key.F1], _ => DetailTabs.SelectedIndex = 5),
             new("Enter", "in a list: play the tune or open the folder", [], _ => { }),
             new("Backspace", "in the folder list: the folder above", [], _ => { }),
             new("Right click", "on a tune or folder: more to do with it", [], _ => { }),
@@ -90,7 +96,12 @@ internal sealed partial class MainWindow : Window
                 Dispatcher.UIThread.Post(() => { if (_player.Library.Selected is null && FolderList.ItemCount > 0) FolderList.ScrollIntoView(0); }, DispatcherPriority.Loaded);
         };
 
-        _timer.Tick += (_, _) => player.Tick();
+        _timer.Tick += (_, _) =>
+        {
+            player.Tick();
+            if (DetailTabs.SelectedIndex == SheetPage)
+                player.RefreshSheet();
+        };
         Opened += (_, _) =>
         {
             player.RunStart(_start);
@@ -478,6 +489,10 @@ internal sealed partial class MainWindow : Window
     private void OnExportWav(object? sender, RoutedEventArgs e) => _player.ExportWav();
     private void OnCancelRender(object? sender, RoutedEventArgs e) => _player.CancelRender();
     private void OnSettingsApply(object? sender, RoutedEventArgs e) => _player.Settings.Apply();
+    private void OnToggleCompare(object? sender, RoutedEventArgs e) => _player.ToggleCompare();
+    private void OnKeepCompared(object? sender, RoutedEventArgs e) => _player.KeepCompared();
+    private void OnEndCompare(object? sender, RoutedEventArgs e) => _player.EndCompare();
+    private void OnSettingsCompare(object? sender, RoutedEventArgs e) => _player.Settings.Compare();
     private void OnSettingsRevert(object? sender, RoutedEventArgs e) => _player.Settings.Revert();
     private void OnSettingsDefaults(object? sender, RoutedEventArgs e) => _player.Settings.Defaults();
     private void OnSettingNext(object? sender, RoutedEventArgs e) => ((sender as Control)?.DataContext as SettingRow)?.Next();

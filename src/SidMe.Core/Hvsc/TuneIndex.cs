@@ -2,25 +2,27 @@ using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text;
 using SidMe.Config;
+using SidMe.Model;
+using SidMe.Players;
 using SidMe.Text;
 
 namespace SidMe.Hvsc;
 
-/// <summary>A tune the search found: its HVSC path and what its header says.</summary>
-internal sealed record FoundTune(string Path, string Title, string Author, string Released)
+/// <summary>A tune the search found: its HVSC path, what its header says, and its facts once the whole file was read.</summary>
+internal sealed record FoundTune(string Path, string Title, string Author, string Released, TuneFacts? Facts = null)
 {
     /// <summary>"Rob Hubbard, 1985 Elite", empty when the header is not known.</summary>
     public string Credits => string.Join(", ", new[] { Author, Released }.Where(text => text.Length > 0));
 }
 
 /// <summary>
-/// The whole collection by title, author, year, STIL text and path. The headers are
-/// read once per HVSC release, tens of thousands of small files, and kept in one
+/// The whole collection by title, author, year, STIL text, path and technical facts.
+/// The files are read once per HVSC release, tens of thousands of small files, and kept in one
 /// file beside the settings.
 /// </summary>
 internal sealed class TuneIndex
 {
-    private const int FormatVersion = 1;
+    private const int FormatVersion = 2;
     internal const int HeaderLength = 0x76;
     private const int BlockSize = 5000;
 
@@ -67,15 +69,23 @@ internal sealed class TuneIndex
     /// <summary>
     /// The tunes with every word of the query, best matches first. author:, title:
     /// and stil: tie a word to a field; year:1987 and 1985-1989 look at the year
-    /// alone. A Roman number finds its digit and the other way round. When nothing
+    /// alone, and a <see cref="TechnicalTerm"/> at the file. A Roman number finds its digit and the other way round. When nothing
     /// matches, words one typing error away count as well.
     /// </summary>
     public (List<FoundTune> Shown, int Total) Find(string query, int max)
     {
         List<Term> terms = [];
+        List<Func<TuneFacts, bool>> facts = [];
         int from = 0, to = int.MaxValue;
         foreach (string word in query.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
         {
+            if (TechnicalTerm.Parse(word) is TechnicalTerm technical)
+            {
+                if (technical.Matches is Func<TuneFacts, bool> matches)
+                    facts.Add(matches);
+                continue;
+            }
+
             int colon = word.IndexOf(':');
             string prefix = colon > 0 ? word[..colon].ToLowerInvariant() : string.Empty;
             string value = word[(colon + 1)..];
@@ -90,13 +100,13 @@ internal sealed class TuneIndex
                 terms.Add(new Term(field, Spellings(part), []));
         }
 
-        (List<FoundTune> shown, int total) = Match(terms, from, to, max);
+        (List<FoundTune> shown, int total) = Match(terms, facts, from, to, max);
         if (total == 0 && terms.Count > 0)
-            (shown, total) = Match([.. terms.Select(term => term with { Guesses = [.. Similar(term.Texts[0])] })], from, to, max);
+            (shown, total) = Match([.. terms.Select(term => term with { Guesses = [.. Similar(term.Texts[0])] })], facts, from, to, max);
         return (shown, total);
     }
 
-    private (List<FoundTune> Shown, int Total) Match(List<Term> terms, int from, int to, int max)
+    private (List<FoundTune> Shown, int Total) Match(List<Term> terms, List<Func<TuneFacts, bool>> facts, int from, int to, int max)
     {
         // Every letter typed looks through all of the collection, and the guesses at a
         // misspelt word make that a few hundred texts for each tune, so all the
@@ -105,7 +115,7 @@ internal sealed class TuneIndex
         Parallel.ForEach(Partitioner.Create(0, Math.Max(_tunes.Length, 1)), part =>
         {
             for (int i = part.Item1; i < Math.Min(part.Item2, _tunes.Length); i++)
-                found[i] = (byte)RankOf(i, terms, from, to);
+                found[i] = (byte)(facts.TrueForAll(matches => _tunes[i].Facts is TuneFacts known && matches(known)) ? RankOf(i, terms, from, to) : Fields);
         });
 
         List<FoundTune>[] ranks = [[], [], [], []];
@@ -249,7 +259,7 @@ internal sealed class TuneIndex
     private static string Stamp(string root, string songLengthsPath)
     {
         var info = new FileInfo(songLengthsPath);
-        return $"{FormatVersion}|{Path.GetFullPath(root)}|{info.Length}|{info.LastWriteTimeUtc.Ticks}";
+        return $"{FormatVersion}|{MusicRoutines.Default.Count}|{Path.GetFullPath(root)}|{info.Length}|{info.LastWriteTimeUtc.Ticks}";
     }
 
     /// <summary>
@@ -274,18 +284,34 @@ internal sealed class TuneIndex
 
         // The files are what takes the time, and the music must not wait for them.
         var options = new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = cancel };
-        Parallel.For(0, tunes.Length, options, () => new byte[HeaderLength], (i, _, header) =>
+        Parallel.For(0, tunes.Length, options, i =>
         {
             string path = paths[first + i];
-            tunes[i] = ReadHeader(path, HvscCollection.FilePath(root, path), header);
+            tunes[i] = ReadTune(path, HvscCollection.FilePath(root, path));
             int read = Interlocked.Increment(ref done);
             if (read % 100 == 0)
                 progress?.Invoke((double)(first + read) / paths.Count);
-            return header;
-        }, _ => { });
+        });
         return tunes;
     }
 
+    /// <summary>Reads all of a file: the routine is recognised by the code.</summary>
+    private static FoundTune ReadTune(string path, string fileName)
+    {
+        try
+        {
+            return ParseTune(path, File.ReadAllBytes(fileName));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return new FoundTune(path, string.Empty, string.Empty, string.Empty);
+        }
+    }
+
+    /// <summary>What there is to know about a whole file.</summary>
+    internal static FoundTune ParseTune(string path, ReadOnlySpan<byte> file) => ParseHeader(path, file) with { Facts = TuneFacts.Parse(file) };
+
+    /// <summary>The texts alone, for a folder listing.</summary>
     /// <param name="path">What the tune is listed as.</param>
     internal static FoundTune ReadHeader(string path, string fileName, byte[] header)
     {
@@ -303,7 +329,7 @@ internal sealed class TuneIndex
     }
 
     /// <param name="header">The start of the file; one that is no SID file is known by its path alone.</param>
-    internal static FoundTune ParseHeader(string path, ReadOnlySpan<byte> header) =>
+    private static FoundTune ParseHeader(string path, ReadOnlySpan<byte> header) =>
         header.Length >= HeaderLength && header[1..].StartsWith("SID"u8)
             ? new FoundTune(path, Text(header, 0x16), Text(header, 0x36), Text(header, 0x56))
             : new FoundTune(path, string.Empty, string.Empty, string.Empty);
@@ -352,7 +378,8 @@ internal sealed class TuneIndex
                 return null;
             var tunes = new FoundTune[reader.ReadInt32()];
             for (int i = 0; i < tunes.Length; i++)
-                tunes[i] = new FoundTune(reader.ReadString(), reader.ReadString(), reader.ReadString(), reader.ReadString());
+                tunes[i] = new FoundTune(reader.ReadString(), reader.ReadString(), reader.ReadString(), reader.ReadString(),
+                    reader.ReadBoolean() ? TuneFacts.Read(reader) : null);
             return tunes;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FormatException or OverflowException or ArgumentException)
@@ -376,6 +403,8 @@ internal sealed class TuneIndex
                     writer.Write(tune.Title);
                     writer.Write(tune.Author);
                     writer.Write(tune.Released);
+                    writer.Write(tune.Facts is not null);
+                    tune.Facts?.Write(writer);
                 }
             });
         }

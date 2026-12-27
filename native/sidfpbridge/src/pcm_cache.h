@@ -87,11 +87,9 @@ namespace sidfp::detail
         bool setPlayback(bool enabled);
 
         /// Turns playback on at <paramref name="sample"/>, aligned to a frame and
-        /// clamped to what has been rendered: the handover from live playback.
-        /// With <paramref name="claim"/>, only if this call is the one that clears
-        /// it, under the same lock as the switch. False when the cache is empty
-        /// or the claim was already taken.
-        bool takeOverAt(uint64_t sample, std::atomic<bool>* claim = nullptr);
+        /// clamped to what has been rendered: the handover from live playback or from
+        /// another cache. False when this one is empty.
+        bool takeOverAt(uint64_t sample);
 
         /// How many samples have been rendered so far, how many the render is
         /// for, and whether more are coming: false once the render is complete
@@ -113,6 +111,22 @@ namespace sidfp::detail
         /// otherwise be undone by it. Returns the number of samples written.
         size_t fill(int16_t* out, size_t requestedSamples, float volume,
                     std::atomic<bool>& playing, std::atomic<bool>& endOfStream);
+
+        /// Mixes this cache's samples from <paramref name="sample"/> on into a block that
+        /// another source has filled, fading them out: <paramref name="left"/> of
+        /// <paramref name="total"/> samples of the fade are still to come. The cursor stays.
+        void fadeOut(int16_t* out, size_t count, uint64_t sample, float volume, size_t left, size_t total) const;
+
+        /// The cursor, in samples from the tune's start.
+        uint64_t position() const;
+
+        /// What this cache is scaled by on top of the volume, to match another's loudness.
+        void setGain(float gain) { gain_.store(gain, std::memory_order_release); }
+        float gain() const { return gain_.load(std::memory_order_acquire); }
+
+        /// How much louder than <paramref name="other"/> this render is, in dB, over the
+        /// stretch that both have. False while there is nothing to compare.
+        bool louderThan(const PcmCache& other, double& db) const;
 
     private:
         /// What the samples in a complete cache were rendered from. Guarded by
@@ -154,6 +168,8 @@ namespace sidfp::detail
         // callback takes it in cache playback mode, so nothing slow happens under it.
         mutable std::mutex mutex_;
         std::vector<int16_t> samples_;
+        // The energy of every 100 ms of samples_, see LoudnessMeter.
+        std::vector<float> steps_;
         // What plays while a render with other voices muted catches up with the
         // cursor, while playPrevious_ is set.
         std::vector<int16_t> previous_;
@@ -167,6 +183,7 @@ namespace sidfp::detail
         bool wavPathTaken_ = false;
         char error_[256]{};
 
+        std::atomic<float> gain_{1.0f};
         std::atomic<bool> playback_{false};
         std::atomic<bool> rendering_{false};
         std::atomic<bool> complete_{false};

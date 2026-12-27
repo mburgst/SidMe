@@ -97,6 +97,20 @@ typedef struct SidFpCacheInfo
     char lastError[256];
 } SidFpCacheInfo;
 
+// A comparison of the player's settings with other ones, see sidfp_compare_start.
+typedef struct SidFpCompareInfo
+{
+    int32_t active;          // a comparison was started for the tune as it is loaded
+    int32_t heardOther;      // the other settings are what plays
+    int32_t rendering;
+    int32_t complete;
+    uint32_t renderedMs;     // of the other settings' render
+    int32_t lastResult;      // as SidFpCacheInfo.lastResult
+    int32_t measured;        // differenceDb holds a value
+    float differenceDb;      // how much louder the other settings are, before matching
+    char lastError[256];
+} SidFpCompareInfo;
+
 
 typedef struct SidFpSettings
 {
@@ -152,6 +166,8 @@ typedef struct SidFpSettings
 //   -70..-72   settings
 //   -80..-87   PCM cache API (-86: the cache has not reached the live position
 //              yet; -87: it ends, or will end, before that position)
+//   -100..-103 comparison of two settings (-101: none was started; -86 and -87 as for
+//              the cache)
 //   -200       a C++ exception was caught at the ABI boundary
 //
 // SidFpCacheInfo.lastResult is a SEPARATE space filled by the render worker, with
@@ -166,7 +182,7 @@ typedef struct SidFpSettings
 // ABI handshake. Bumped whenever a struct passed across this boundary changes
 // shape or an export is added. The managed side checks it once at startup so a stale bridge DLL next
 // to the executable fails loudly instead of reading past the end of a struct.
-#define SIDFP_ABI_VERSION 13
+#define SIDFP_ABI_VERSION 14
 
 SIDFP_API int32_t sidfp_abi_version(void);
 
@@ -178,6 +194,7 @@ SIDFP_API int32_t sidfp_settings_size(void);
 SIDFP_API int32_t sidfp_tune_info_size(void);
 SIDFP_API int32_t sidfp_debug_info_size(void);
 SIDFP_API int32_t sidfp_cache_info_size(void);
+SIDFP_API int32_t sidfp_compare_info_size(void);
 
 // Why the most recent sidfp_create returned null. That call cannot report through
 // sidfp_last_error, because the failure destroys the object that owns the error
@@ -234,6 +251,23 @@ SIDFP_API int32_t sidfp_cache_take_over(SidFpHandle handle);
 // and settings changes keep the mask. A cache that is playing goes on until a new
 // render with the changed voices has reached the position.
 SIDFP_API int32_t sidfp_set_muted_voices(SidFpHandle handle, uint32_t mask);
+
+// Compares two settings of the tune that is loaded. Start renders it a second time,
+// with other settings, beside the PCM cache; nothing changes in what is heard. Select
+// then changes over to them (other != 0) or back, at the very position being played,
+// from live playback too, and scales the louder render down to the loudness of the
+// other. Fails with -86 while the render it turns to has not reached the position, and
+// -87 when it never will. Seeking, the cache's position and its playing flag follow
+// whichever is heard. End goes back to the player's own settings and drops the other
+// render, as do a load and a subtune or settings change.
+//
+// Both use the same power-on delay unless the other settings fix one. Starting again
+// with the voices muted differently keeps what is playing until the new render has
+// reached it.
+SIDFP_API int32_t sidfp_compare_start(SidFpHandle handle, const SidFpSettings* other, uint32_t targetMs);
+SIDFP_API int32_t sidfp_compare_select(SidFpHandle handle, int32_t other);
+SIDFP_API int32_t sidfp_compare_end(SidFpHandle handle);
+SIDFP_API int32_t sidfp_compare_get_info(SidFpHandle handle, SidFpCompareInfo* info);
 
 // miniaudio's name for the backend the output device was last opened on, for
 // display: "WASAPI", "PulseAudio", "ALSA", ... "Null" when no audio device could

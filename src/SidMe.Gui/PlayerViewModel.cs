@@ -84,6 +84,9 @@ internal sealed class PlayerViewModel : ViewModel
 
     public void NextFile() => Run(() => Session.StepFile(+1));
     public void PreviousFile() => Run(() => Session.StepFile(-1));
+    public void ToggleCompare() => Run(Session.ToggleCompare, needsTune: true);
+    public void KeepCompared() => Run(Session.KeepCompared, needsTune: true);
+    public void EndCompare() => Run(Session.EndCompare, needsTune: true);
     public void ToggleSource() => Run(Session.ToggleCacheSource, needsTune: true);
     public void ExportWav() => Run(Session.ExportWav, needsTune: true);
     public void CancelRender() => Run(Session.CancelRender);
@@ -167,6 +170,29 @@ internal sealed class PlayerViewModel : ViewModel
 
     public IReadOnlyList<VoiceButton> Voices { get => _voices; private set => Set(ref _voices, value); }
     public bool AnyMuted { get => _anyMuted; private set => Set(ref _anyMuted, value); }
+
+    private IReadOnlyList<InfoRow> _sheet = [];
+    private IReadOnlyList<(string Key, string Value)>? _shownSheet;
+
+    /// <summary>The measured data sheet, filled while its page is open.</summary>
+    public IReadOnlyList<InfoRow> Sheet { get => _sheet; private set => Set(ref _sheet, value); }
+
+    public void RefreshSheet()
+    {
+        IReadOnlyList<(string Key, string Value)> rows = Session.DataSheet();
+        if (ReferenceEquals(rows, _shownSheet))
+            return;
+        _shownSheet = rows;
+        Sheet = [.. rows.Select(row => new InfoRow(row.Key, row.Value))];
+    }
+
+    private string _compare = "", _compareNote = "";
+    private bool _isComparing;
+
+    /// <summary>The button that starts a comparison and changes over between its two sides.</summary>
+    public string Compare { get => _compare; private set => Set(ref _compare, value); }
+    public string CompareNote { get => _compareNote; private set => Set(ref _compareNote, value); }
+    public bool IsComparing { get => _isComparing; private set => Set(ref _isComparing, value); }
 
     private bool _isFavourite;
     public bool IsFavourite { get => _isFavourite; private set => Set(ref _isFavourite, value); }
@@ -312,6 +338,10 @@ internal sealed class PlayerViewModel : ViewModel
 
         IsRendering = cache.Rendering;
         PlaysFromCache = cache.PlayingFromCache;
+        string? note = Session.CompareNote;
+        IsComparing = note is not null;
+        CompareNote = note is null ? string.Empty : $"{char.ToUpperInvariant(note[0])}{note[1..]}";
+        Compare = note is null ? "Compare A/B" : Session.Player.CompareInfo.HeardOther ? "Back to A" : Session.IsComparePending ? "Stay with A" : "Go to B";
         Source = cache.PlayingFromCache ? "PCM cache" : "Live emulation";
         Cache = "PCM cache: " + cache.ToShortString();
         Volume = Math.Round(Session.Volume * 100);

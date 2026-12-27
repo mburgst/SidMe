@@ -49,6 +49,9 @@ internal sealed class MusicRoutines
 
     public static MusicRoutines Default => LazyDefault.Value;
 
+    /// <summary>The routines that can be recognised, some of them by several signatures.</summary>
+    public IEnumerable<MusicRoutine> All => _signatures.Select(signature => signature.Routine).DistinctBy(routine => routine.Id);
+
     /// <summary>Number of different routines that have at least one usable signature.</summary>
     public int Count { get; }
 

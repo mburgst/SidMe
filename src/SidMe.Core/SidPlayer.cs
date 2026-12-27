@@ -81,6 +81,7 @@ public sealed class SidPlayer : IDisposable
         VerifyStructSize("SidFpTuneInfo", SidFpNative.sidfp_tune_info_size(), Unsafe.SizeOf<NativeTuneInfo>());
         VerifyStructSize("SidFpDebugInfo", SidFpNative.sidfp_debug_info_size(), Unsafe.SizeOf<NativeDebugInfo>());
         VerifyStructSize("SidFpCacheInfo", SidFpNative.sidfp_cache_info_size(), Unsafe.SizeOf<NativeCacheInfo>());
+        VerifyStructSize("SidFpCompareInfo", SidFpNative.sidfp_compare_info_size(), Unsafe.SizeOf<NativeCompareInfo>());
     }
 
     private static void VerifyStructSize(string name, int nativeSize, int managedSize)
@@ -208,11 +209,12 @@ public sealed class SidPlayer : IDisposable
     public void StartCacheRender(TimeSpan targetLength, string? wavPath)
     {
         EnsureAlive();
-        uint targetMs = targetLength <= TimeSpan.Zero
-            ? 180_000u
-            : (uint)Math.Clamp(targetLength.TotalMilliseconds, 1000, uint.MaxValue);
-        ThrowIfNativeError(SidFpNative.sidfp_cache_start(_handle, targetMs, wavPath));
+        ThrowIfNativeError(SidFpNative.sidfp_cache_start(_handle, TargetMs(targetLength), wavPath));
     }
+
+    private static uint TargetMs(TimeSpan length) => length <= TimeSpan.Zero
+        ? 180_000u
+        : (uint)Math.Clamp(length.TotalMilliseconds, 1000, uint.MaxValue);
 
     public void CancelCacheRender()
     {
@@ -234,6 +236,46 @@ public sealed class SidPlayer : IDisposable
     {
         EnsureAlive();
         ThrowIfNativeError(SidFpNative.sidfp_cache_take_over(_handle));
+    }
+
+    public CompareInfo CompareInfo
+    {
+        get
+        {
+            EnsureAlive();
+            ThrowIfNativeError(SidFpNative.sidfp_compare_get_info(_handle, out NativeCompareInfo info));
+            return info.ToManaged();
+        }
+    }
+
+    /// <summary>Renders the tune a second time, with other settings, beside the cache. What is heard stays.</summary>
+    public void StartCompare(SidPlaybackSettings other, TimeSpan targetLength)
+    {
+        EnsureAlive();
+        NativeSidSettings native = other.ToNative();
+        ThrowIfNativeError(SidFpNative.sidfp_compare_start(_handle, in native, TargetMs(targetLength)));
+    }
+
+    /// <summary>
+    /// Goes on with the other settings, or back to the player's own, at the position
+    /// being heard. False while the render it turns to has not come that far; throws
+    /// when it never will.
+    /// </summary>
+    public bool SelectCompared(bool other)
+    {
+        const int NotYetThatFar = -86;
+        EnsureAlive();
+        int result = SidFpNative.sidfp_compare_select(_handle, other ? 1 : 0);
+        if (result == NotYetThatFar)
+            return false;
+        ThrowIfNativeError(result);
+        return true;
+    }
+
+    public void EndCompare()
+    {
+        EnsureAlive();
+        ThrowIfNativeError(SidFpNative.sidfp_compare_end(_handle));
     }
 
     /// <summary>

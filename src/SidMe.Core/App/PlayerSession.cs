@@ -258,6 +258,7 @@ internal sealed partial class PlayerSession : IDisposable
         _advancePending = false;
 
         CurrentFile = path;
+        DropSheet();
         Header = null;   // until it is read below: never the last tune's
         Routine = null;
         _queue.Loaded(path);
@@ -578,6 +579,9 @@ internal sealed partial class PlayerSession : IDisposable
         if (TakeHvscDownload() is string hvsc)
             return hvsc;
 
+        if (WatchComparison() is string compared)
+            return compared;
+
         if (!HasTune)
         {
             _wasPlaying = false;
@@ -765,6 +769,7 @@ internal sealed partial class PlayerSession : IDisposable
         Player.SetMutedVoices(voices.Muted);
         Voices = voices;
         string? failure = TryStartPrerender().Failure;
+        RestartComparison();
         AudioCacheInfo cache = RenderBaseline ?? Player.CacheInfo;
         bool later = cache.PlayingFromCache && cache.Rendered < cache.Position;
         return WithPrerenderNote(Compose(abandoned, voices.Describe(), later ? "Heard once the PCM cache is rendered up to here." : null), failure);
@@ -923,6 +928,7 @@ internal sealed partial class PlayerSession : IDisposable
 
     public void Dispose()
     {
+        DropSheet();
         HvscDownload.Dispose();
         _search?.Dispose();
         Player.Dispose();

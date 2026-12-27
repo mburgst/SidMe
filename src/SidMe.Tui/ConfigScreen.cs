@@ -6,27 +6,30 @@ namespace SidMe.Tui;
 /// <summary>The libsidplayfp/ReSIDfp configuration screen.</summary>
 internal static class ConfigScreen
 {
+    /// <param name="Compare">Hear them beside the settings in use, rather than apply them.</param>
+    internal sealed record Choice(SidPlaybackSettings Settings, bool Compare);
+
     private const int FirstOptionRow = 7;
 
     // Each at most 79 characters, so nothing is cut off on an 80-column terminal.
     // The notes used to run to 92-118 characters and lost their endings, the
     // SIDLite one before it said what it ignores.
-    internal const string HelpLine = "Use ↑/↓ to select, ←/→ or Space to change, A/F10 apply, D defaults, Esc cancel.";
+    internal const string HelpLine = "↑/↓ select, ←/→/Space change, A/F10 apply, E compare, D defaults, Esc cancel.";
     internal const string ReloadNote = "Applying a change rewinds the tune; it plays again only if it was playing.";
     internal const string SidLiteNote = "SIDLite/cRSID ignores digiboost, sampling, noise and the filter/DAC tunables.";
     internal const string ReSidFpNote = "ReSIDfp is the high quality backend. The filter and DAC tunables apply to it.";
     internal const string DefaultsNote = "Safe for most tunes: PAL, 6581, tune SID addresses, resample interpolate.";
 
     /// <summary>
-    /// Lets the user edit a copy of <paramref name="original"/>. Returns the edited
-    /// settings, or null when the user cancelled or changed nothing. Applying is
-    /// destructive (it discards the PCM cache and restarts the tune), so "nothing
-    /// changed" must not come back as a value to apply.
+    /// Lets the user edit a copy of <paramref name="start"/>. Returns the edited
+    /// settings, or null when the user cancelled or left <paramref name="original"/>, the
+    /// ones in use, as they are. Applying is destructive (it discards the PCM cache and
+    /// restarts the tune), so "nothing changed" must not come back as a value to apply.
     /// </summary>
-    public static SidPlaybackSettings? Show(SidPlaybackSettings original, IDialogHost? host = null)
+    public static Choice? Show(SidPlaybackSettings original, SidPlaybackSettings start, IDialogHost? host = null)
     {
         IReadOnlyList<ConfigOption> options = ConfigOptions.All;
-        SidPlaybackSettings settings = original with { };
+        SidPlaybackSettings settings = start with { };
         int selected = 0;
 
         // Clearing inside the render made the whole screen flash on every arrow key.
@@ -70,7 +73,10 @@ internal static class ConfigScreen
 
                 case ConsoleKey.A:
                 case ConsoleKey.F10:
-                    return settings == original ? null : settings;
+                    return settings == original ? null : new Choice(settings, Compare: false);
+
+                case ConsoleKey.E:
+                    return new Choice(settings, Compare: true);
 
                 case ConsoleKey.Escape:
                 case ConsoleKey.Q:

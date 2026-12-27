@@ -192,6 +192,8 @@ internal sealed partial class PlayerSession
         // so a key press with nothing running changes nothing and says so.
         if (!Player.CacheInfo.Rendering)
         {
+            if (Compared is not null)
+                return EndCompare();
             if (!HvscDownload.Running)
                 return "No PCM cache render is running.";
             HvscDownload.Cancel();

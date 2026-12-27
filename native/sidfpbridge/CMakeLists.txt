@@ -57,6 +57,8 @@ add_library(sidfpbridge SHARED
     src/sid_player.cpp         # SidFpPlayer: live engine, render thread, device callback
     src/pcm_cache.cpp          # prerendered PCM cache and its worker thread
     src/engine_setup.cpp       # settings, builders, SidConfig, ROMs, chunk rendering
+    src/filter_gate.cpp        # turns for engines with different 6581 filter values
+    src/loudness.cpp           # loudness of a render, to match two of them
     src/tune_info.cpp          # libsidplayfp tune metadata -> SidFpTuneInfo
     src/wav_writer.cpp
     src/audio_output.cpp       # miniaudio playback device wrapper

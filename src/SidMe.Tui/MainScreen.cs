@@ -46,7 +46,7 @@ internal sealed class MainScreen
     /// </summary>
     internal static readonly string[] KeyHints =
     [
-        "Keys    F1/? help  B/O browse  G files/HVSC  F find  Space play  S stop  N/P subtune  0-9 pick  PgUp/PgDn file  A auto-advance  Z order  +/- vol  C config  H root  D get HVSC  I info  L log  K WAV  M mode  U voices  ←/→ ↑/↓ seek  X cancel  R ROMs  Q quit",
+        "Keys    F1/? help  B/O browse  G files/HVSC  F find  Space play  S stop  N/P subtune  0-9 pick  PgUp/PgDn file  A auto-advance  Z order  +/- vol  C config  E compare  H root  D get HVSC  I info  W data sheet  L log  K WAV  M mode  U voices  ←/→ ↑/↓ seek  X cancel  R ROMs  Q quit",
         "Keys    F1 help B browse F find Space play S stop N/P subtune PgUp/PgDn file A auto +/- vol C config H root I info L log K WAV M mode ←/→ seek X cancel Q quit",
         "Keys  F1 help B load F find Spc play S stop N/P song PgUp/Dn file A auto +/- vol K WAV ←/→ seek C cfg H root Q quit",
         "Keys  F1 help B browse F find Space play S stop N/P subtune PgUp/PgDn file A auto C config Q quit",
@@ -120,7 +120,7 @@ internal sealed class MainScreen
         Screen.WritePairAt(TimeRow, "Time", PlayerText.Time(snapshot.Time, session.CurrentSongLength));
         Screen.WritePairAt(AudioRow, "Audio", AudioText(session));
         PaintHvsc(session);
-        Screen.WritePairAt(CacheRow, "PCM cache", snapshot.Cache.ToShortString());
+        PaintCache(session, snapshot.Cache);
         Screen.WriteAt(HvscRow + 1, string.Empty, ConsoleColor.Gray);
 
         Screen.WriteAt(TuneHeaderRow, "Tune information", ConsoleColor.Cyan);
@@ -187,9 +187,18 @@ internal sealed class MainScreen
         if (_nativeRow is int native)
             Screen.WritePairAt(native, "Native", player.AudioDebug.ToShortString());
         AudioCacheInfo cache = player.CacheInfo;
-        Screen.WritePairAt(CacheRow, "PCM cache", cache.ToShortString());
+        PaintCache(session, cache);
         _debugDrawnUtc = DateTime.UtcNow;
         return cache;
+    }
+
+    /// <summary>The cache, or the comparison while there is one: that is what the ears want to know then.</summary>
+    private static void PaintCache(PlayerSession session, AudioCacheInfo cache)
+    {
+        if (session.CompareNote is string note)
+            Screen.WritePairAt(CacheRow, "Compare", note);
+        else
+            Screen.WritePairAt(CacheRow, "PCM cache", cache.ToShortString());
     }
 
     private string? _downloadDrawn;

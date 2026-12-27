@@ -146,7 +146,7 @@ internal sealed class HvscInstaller(string root)
     private void WriteTune(string path, byte[] data, Dictionary<string, string> before, Dictionary<string, long> present)
     {
         string file = FullPath(path);
-        Headers["/" + path] = TuneIndex.ParseHeader("/" + path, data);
+        Headers["/" + path] = TuneIndex.ParseTune("/" + path, data);
         if (present.TryGetValue(path, out long length))
         {
             // The same size, and the MD5 the old release lists for it: unchanged.
