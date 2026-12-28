@@ -77,33 +77,47 @@ public static class SongLengthDatabase
         return result;
     }
 
-    private static bool TryParseLength(string text, out TimeSpan length)
+    /// <summary>
+    /// A downloaded Songlengths.md5 uses m:ss with optional milliseconds.
+    /// Existing local databases remain readable even when individual slots
+    /// are missing or carry an old-style attribute.
+    /// </summary>
+    internal static bool ValidLengths(ReadOnlySpan<char> values)
+    {
+        bool any = false;
+        foreach (Range range in values.Split(' '))
+        {
+            ReadOnlySpan<char> token = values[range];
+            if (token.IsEmpty)
+                continue;
+            int colon = token.IndexOf(':');
+            if (colon < 1 || token.Length < colon + 3 || (token.Length > colon + 3 && token[colon + 3] != '.')
+                || !TryParseLength(token, out TimeSpan length) || length == TimeSpan.Zero)
+                return false;
+            any = true;
+        }
+        return any;
+    }
+
+    private static bool TryParseLength(ReadOnlySpan<char> text, out TimeSpan length)
     {
         length = TimeSpan.Zero;
-        string[] parts = text.Split(':', 2);
-        if (parts.Length != 2)
+        int colon = text.IndexOf(':');
+        if (colon < 1 || !int.TryParse(text[..colon], NumberStyles.None, CultureInfo.InvariantCulture, out int minutes))
             return false;
 
-        if (!int.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out int minutes))
-            return false;
-
-        string secondsPart = parts[1];
-        string[] secondsParts = secondsPart.Split('.', 2);
-        if (!int.TryParse(secondsParts[0], NumberStyles.None, CultureInfo.InvariantCulture, out int seconds))
+        ReadOnlySpan<char> tail = text[(colon + 1)..];
+        int point = tail.IndexOf('.');
+        if (!int.TryParse(point < 0 ? tail : tail[..point], NumberStyles.None, CultureInfo.InvariantCulture, out int seconds) || seconds >= 60)
             return false;
 
         int milliseconds = 0;
-        if (secondsParts.Length == 2)
+        if (point >= 0)
         {
-            string fraction = secondsParts[1];
-            if (fraction.Length == 0 || fraction.Length > 3)
+            ReadOnlySpan<char> fraction = tail[(point + 1)..];
+            if (fraction.Length is < 1 or > 3 || !int.TryParse(fraction, NumberStyles.None, CultureInfo.InvariantCulture, out milliseconds))
                 return false;
-
-            while (fraction.Length < 3)
-                fraction += "0";
-
-            if (!int.TryParse(fraction, NumberStyles.None, CultureInfo.InvariantCulture, out milliseconds))
-                return false;
+            milliseconds *= fraction.Length switch { 1 => 100, 2 => 10, _ => 1 };
         }
 
         length = new TimeSpan(0, 0, minutes, seconds, milliseconds);

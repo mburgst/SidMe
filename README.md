@@ -203,11 +203,14 @@ keeps its size and the width of the list.
 `U` in the terminal, or the buttons 1, 2, 3 and Digi under the transport in the
 window, mute a voice; Digi is the samples played through the volume register.
 Shift-click or a right click, `S` in the terminal, plays one voice alone. A voice
-falls silent with its next note. The live emulation then runs half a second
-ahead instead of more than one, so a change is heard soon; an underrun makes that
-longer again. The PCM cache is rendered anew: while it plays, the old one goes
-on until the new one has reached the position. The next tune starts with all
-voices, and a WAV written with voices muted says so in its name.
+falls silent with its next note. The live engine then aims for half a second
+of buffered audio at 48 kHz stereo, increasing the reserve if necessary.
+If the live buffer runs low, background rendering slows down to let it refill.
+The previous mix plays until the new one catches up. You can still seek within
+the previous range after several changes. Playback may wait at the requested
+position while the new mix renders. The next tune starts with all voices.
+If you remove a SID whose voice was playing solo, the remaining SID voices
+become audible again. A WAV written with voices muted says so in its name.
 
 The media keys pause, stop and step through the files, also while another window
 has the focus, and the system's media panel shows title and author. On Windows
@@ -228,6 +231,7 @@ An update replaces files that differ from the new release, including local edits
 of the same size. Keep your own versions under separate names. Files you added
 and tunes you changed that the HVSC has dropped stay. Only unmodified tunes
 listed in the previous release and absent from the new one are removed.
+The installer checks the song timings before it starts replacing files.
 The release marker is written last. If applying an update is interrupted, run it
 again to finish. The graphical player's Cancel buttons each stop their own task.
 
@@ -239,7 +243,11 @@ every tune in the background, which can take some minutes. Until then file and
 folder names are searched. After a download there is nothing left to read.
 The first search after upgrading from 1.5.0 rebuilds the index once to correct
 v5 sizes and SID counts. A missing or unreadable file is retried when the index
-is next opened.
+is next opened. To rescan local edits, choose the current collection folder
+again with `H` or the folder picker. The next search rebuilds its index.
+Switching or clearing the collection releases the previous search. A download
+that finishes later leaves your newer choice in place. If the new collection
+changes the song length, both A and B update after any WAV export finishes.
 
 Technical words ask about the file, alone or beside others:
 
@@ -247,8 +255,8 @@ Technical words ask about the file, alone or beside others:
 | --- | --- |
 | `routine:goattracker`, `routine:none` | the play routine, by name or author as the tune's details show it |
 | `size:<4k`, `size:2k-4k` | bytes in memory |
-| `load:$1000`, `load:$8000-$9fff`, `init:`, `play:` | addresses; `play:0` is a tune with its own interrupt |
-| `free:$c000-$cfff` | tunes whose header promises to leave all of that range alone |
+| `load:$1000`, `load:$8000-$9fff`, `init:`, `play:` | effective addresses. BASIC RSIDs retain `init:0`. Use `play:0` for tunes without a separate play routine |
+| `free:$c000-$cfff` | driver RAM the header promises to leave free, within `$0400–$9FFF` or `$C000–$CFFF` |
 | `chip:6581`, `chip:8580`, `chip:both` | the SID model asked for |
 | `clock:pal`, `clock:ntsc`, `clock:both` | the video standard asked for |
 | `sids:2`, `songs:>9` | how many SID chips, how many songs |
@@ -265,7 +273,9 @@ Compare on the settings page hears the settings being edited there as B. The
 louder of the two is turned down to the other, so that the ear judges the sound
 and not the volume, and the status names the difference. `Y` keeps B, `X` ends the
 comparison. B has to be rendered up to the position first, which takes a moment
-late in a song. If a switch happens before the first loudness reading, the
+late in a song. On a busy machine, press Space to let a pending comparison
+catch up at a fixed position, then Space again to resume. If a switch
+happens before the first loudness reading, the
 volume is matched once both sides have enough signal.
 
 `W` shows the data sheet of the song. It comes from running its code on a small
@@ -294,7 +304,9 @@ moving on. `A` turns it off, and the choice is saved.
 `Z` changes what comes after the last subtune, for auto-advance and `PgDn` alike:
 the next file in the folder (stopping after the last), the folder in a loop, the
 folder shuffled (every tune once before any repeats), or all of HVSC shuffled. In
-the shuffle orders `PgUp` goes back through the tunes heard.
+the shuffle orders `PgUp` goes back through the tunes heard, skipping missing
+or unreadable files. A tune you select manually counts towards the current
+folder or playlist round.
 
 Messages appear on the status line above the key hints. A window of 21 rows or
 more gives the status two lines, so a long message wraps instead of being cut off.
@@ -304,6 +316,17 @@ callback makes the switch between two blocks, and the cache holds the same
 samples as the live stream, so nothing repeats or drops. Going back to live
 emulation resumes where the live engine was when the cache took over, because the
 emulator cannot seek; the status line says where that is.
+
+After cancelling an unfinished render, seek beyond its current end or request
+a WAV to resume rendering. The samples already available and the PCM playback
+position are kept. If you cancel A while listening to B, switching back or
+ending the comparison waits for A to reach the same position. Choosing a new
+draft for B also waits for A before replacing the mix you are hearing.
+
+WAV exports use the song length down to milliseconds, with whole sample
+frames and a maximum of one hour. The filename keeps up to 64 UTF-16 units
+of the tune name, shortened further if needed to fit the voice and song
+suffixes within 255 UTF-8 bytes.
 
 ## ROMs
 
@@ -322,7 +345,7 @@ chargen-901225-01.bin
 The code also accepts common `kernal`, `basic`, `chargen`, `.bin`, and `.rom` variants, but it does not probe VICE/MSYS2/system paths anymore.
 
 Without ROMs libsidplayfp plays PSID tunes on its built-in KERNAL replacement.
-Tunes that are C64 BASIC programs, about 400 in HVSC, need the real KERNAL and
+Tunes that are C64 BASIC programs need the real KERNAL and
 BASIC ROMs: without them the load is refused with a message naming the two
 files, and whatever was playing carries on.
 

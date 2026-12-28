@@ -1,3 +1,4 @@
+using System.Text;
 using SidMe.Hvsc;
 using SidMe.Model;
 
@@ -52,13 +53,6 @@ internal static class CacheFiles
         foreach (char c in Path.GetInvalidFileNameChars())
             stem = stem.Replace(c, '_');
 
-        // Clipped, or a long file name took the WAV past MAX_PATH on Windows and
-        // the 255-byte name limit on Linux, and K failed for it; the MD5 digits
-        // keep clipped names apart. 64 UTF-16 units are at most 192 UTF-8 bytes,
-        // and a surrogate pair is never cut in half.
-        if (stem.Length > MaxStemLength)
-            stem = stem[..(char.IsHighSurrogate(stem[MaxStemLength - 1]) ? MaxStemLength - 1 : MaxStemLength)];
-
         int song = info.CurrentSong <= 0 ? 1 : info.CurrentSong;
         string tag = SongLengthDatabase.IsMd5(info.Md5) ? $"_{info.Md5[..8].ToLowerInvariant()}" : string.Empty;
 
@@ -66,6 +60,18 @@ internal static class CacheFiles
         string heard = voices.Muted == 0 ? string.Empty
             : "_voices" + string.Concat(voices.Voices.Where(voice => !voices.IsMuted(voice))
                 .Select(voice => $"-{(voices.Chips > 1 ? $"{voice.Chip + 1}." : string.Empty)}{(voice.IsSamples ? "s" : voice.Number + 1)}"));
-        return Path.Combine(folder, $"{stem}_song{song}{tag}{heard}.wav");
+        string suffix = $"_song{song}{tag}{heard}.wav";
+
+        // A three-chip excerpt can have a 70-byte suffix. Leave room for it
+        // under the Linux name limit, keeping the Windows stem bound as well.
+        int bytes = Encoding.UTF8.GetByteCount(suffix), units = 0;
+        foreach (Rune rune in stem.EnumerateRunes())
+        {
+            if (bytes + rune.Utf8SequenceLength > 255 || units + rune.Utf16SequenceLength > MaxStemLength)
+                break;
+            bytes += rune.Utf8SequenceLength;
+            units += rune.Utf16SequenceLength;
+        }
+        return Path.Combine(folder, string.Concat(stem.AsSpan(0, units), suffix));
     }
 }

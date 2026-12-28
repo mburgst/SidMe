@@ -17,9 +17,11 @@ internal sealed partial class PlayerSession
 
     /// <summary>The cache state the most recent render change left, when the command read it.</summary>
     public AudioCacheInfo? RenderBaseline { get; private set; }
+    private bool _resizeAfterExport;
 
     private void RenderChanged(AudioCacheInfo? state = null)
     {
+        _resizeAfterExport = false;
         RenderGeneration++;
         RenderBaseline = state;
     }
@@ -84,10 +86,35 @@ internal sealed partial class PlayerSession
     private static string WithPrerenderNote(string status, string? prerenderFailure) =>
         prerenderFailure is null ? status : $"{status} PCM cache not started: {prerenderFailure}";
 
+    // A different collection can supply a different length for the same
+    // external SID. Let an existing WAV finish against its original length.
+    private void RefreshRenderLength()
+    {
+        if (ExportInProgress is not null)
+        {
+            _resizeAfterExport = true;
+            return;
+        }
+        if (TryStartPrerender().Failure is string error)
+            throw new InvalidOperationException($"PCM cache not started: {error}");
+        RestartComparison();
+    }
+
+    private string? FinishDeferredResize()
+    {
+        if (!_resizeAfterExport || !HasTune || Player.CacheInfo is not { Rendering: false } cache)
+            return null;
+        string? outcome = ExportOutcome(cache);
+        RefreshRenderLength();
+        return outcome;
+    }
+
     public string ExportWav()
     {
         if (CurrentFile is null)
             return "Load a SID first.";
+        if (_resizeAfterExport && ExportInProgress is string writing)
+            return $"Still writing {writing}. The new song length takes effect afterwards.";
 
         TimeSpan targetLength = CacheFiles.TargetLength(Hvsc, Player.CurrentInfo);
         string folder = CacheFiles.DefaultFolder;
@@ -105,7 +132,7 @@ internal sealed partial class PlayerSession
         {
             return cache.Complete
                 ? $"Writing the PCM cache to {wavPath}"
-                : $"Rendering {TimeFormat.ClockTenths(targetLength)} to {wavPath}";
+                : $"Rendering {TimeFormat.ClockTenths(cache.Total)} to {wavPath}";
         }
 
         // Finished before this could look: a tiny tune, or a write that failed at once.
@@ -172,14 +199,14 @@ internal sealed partial class PlayerSession
     /// Starts the prerender again when there is no cache for a seek or for M: after
     /// X, or a render that failed or never started, or one cancelled short of
     /// <paramref name="needed"/>. They answered "Start PCM cache rendering first
-    /// with K", but K is the WAV export, which writes a file. Never while the cache
-    /// plays: a new render swaps its samples out. Null when nothing was started.
+    /// with K", but K is the WAV export, which writes a file. The bridge keeps
+    /// the audible prefix while rebuilding the engine state.
     /// </summary>
     private string? RestartIdlePrerender(AudioCacheInfo cache, TimeSpan? needed)
     {
-        if (cache.Rendering || cache.Complete || cache.PlayingFromCache)
+        if (cache.Rendering || cache.Complete || (_compared is not null && Player.CompareInfo.HeardOther))
             return null;
-        if (cache.RenderedSamples > 0 && (needed is null || needed.Value <= cache.Rendered))
+        if (cache.RenderedSamples > 0 && needed is TimeSpan position && position < cache.Rendered)
             return null;
 
         string? failure = TryStartPrerender().Failure;
@@ -206,8 +233,18 @@ internal sealed partial class PlayerSession
         if (!Player.CacheInfo.Rendering)
             return "No PCM cache render is running.";
 
+        bool pending = _resizeAfterExport;
         RenderChanged();
         Player.CancelCacheRender();
+        if (pending)
+        {
+            RefreshRenderLength();
+            return "WAV export cancelled. Rendering the new song length.";
+        }
+        if (Player.CacheInfo.Complete)
+            return "PCM cache ready. The export has stopped.";
+        if (Player.CacheInfo.PlayingFromCache)
+            return "PCM cache render cancelled. Seek past the rendered part or press K to render it again.";
         return "PCM cache render cancelled. ←/→ or M render it again.";
     }
 
@@ -246,9 +283,15 @@ internal sealed partial class PlayerSession
         // end of the song started it over from 0:00. Landing there now ends the
         // stream as playing through to it would, and auto-advance takes over.
         Player.SeekCache(requested);
-        TimeSpan reached = Player.CacheInfo.Position;
+        AudioCacheInfo after = Player.CacheInfo;
+        TimeSpan reached = after.Position;
         Player.SetCachePlayback(true);
 
+        bool catchingUp = _compared is not null && Player.CompareInfo is { HeardOther: true } other
+            ? other.Rendering && reached > other.Rendered
+            : after.Rendering && reached > after.Rendered;
+        if (catchingUp)
+            return $"Seeked PCM cache to {TimeFormat.ClockTenths(reached)}. The new mix is still rendering.";
         return $"Seeked PCM cache to {TimeFormat.ClockTenths(reached)}.";
     }
 }

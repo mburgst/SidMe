@@ -176,6 +176,35 @@ internal static class GuiChecks
             return down && order && player.PlaysFromCache && at is >= 19.5 and < 22 && player.Length == 30;
         }, "60 % and then 70 %, shuffled folder, about 20 s into the 30 s song, from the cache");
 
+        r.Check("switching collections preserves the Files folder and replaces the search results", () =>
+            headless.Dispatch(async () =>
+            {
+                string outside = Directory.CreateDirectory(Path.Combine(env.Scratch, "gui-files")).FullName;
+                (string other, string[] replacement) = Fixtures.ShortTuneCollection(env.Scratch, "gui-other", ["New.sid"], 1, "0:20");
+                using var session = new PlayerSession(new SidPlayer(env.Roms), new AppConfiguration { HvscRootFolder = root }, env.Roms);
+                var player = new PlayerViewModel(session, "Hello.", null);
+                LibraryViewModel library = player.Library;
+                library.Open(outside);
+                library.Show(hvsc: true);
+                library.Open(Path.GetDirectoryName(tunes[0])!);
+                library.Query = "musicians";
+                for (int i = 0; i < 100 && library.Found.Count != 2; i++)
+                    await Task.Delay(20);
+                if (!library.IsHvsc || library.Found.Count != 2)
+                    return false;
+                // Start another request for A immediately before choosing B.
+                library.Query = "musicians t";
+                player.SetHvscRoot(other);
+                bool selected = library.IsHvsc && library.Folder == other && library.PathText == "/"
+                    && session.Config.FilesFolder == outside && library.Found.All(e => e.Path == replacement[0]);
+                for (int i = 0; i < 100 && library.Found.Count == 0; i++)
+                    await Task.Delay(20);
+                bool fresh = library.Found.Count == 1 && library.Found[0].Path == replacement[0];
+                player.SetHvscRoot("");
+                return selected && fresh && library.IsFiles && library.Folder == outside && library.Found.Count == 0;
+            }, CancellationToken.None).GetAwaiter().GetResult(),
+            "B opens in the HVSC view, even late results from A stay out and clearing the root returns to Files");
+
         r.Check("the browser's two views keep their folders, and a tune in the collection shows its length in both", () =>
             headless.Dispatch(async () =>
             {

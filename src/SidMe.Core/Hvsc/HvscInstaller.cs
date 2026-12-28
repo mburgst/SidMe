@@ -95,6 +95,17 @@ internal sealed class HvscInstaller(string root)
         RejectLinkedTargets(names, links);
         Dictionary<string, string> before = ReadMd5s(FullPath(SongLengths));
         RejectLinkedTargets(before.Keys, links);
+        // Decide before writing. On a case-sensitive volume the new spelling
+        // will exist afterwards even when it denotes a second file.
+        var dropped = new List<(string Path, string Md5, string? Alias)>();
+        foreach ((string path, string md5) in before)
+        {
+            if (now.ContainsKey(path) || !present.ContainsKey(path))
+                continue;
+            string? alias = names.TryGetValue(path, out string? target)
+                && !present.ContainsKey(target) && File.Exists(FullPath(target)) ? target : null;
+            dropped.Add((path, md5, alias));
+        }
         Headers.Clear();
         int written = 0, seen = 0;
         var options = new ParallelOptions { MaxDegreeOfParallelism = Writers, CancellationToken = cancel };
@@ -115,7 +126,7 @@ internal sealed class HvscInstaller(string root)
                 writing?.Invoke(done);
         });
         cancel.ThrowIfCancellationRequested();
-        int removed = Remove(before, now, cancel);
+        int removed = Remove(dropped, cancel);
         foreach ((string path, byte[] data) in documents.OrderBy(document => document.Key switch { ReleaseNote => 2, SongLengths => 1, _ => 0 }))
         {
             cancel.ThrowIfCancellationRequested();
@@ -151,7 +162,9 @@ internal sealed class HvscInstaller(string root)
         var folders = new Stack<DirectoryInfo>();
         folders.Push(top);
         links = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var files = new Dictionary<string, long>(OperatingSystem.IsLinux() ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase);
+        // Keep the actual names. Even two folders on one machine can have
+        // different case rules, and a partial collection may have no MUSICIANS.
+        var files = new Dictionary<string, long>(StringComparer.Ordinal);
         while (folders.TryPop(out DirectoryInfo? folder))
         {
             cancel.ThrowIfCancellationRequested();
@@ -185,11 +198,13 @@ internal sealed class HvscInstaller(string root)
     {
         string file = FullPath(path);
         Headers["/" + path] = TuneIndex.ParseTune("/" + path, data);
-        if (present.TryGetValue(path, out long length))
+        // Also check a name that this file system resolves under another spelling.
+        bool listed = present.TryGetValue(path, out long length);
+        if (listed || (present.Count > 0 && File.Exists(file)))
         {
             // A local edit can leave the file the same size, and the old
             // catalogue says nothing about the bytes actually on this disk.
-            if (length == data.Length && data.AsSpan().SequenceEqual(File.ReadAllBytes(file)))
+            if ((listed ? length : new FileInfo(file).Length) == data.Length && data.AsSpan().SequenceEqual(File.ReadAllBytes(file)))
                 return false;
             Replace(file, data);
         }
@@ -232,26 +247,20 @@ internal sealed class HvscInstaller(string root)
         }
     }
 
-    private int Remove(Dictionary<string, string> before, Dictionary<string, string> now, CancellationToken cancel)
+    private int Remove(List<(string Path, string Md5, string? Alias)> dropped, CancellationToken cancel)
     {
-        bool ignoresCase = Directory.Exists(Path.Combine(root, "mUsIcIaNs"));
-        Dictionary<string, string> anyCase = new(StringComparer.OrdinalIgnoreCase);
-        foreach (string path in now.Keys)
-            anyCase[path] = path;
-
         int removed = 0;
-        foreach ((string path, string md5) in before)
+        foreach ((string path, string md5, string? alias) in dropped)
         {
-            if (now.ContainsKey(path))
-                continue;
             cancel.ThrowIfCancellationRequested();
             string file = FullPath(path);
             if (!File.Exists(file))
                 continue;
 
-            if (ignoresCase && anyCase.TryGetValue(path, out string? renamed))
+            if (alias is not null)
             {
-                File.Move(file, FullPath(renamed));   // the same file, spelt differently now
+                if (Path.GetFileName(path) != Path.GetFileName(alias))
+                    File.Move(file, FullPath(alias));
                 continue;
             }
             if (Md5(File.ReadAllBytes(file)) != md5)
@@ -297,6 +306,8 @@ internal sealed class HvscInstaller(string root)
                 || reader.ReadLine() is not string line || line.IndexOf('=') != 32 || line.Length <= 33
                 || !SongLengthDatabase.IsMd5(line[..32]) || !md5s.TryAdd(comment[3..], line[..32].ToLowerInvariant()))
                 throw new InvalidDataException("An entry in the HVSC Songlengths.md5 is invalid or repeated.");
+            if (!SongLengthDatabase.ValidLengths(line.AsSpan(33)))
+                throw new InvalidDataException($"Invalid song length in Songlengths.md5 for {comment[3..]}.");
         }
         return md5s;
     }

@@ -17,11 +17,15 @@ internal static class SearchScreen
     {
         var (shown, total, note, _) = search.Find(query, MaxShown);
         bool technical = TechnicalTerm.AnyIn(query);
-        List<FileBrowser.Entry> entries = shown
-            .Select(tune => new FileBrowser.Entry(FileBrowser.EntryKind.Sid,
-                (technical ? $"{tune.Facts?.Describe()}  " : string.Empty)
-                    + (tune.Title.Length > 0 ? $"{tune.Title} - {tune.Credits}  {tune.Path}" : tune.Path), tune.Path))
-            .ToList();
+        var entries = new List<FileBrowser.Entry>(shown.Count);
+        foreach (FoundTune tune in shown)
+        {
+            string? detail = technical ? tune.Facts?.Describe() : null;
+            string gap = technical ? "  " : "";
+            string text = tune.Title.Length > 0 ? $"{detail}{gap}{tune.Title} - {tune.Credits}  {tune.Path}"
+                : technical ? $"{detail}{gap}{tune.Path}" : tune.Path;
+            entries.Add(new FileBrowser.Entry(FileBrowser.EntryKind.Sid, text, tune.Path));
+        }
         if (entries.Count == 0)
             entries.Add(Nothing($"<no tune matches \"{query.Trim()}\">"));
 

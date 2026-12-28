@@ -173,10 +173,10 @@ internal sealed partial class PlayerSession : IDisposable
         saveWarning is null ? status : $"{status} Settings not saved: {saveWarning}";
 
     /// <param name="subtune">The subtune to start on; 0 for the tune's start song.</param>
-    public string LoadTune(string path, int subtune = 0)
-    {
-        LoadOutcome loaded = Load(path, subtune);
+    public string LoadTune(string path, int subtune = 0) => DescribeLoad(Load(path, subtune));
 
+    private static string DescribeLoad(LoadOutcome loaded)
+    {
         string outcome;
         string? hint = null;
         if (loaded.PlayFailure is not null)
@@ -221,7 +221,7 @@ internal sealed partial class PlayerSession : IDisposable
     /// loaded; everything after that is reported in the outcome, for the caller
     /// to word: a user's load and an auto-advance say different things.
     /// </summary>
-    private LoadOutcome Load(string path, int subtune = 0, bool play = true)
+    private LoadOutcome Load(string path, int subtune = 0, bool play = true, bool goingBack = false)
     {
         _lastAttempted = path;
         string? abandoned = AbandonedExportNote();
@@ -261,7 +261,7 @@ internal sealed partial class PlayerSession : IDisposable
         DropSheet();
         Header = null;   // until it is read below: never the last tune's
         Routine = null;
-        _queue.Loaded(path);
+        _queue.Loaded(path, goingBack);
         _firstSubtune = Math.Max(1, Player.CurrentInfo.CurrentSong);
 
         // Sound first. The HVSC metadata reads the song-length and STIL databases,
@@ -408,8 +408,24 @@ internal sealed partial class PlayerSession : IDisposable
         }
 
         if (delta > 0)
-            return _queue.After(anchor).FirstOrDefault() is string next ? LoadTune(next) : "There is no other tune to shuffle to.";
-        return _queue.TakePrevious() is string previous ? LoadTune(previous) : "There is no earlier tune to go back to.";
+            return _queue.After(CurrentFile ?? anchor).FirstOrDefault() is string next ? LoadTune(next) : "There is no other tune to shuffle to.";
+
+        int skipped = 0;
+        while (_queue.TakePrevious() is string previous)
+        {
+            if (previous == CurrentFile)
+                continue;
+            try
+            {
+                LoadOutcome loaded = Load(previous, goingBack: true);
+                return Compose(SkippedNote(skipped), DescribeLoad(loaded));
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or InvalidDataException or IOException or UnauthorizedAccessException)
+            {
+                skipped++;
+            }
+        }
+        return Compose(SkippedNote(skipped), "There is no earlier tune to go back to.");
     }
 
     /// <summary>The tunes dropped together or picked from a list, in order; empty while the folder is what plays.</summary>
@@ -498,8 +514,10 @@ internal sealed partial class PlayerSession : IDisposable
     /// <summary>The download or update of the collection, if one is running.</summary>
     public HvscDownload HvscDownload { get; init; } = new();
 
-    /// <summary>Goes up when a download has changed the collection, for lists that show it.</summary>
+    /// <summary>Goes up when the collection is selected, cleared or updated, for lists that show it.</summary>
     public int HvscGeneration { get; private set; }
+    private int _downloadGeneration;
+    private bool _rebuildSearch;
 
     /// <summary>Whether <see cref="UpdateHvsc"/> has to be told where the collection is to go.</summary>
     public bool NeedsHvscFolder => !HvscDownload.Running && Views.Root is null;
@@ -514,6 +532,7 @@ internal sealed partial class PlayerSession : IDisposable
             return "The HVSC download is running; X cancels it.";
         if ((folder ?? Views.Root) is not string place)
             return "No folder chosen for the HVSC.";
+        _downloadGeneration = HvscGeneration;
         HvscDownload.Start(HvscInstaller.TargetFor(place));
         return "Looking for the current HVSC release; X cancels.";
     }
@@ -528,9 +547,10 @@ internal sealed partial class PlayerSession : IDisposable
         if (outcome.Root is null)
             return outcome.Message;
 
-        _search?.Dispose();
-        _search = null;
-        HvscGeneration++;
+        // The user may have picked a different collection, or cleared it, while
+        // the download was running. Only refresh the collection still in use.
+        if (_downloadGeneration != HvscGeneration && !Views.IsRoot(outcome.Root))
+            return $"{outcome.Message} Keeping the later HVSC folder selection.";
         return WithSaveWarning(outcome.Message, UseHvscRoot(outcome.Root));
     }
 
@@ -545,7 +565,8 @@ internal sealed partial class PlayerSession : IDisposable
             if (_search?.Root != root)
             {
                 _search?.Dispose();
-                _search = new HvscSearch(root, songLengths, stil);
+                _search = new HvscSearch(root, songLengths, stil, _rebuildSearch);
+                _rebuildSearch = false;
             }
             _ = _search.Prepare();
             return _search;
@@ -578,6 +599,9 @@ internal sealed partial class PlayerSession : IDisposable
     {
         if (TakeHvscDownload() is string hvsc)
             return hvsc;
+
+        if (FinishDeferredResize() is string export)
+            return export;
 
         if (WatchComparison() is string compared)
             return compared;
@@ -857,7 +881,12 @@ internal sealed partial class PlayerSession : IDisposable
         Player.ApplySettings(edited);
         RenderChanged();
         Config.Playback = edited with { };
-        Voices = Voices with { Chips = Player.CurrentInfo.InstalledSids };   // a second address adds a chip
+        // The new engine inherited the old mute mask. Correct it before either
+        // live playback or the cache starts with the new set of chips.
+        VoiceSet installed = Voices.WithChips(Player.CurrentInfo.InstalledSids);
+        if (Player.HasTune && installed.Muted != Voices.Muted)
+            Player.SetMutedVoices(installed.Muted);
+        Voices = installed;
 
         // Saved before the restart and the prerender, as a load does, so neither
         // failing can leave an applied change unwritten. The bridge used to restart
@@ -884,7 +913,10 @@ internal sealed partial class PlayerSession : IDisposable
         if (selected is null)
             return "HVSC root unchanged.";
 
-        string? saveWarning = UseHvscRoot(selected);
+        // Selecting the current folder again asks for a fresh scan, including
+        // locally edited tunes whose catalogue entry is unchanged.
+        bool rebuild = HvscDatabaseLocator.NormalizeExistingDirectory(selected) is string directory && Views.IsRoot(directory);
+        string? saveWarning = UseHvscRoot(selected, rebuild);
         string? activeRoot = HvscDatabaseLocator.NormalizeExistingDirectory(Config.HvscRootFolder);
         if (activeRoot is null)
             return WithSaveWarning("HVSC root cleared; local database fallback remains active.", saveWarning);
@@ -896,14 +928,24 @@ internal sealed partial class PlayerSession : IDisposable
     }
 
     /// <summary>Takes the collection's databases into use and saves the root. Returns why it could not be saved, or null.</summary>
-    private string? UseHvscRoot(string root)
+    private string? UseHvscRoot(string root, bool rebuildSearch = false)
     {
+        _search?.Dispose();
+        _search = null;
+        _rebuildSearch = rebuildSearch;
+        HvscGeneration++;
         Config.HvscRootFolder = string.IsNullOrWhiteSpace(root) ? null : root;
 
         // Reload before saving, so a save failure cannot leave the HVSC row showing
         // the new root while the song lengths and STIL text still come from the old.
         if (CurrentFile is not null && Player.HasTune)
-            Hvsc = HvscTuneMetadata.Load(CurrentFile, Player.CurrentInfo, Config.HvscRootFolder);
+        {
+            SidTuneInfo info = Player.CurrentInfo;
+            TimeSpan previous = CacheFiles.TargetLength(Hvsc, info);
+            Hvsc = HvscTuneMetadata.Load(CurrentFile, info, Config.HvscRootFolder);
+            if (CacheFiles.TargetLength(Hvsc, info) != previous)
+                RefreshRenderLength();
+        }
         string? saveWarning = TrySaveConfig();
 
         // Without a tune nothing above built the new root's indexes; the first

@@ -98,8 +98,116 @@ internal static class PlaybackTransitionChecks
                 return false;
             string caughtUp = session.Seek(TimeSpan.FromSeconds(12));
             Console.WriteLine($"          {forward} / {caughtUp}");
-            return !player.IsPlaying && player.CurrentTime == TimeSpan.FromSeconds(12)
+            bool once = !player.IsPlaying && player.CurrentTime == TimeSpan.FromSeconds(12)
                 && forward.Contains("00:15.0", StringComparison.Ordinal) && caughtUp.Contains("00:12.0", StringComparison.Ordinal);
-        }, "10 s to 15 s immediately, then 0 s to 12 s after the new render reaches the cursor");
+            session.Seek(TimeSpan.FromSeconds(-12));
+            session.ToggleVoice(session.Voices.Voices.ElementAt(1));
+            session.Seek(TimeSpan.FromSeconds(12));
+            return once && player.CurrentTime == TimeSpan.FromSeconds(12) && player.CacheInfo.PlayingFromCache
+                && WaitFor(() => player.CacheInfo.Rendered >= TimeSpan.FromSeconds(12)) && player.CurrentTime == TimeSpan.FromSeconds(12);
+        }, "seek to 12 s after one and two changes, retaining the target while the new mix catches up");
+
+        r.Check("a seek after X restarts the interrupted PCM job without losing the paused position", () =>
+        {
+            using var session = Open();
+            var player = session.Player;
+            if (!WaitFor(() => player.CacheInfo.Rendered >= TimeSpan.FromSeconds(2)))
+                return false;
+            session.Seek(TimeSpan.FromSeconds(1));
+            session.CancelCacheRender();
+            var before = player.CacheInfo;
+            string note = session.Seek(TimeSpan.FromMinutes(2));
+            var after = player.CacheInfo;
+            return before is { Complete: false, Rendering: false, PlayingFromCache: true }
+                && note.StartsWith("Rendering the PCM cache again.", StringComparison.Ordinal)
+                && after is { Rendering: true, PlayingFromCache: true } && after.RenderedSamples >= before.RenderedSamples
+                && !player.IsPlaying && player.CurrentTime == TimeSpan.FromSeconds(1)
+                && WaitFor(() => player.CacheInfo.Rendered > before.Rendered);
+        }, "resume rendering, keep the prefix and cursor, and grow past the previous end");
+
+        r.Check("a cancelled mix cannot fall back to the old voices near its end", () =>
+        {
+            using var session = Open();
+            var player = session.Player;
+            if (!WaitFor(() => player.CacheInfo.Rendered >= TimeSpan.FromSeconds(6)))
+                return false;
+            session.Seek(TimeSpan.FromMilliseconds(100));
+            session.ToggleVoice(session.Voices.Voices.First());
+            if (!WaitFor(() => player.CacheInfo.Rendered > TimeSpan.FromSeconds(1)))
+                return false;
+            session.CancelCacheRender();
+            TimeSpan end = player.CacheInfo.Rendered;
+            // Inside the last 250 ms the previous mix used to take over again.
+            player.SeekCache(end - TimeSpan.FromMilliseconds(80));
+            player.Play();
+            return WaitFor(() => !player.IsPlaying) && player.CurrentTime == end;
+        }, "play to the end of the interrupted mix, never the end of the longer original");
+
+        r.Check("a new HVSC length updates both mixes, but a WAV already started keeps its length", () =>
+        {
+            var (shortRoot, files) = Fixtures.ShortTuneCollection(env.Scratch, "short-root", ["A.sid"], 1, "0:02");
+            var (longRoot, _) = Fixtures.ShortTuneCollection(env.Scratch, "long-root", ["A.sid"], 1, "0:12");
+            string external = Path.Combine(env.Scratch, "outside.sid");
+            File.Copy(files[0], external);
+            using var session = new PlayerSession(new SidPlayer(env.Roms),
+                new AppConfiguration { AutoAdvance = false, HvscRootFolder = shortRoot }, env.Roms);
+            session.Reopen(external, 1);
+            var player = session.Player;
+            if (!WaitFor(() => player.CacheInfo.Complete) || player.CacheInfo.Total != TimeSpan.FromSeconds(2))
+                return false;
+            session.Seek(TimeSpan.FromSeconds(1));
+            session.ToggleCompare();
+            if (!WaitFor(() => { session.Poll(); return player.CompareInfo.HeardOther; }))
+                return false;
+            session.SetHvscRoot(longRoot);
+            bool kept = player.CompareInfo.HeardOther && player.CurrentTime == TimeSpan.FromSeconds(1);
+            string message = session.Seek(TimeSpan.FromSeconds(7));
+            if (player.CompareInfo.Rendered < TimeSpan.FromSeconds(8) && !message.Contains("still rendering", StringComparison.Ordinal))
+                return false;
+            if (!kept || player.CurrentTime != TimeSpan.FromSeconds(8)
+                || !WaitFor(() => player.CacheInfo.Complete && player.CompareInfo.Complete)
+                || player.CompareInfo.Rendered != TimeSpan.FromSeconds(12))
+                return false;
+            session.EndCompare();
+            if (player.CurrentTime != TimeSpan.FromSeconds(8))
+                return false;
+            string wav = Path.Combine(env.Scratch, "before-resize.wav");
+            player.StartCacheRender(TimeSpan.FromSeconds(6), wav);
+            session.SetHvscRoot(shortRoot);
+            if (!WaitFor(() => { session.Poll(); return player.CacheInfo.Total == TimeSpan.FromSeconds(2) && player.CacheInfo.Complete; }))
+                return false;
+            return player.CacheInfo.PlayingFromCache && player.CurrentTime == TimeSpan.FromSeconds(2)
+                && File.Exists(wav) && new FileInfo(wav).Length == 44 + 6 * 48_000 * 4;
+        }, "external tune from 2 to 12 seconds on A and B, then clamp to 2 only after exporting all 6 seconds");
+
+        r.Check("returning from B after cancelling A waits for the current position", () =>
+        {
+            using var session = Open();
+            var player = session.Player;
+            session.ToggleCompare();
+            session.CancelCacheRender();
+            if (!WaitFor(() => { session.Poll(); return player.CompareInfo.HeardOther && player.CompareInfo.Rendered > TimeSpan.FromSeconds(4); }))
+                return false;
+            session.Seek(TimeSpan.FromSeconds(4));
+            session.EndCompare();
+            return WaitFor(() => { session.Poll(); return !player.CompareInfo.Active; })
+                && !player.IsPlaying && player.CacheInfo.PlayingFromCache && player.CurrentTime == TimeSpan.FromSeconds(4);
+        }, "end comparison on A at 4 s without falling back to the live cursor");
+
+        r.Check("a new draft while listening to B waits for the cancelled A at the same position", () =>
+        {
+            using var session = Open();
+            var player = session.Player;
+            session.ToggleCompare();
+            session.CancelCacheRender();
+            if (!WaitFor(() => { session.Poll(); return player.CompareInfo.HeardOther && player.CompareInfo.Rendered > TimeSpan.FromSeconds(3); }))
+                return false;
+            session.Seek(TimeSpan.FromSeconds(3));
+            var draft = player.Settings with { Filter6581Curve = 0.9 };
+            session.CompareWith(draft);
+            return player.CurrentTime == TimeSpan.FromSeconds(3)
+                && WaitFor(() => { session.Poll(); return session.Compared?.Filter6581Curve == 0.9 && player.CompareInfo.HeardOther; })
+                && player.CurrentTime == TimeSpan.FromSeconds(3);
+        }, "the replacement B starts at 3 s, without falling back to live first");
     }
 }

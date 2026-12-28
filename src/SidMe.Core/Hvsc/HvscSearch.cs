@@ -5,7 +5,7 @@ namespace SidMe.Hvsc;
 /// and from the full index as soon as that is there, which on the first search of a
 /// collection takes a while in the background.
 /// </summary>
-internal sealed class HvscSearch(string root, string songLengthsPath, string? stilPath) : IDisposable
+internal sealed class HvscSearch(string root, string songLengthsPath, string? stilPath, bool rebuild = false) : IDisposable
 {
     private readonly CancellationTokenSource _cancel = new();
     private Task? _loading;
@@ -25,7 +25,7 @@ internal sealed class HvscSearch(string root, string songLengthsPath, string? st
     {
         try
         {
-            _index = TuneIndex.Load(root, songLengthsPath, stilPath, done => _progress = done, _cancel.Token);
+            _index = TuneIndex.Load(root, songLengthsPath, stilPath, done => _progress = done, _cancel.Token, rebuild: rebuild);
         }
         catch (OperationCanceledException)
         {

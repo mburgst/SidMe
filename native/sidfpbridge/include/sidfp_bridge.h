@@ -230,6 +230,9 @@ SIDFP_API void sidfp_set_volume(SidFpHandle handle, float volume);
 SIDFP_API int32_t sidfp_get_debug_info(SidFpHandle handle, SidFpDebugInfo* info);
 SIDFP_API int32_t sidfp_get_settings(SidFpHandle handle, SidFpSettings* settings);
 SIDFP_API int32_t sidfp_set_settings(SidFpHandle handle, const SidFpSettings* settings);
+// Zero requests the three-minute default. Positive durations use whole
+// frames, up to one hour. A restart of the same interrupted job reuses its
+// prefix and keeps the playback position, including when adding a WAV.
 SIDFP_API int32_t sidfp_cache_start(SidFpHandle handle, uint32_t targetMs, const char* wavPath);
 SIDFP_API int32_t sidfp_cache_cancel(SidFpHandle handle);
 SIDFP_API int32_t sidfp_cache_get_info(SidFpHandle handle, SidFpCacheInfo* info);

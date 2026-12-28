@@ -18,6 +18,7 @@ internal static class TuneMeter
     /// <param name="onFrame">Is handed the machine before init and at the start of each call or frame; for checks.</param>
     public static TuneMeasurement Measure(ReadOnlySpan<byte> file, int song, TimeSpan length, CancellationToken cancel = default, Action<Machine>? onFrame = null)
     {
+        cancel.ThrowIfCancellationRequested();
         if (SidHeader.Parse(file) is not SidHeader header ||
             TuneFacts.Parse(file, header, out ReadOnlySpan<byte> data, out ReadOnlySpan<ushort> sidBases) is not TuneFacts facts)
             throw new NotSupportedException("Only PSID and RSID files can be measured.");
@@ -26,9 +27,9 @@ internal static class TuneMeter
 
         bool ntsc = facts.Clock == 2;
         bool called = !facts.IsRsid && facts.Play != 0;
-        bool timed = (header.Speed >> Math.Clamp(song - 1, 0, 31) & 1) != 0;
+        bool timed = header.UsesTimer(song);
         double clock = TuneMeasurement.Clock(ntsc);
-        var machine = new Machine(ntsc);
+        var machine = new Machine(ntsc, facts.IsRsid);
         machine.Load(facts.Load, data);
 
         var sids = new List<SidUse>(sidBases.Length);
@@ -40,8 +41,11 @@ internal static class TuneMeter
             if (address is < 0xD400 or (>= 0xD800 and < 0xDE00))
                 return;
             int register = address & 0x1F, at = address & 0xFFE0;
-            if (sids.Find(sid => sid.Base == at) is SidUse declared)
+            // Avoid capturing the address in a fresh predicate for every write.
+            foreach (SidUse declared in sids)
             {
+                if (declared.Base != at)
+                    continue;
                 declared.Write(register, value);
                 return;
             }
@@ -64,10 +68,7 @@ internal static class TuneMeter
 
         machine.SetBank(facts.IsRsid ? 0x37 : BankFor(facts.Init));
         onFrame?.Invoke(machine);
-        machine.Call(facts.Init, (byte)(song - 1), interruptsOff: true);
-        long limit = (long)(InitSeconds * clock);
-        while (!machine.IsIdle && !machine.Cpu.Jammed && machine.Cycles < limit)
-            machine.Step(limit);
+        RunRoutine(machine, facts.Init, (byte)(song - 1), (long)(InitSeconds * clock), cancel);
         bool initReturns = machine.IsIdle;
         long initCycles = machine.Cycles;
         if (initReturns)
@@ -94,10 +95,7 @@ internal static class TuneMeter
                 onFrame?.Invoke(machine);
                 long busy = machine.Busy;
                 machine.SetBank(bank);
-                machine.Call(facts.Play, 0, interruptsOff: true);
-                long longest = machine.Cycles + (long)(2 * clock);
-                while (!machine.IsIdle && !machine.Cpu.Jammed && machine.Cycles < longest)
-                    machine.Step(longest);
+                RunRoutine(machine, facts.Play, 0, (long)(2 * clock), cancel);
                 playReturns = machine.IsIdle;
                 most = Math.Max(most, machine.Busy - busy);
                 calls++;
@@ -120,6 +118,7 @@ internal static class TuneMeter
             }
         }
 
+        cancel.ThrowIfCancellationRequested();
         double cycles = Math.Max(1, machine.Cycles - start), seconds = cycles / clock;
         long work = called ? machine.Busy - busyBefore : machine.BusyInInterrupts - handledBefore;
         List<(int First, int Last)> written = Ranges(machine.Touched, 0x200, 0x10000, Access.Written, (facts.Load, facts.End));
@@ -150,6 +149,21 @@ internal static class TuneMeter
             OtherChips = OtherChips(machine.TouchedIo),
             Deviations = Deviations(facts, header, machine, written, sids, undeclared, called && !timed, initReturns, playReturns),
         };
+    }
+
+    // Init and play can each keep the CPU busy for millions of instructions
+    // without returning to the cancellation check at the start of a frame.
+    private static void RunRoutine(Machine machine, int address, byte a, long budget, CancellationToken cancel)
+    {
+        long limit = machine.Cycles + budget;
+        machine.Call(address, a, interruptsOff: true);
+        int steps = 0;
+        while (!machine.IsIdle && !machine.Cpu.Jammed && machine.Cycles < limit)
+        {
+            if ((steps++ & 4095) == 0)
+                cancel.ThrowIfCancellationRequested();
+            machine.Step(limit);
+        }
     }
 
     /// <summary>What the PSID format has a player switch in for a routine at an address.</summary>
@@ -190,12 +204,14 @@ internal static class TuneMeter
         SortedSet<int> undeclared, bool calledByScreen, bool initReturns, bool playReturns)
     {
         List<string> found = [];
-        // Below $0400 are the system's own variables and vectors, and the processor's
-        // are at the top: the header's pages speak of neither.
-        List<(int First, int Last)> outside = [.. written.Where(range => range.Last >= 0x400 && range.First < 0xFFFA)
-            .Select(range => (Math.Max(range.First, 0x400), Math.Min(range.Last, 0xFFF9)))];
+        // Intersect the actual writes with the same driver RAM as the free: filter.
+        List<(int First, int Last)> outside = [];
+        foreach (var range in written)
+            foreach (var ram in SidHeader.DriverRanges)
+                if (range.First <= ram.Last && range.Last >= ram.First)
+                    outside.Add((Math.Max(range.First, ram.First), Math.Min(range.Last, ram.Last)));
         if (facts.Version >= 2 && facts.FreeStart == 0 && outside.Count > 0)
-            found.Add($"the header says the tune stays inside its own range, but it writes {TuneMeasurement.Ranges(outside)}");
+            found.Add($"the header promises free driver RAM, but the tune writes {TuneMeasurement.Ranges(outside)}");
         if (header.FreeRange is (int first, int last)
             && outside.Where(range => range.First <= last && range.Last >= first).Select(range => (Math.Max(range.First, first), Math.Min(range.Last, last))).ToList() is { Count: > 0 } taken)
             found.Add($"it writes {TuneMeasurement.Ranges(taken)}, which the header calls free");

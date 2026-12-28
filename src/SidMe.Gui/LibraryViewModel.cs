@@ -306,12 +306,18 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
             Selected = now;
     }
 
-    public void HvscRootChanged()
+    private void HvscRootChanged()
     {
+        Found = [];
+        Hits = "";
         _ = SearchAsync();
         if (!IsDownloading)
             ReadHvscState();
-        if (Directory.Exists(Folder))
+        // Opening the old collection's folder under the new root would turn
+        // the old folder into the remembered Files location.
+        if (IsHvsc)
+            Show(hvsc: Views.Root is not null);
+        else if (Directory.Exists(Folder))
             Open(Folder);   // its tunes may belong to the collection now, or no longer
     }
 
@@ -360,9 +366,11 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
             Found = [.. shown.Select(tune =>
             {
                 int slash = tune.Path.LastIndexOf('/');
-                string folder = tune.Path[..Math.Max(slash, 0)].TrimStart('/');
+                string details = technical && tune.Facts is not null ? tune.Facts.Describe() : tune.Credits;
+                if (details.Length == 0 && slash > 0)
+                    details = tune.Path.AsSpan(0, slash).TrimStart('/').ToString();
                 return new LibraryEntry(tune.Title.Length > 0 ? tune.Title : tune.Path[(slash + 1)..], player.Session.HvscFilePath(tune.Path), isFolder: false,
-                    technical && tune.Facts is not null ? tune.Facts.Describe() : tune.Credits.Length > 0 ? tune.Credits : folder);
+                    details);
             })];
             Hits = (total > shown.Count ? $"{shown.Count} of {total:N0} tunes" : $"{total:N0} {(total == 1 ? "tune" : "tunes")}")
                 + (note.Length == 0 ? "" : $", {note}");

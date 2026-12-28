@@ -111,6 +111,7 @@ namespace sidfp::detail
         /// A comparison switched before the first measurable passage. Called
         /// by the render thread with mutex_ held, never in the audio callback.
         void matchPendingGain();
+        bool measureDifference(double& db);
 
         /// Drops both renders and the comparison. After stopDevice().
         void clearCaches();
@@ -206,6 +207,15 @@ namespace sidfp::detail
         bool comparing_ = false;   // guarded by mutex_
         bool gainPending_ = false;
         size_t lastGainSteps_ = 0;
+        // Protected by mutex_. A fresh render can have exactly as many
+        // measurements as its predecessor and a different loudness.
+        struct Difference
+        {
+            uint64_t a = 0, b = 0;
+            size_t steps = 0;
+            bool measured = false;
+            double db = 0.0;
+        } difference_;
 
         std::atomic<uint64_t> callbackCount_{0};
         std::atomic<uint32_t> deviceRestarts_{0};

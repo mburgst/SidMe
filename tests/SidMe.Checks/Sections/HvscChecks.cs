@@ -180,35 +180,80 @@ internal static class HvscChecks
             return m.SongLengths is not null && m.SongLengthError is null;
         }, "song lengths matched through the tune's own MD5, no database error recorded");
 
-        r.Check("a missing or oversized file is retried when the saved search index opens again", () =>
+        r.Check("a missing, empty, truncated or oversized file is retried when the saved search index opens again", () =>
         {
             (string root, string[] tunes) = Fixtures.ShortTuneCollection(fixture, "recover",
-                ["Good.sid", "Missing.sid", "Large.sid"], songs: 1, length: "0:30", _ => Fixtures.SilentPsid(1));
+                ["Good.sid", "Missing.sid", "Large.sid", "Empty.sid", "Truncated.sid"], songs: 1, length: "0:30", _ => Fixtures.SilentPsid(1));
             string database = Path.Combine(root, "DOCUMENTS", "Songlengths.md5");
             string cache = Path.Combine(root, "index.bin");
             TuneIndex Load() => TuneIndex.Load(root, database, null, null, CancellationToken.None, cache);
             File.Delete(tunes[1]);
             using (var large = new FileStream(tunes[2], FileMode.Open, FileAccess.Write))
                 large.SetLength((1 << 20) + 1);
+            File.WriteAllBytes(tunes[3], []);
+            File.WriteAllBytes(tunes[4], Fixtures.SilentPsid(1)[..0x7C]);
             TuneIndex first = Load();
             bool missing = first.Find("load:$1000", 10).Total == 1
-                && first.Find("missing", 10).Shown is [{ ReadFailed: true }]
-                && first.Find("large", 10).Shown is [{ ReadFailed: true }];
+                && first.Find("", 10).Shown.Count(t => t.ReadFailed) == 4;
 
             // Hold the catalogue fixed. The successful entry remains cached, so
             // even removing that file cannot hide a full rebuild from this test.
             File.Delete(tunes[0]);
             byte[] repaired = Fixtures.SilentPsid(1);
             "Recovered"u8.CopyTo(repaired.AsSpan(0x16));
-            File.WriteAllBytes(tunes[1], repaired);
-            File.WriteAllBytes(tunes[2], repaired);
+            foreach (string file in tunes.Skip(1))
+                File.WriteAllBytes(file, repaired);
             TuneIndex second = Load();
-            File.Delete(tunes[1]);
-            File.Delete(tunes[2]);
+            foreach (string file in tunes.Skip(1))
+                File.Delete(file);
             TuneIndex third = Load();
-            return missing && second.Find("load:$1000", 10).Total == 3 && second.Find("title:recovered", 10).Total == 2
-                && third.Find("load:$1000", 10).Total == 3 && third.Find("title:recovered", 10).Total == 2;
+            return missing && second.Find("load:$1000", 10).Total == 5 && second.Find("title:recovered", 10).Total == 4
+                && third.Find("load:$1000", 10).Total == 5 && third.Find("title:recovered", 10).Total == 4;
         }, "only the failed reads are retried, and the repaired index survives another restart");
+
+        r.Check("a cancelled index load leaves the current index available and a blank old entry can recover", () =>
+        {
+            (string root, string[] tunes) = Fixtures.ShortTuneCollection(fixture, "legacy-empty", ["New.sid"], 1, "0:30");
+            string database = Path.Combine(root, "DOCUMENTS", "Songlengths.md5"), cache = Path.Combine(root, "index.bin");
+            const string path = "/MUSICIANS/T/New.sid";
+            TuneIndex.Save(root, database, new Dictionary<string, FoundTune> { [path] = new(path, "", "", "") }, cache);
+            byte[] previous = File.ReadAllBytes(cache);
+            using var cancel = new CancellationTokenSource();
+            cancel.Cancel();
+            try
+            {
+                TuneIndex.Load(root, database, null, null, cancel.Token, cache);
+                return false;
+            }
+            catch (OperationCanceledException)
+            {
+                if (!File.ReadAllBytes(cache).SequenceEqual(previous))
+                    return false;
+            }
+            TuneIndex recovered = TuneIndex.Load(root, database, null, null, default, cache);
+            File.Delete(tunes[0]);
+            return recovered.Find("load:$1000", 1).Total == 1
+                && TuneIndex.Load(root, database, null, null, default, cache).Find("load:$1000", 1).Total == 1;
+        }, "cancellation is observed even on a cache hit, then the formerly empty entry is read and saved");
+
+        r.Check("search result text keeps empty fields, technical details and credits inexpensive", () =>
+        {
+            TuneFacts facts = TuneFacts.Parse(Fixtures.SilentPsid(1))! with { Flags = 0, Routine = "" };
+            TuneFacts multi = facts with { Sids = 3, Flags = 0x3C, Routine = "Test_Routine" };
+            var tune = new FoundTune("/Tune.sid", "Demo", "Author", "1987", facts);
+            if (tune.Credits != "Author, 1987" || (tune with { Author = "" }).Credits != "1987"
+                || (tune with { Released = "" }).Credits != "Author" || (tune with { Author = "", Released = "" }).Credits != ""
+                || facts.Describe() != "$1000-$103F" || multi.Describe() != "$1000-$103F, 6581/8580, PAL/NTSC, 3 SIDs, Test Routine")
+                return false;
+
+            long start = GC.GetAllocatedBytesForCurrentThread();
+            int length = 0;
+            for (int i = 0; i < 500; i++)
+                length += tune.Credits.Length + facts.Describe().Length;
+            long bytes = GC.GetAllocatedBytesForCurrentThread() - start;
+            Console.WriteLine($"          500 credits and technical descriptions: {bytes:N0} bytes");
+            return length == 500 * ("Author, 1987".Length + "$1000-$103F".Length) && bytes < 80 * 1024;
+        }, "the same strings, under 80 KiB per 500 pairs after warm-up");
 
         r.Check("a search with few or many hits avoids allocating a predicate or a result slot per tune", () =>
         {

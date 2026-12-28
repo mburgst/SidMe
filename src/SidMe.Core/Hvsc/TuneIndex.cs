@@ -16,7 +16,7 @@ internal sealed record FoundTune(string Path, string Title, string Author, strin
     public bool ReadFailed { get; init; }
 
     /// <summary>"Rob Hubbard, 1985 Elite", empty when the header is not known.</summary>
-    public string Credits => string.Join(", ", new[] { Author, Released }.Where(text => text.Length > 0));
+    public string Credits => Author.Length == 0 ? Released : Released.Length == 0 ? Author : string.Concat(Author, ", ", Released);
 }
 
 /// <summary>
@@ -292,24 +292,27 @@ internal sealed class TuneIndex
     /// Reads the index of a collection from its file, or builds it from the tunes and
     /// writes that file. <paramref name="progress"/> hears how much is done, 0 to 1.
     /// </summary>
-    public static TuneIndex Load(string root, string songLengthsPath, string? stilPath, Action<double>? progress, CancellationToken cancel, string? cacheFile = null)
+    public static TuneIndex Load(string root, string songLengthsPath, string? stilPath, Action<double>? progress, CancellationToken cancel, string? cacheFile = null, bool rebuild = false)
     {
+        cancel.ThrowIfCancellationRequested();
         cacheFile ??= CacheFile;
         string stamp = Stamp(root, songLengthsPath);
 
         HvscPathList paths = HvscDatabaseIndex.GetPathList(songLengthsPath);
-        FoundTune[] tunes = ReadCache(cacheFile, stamp, paths.Count) ?? [];
+        FoundTune[] tunes = rebuild ? [] : ReadCache(cacheFile, stamp, paths.Count, cancel) ?? [];
         bool recovered = false;
         for (int i = 0; i < tunes.Length; i++)
         {
-            if (!tunes[i].ReadFailed)
+            // Version 3 also cached empty files as successful reads with no
+            // fields. Give those the same chance as a missing or locked file.
+            if (!tunes[i].ReadFailed && tunes[i] is not { Facts: null, Title: "", Author: "", Released: "" })
                 continue;
             cancel.ThrowIfCancellationRequested();
             tunes[i] = ReadTune(paths[i], HvscCollection.FilePath(root, paths[i]));
             recovered |= !tunes[i].ReadFailed;
         }
         if (recovered && tunes.Length == paths.Count)
-            WriteCache(cacheFile, stamp, tunes);
+            WriteCache(cacheFile, stamp, tunes, cancel);
 
         while (tunes.Length < paths.Count)
         {
@@ -317,10 +320,13 @@ internal sealed class TuneIndex
             // scanner looks at each, minutes for all of HVSC. What is read is saved
             // block by block, so a player closed meanwhile goes on from there.
             tunes = [.. tunes, .. ReadHeaders(root, paths, tunes.Length, Math.Min(BlockSize, paths.Count - tunes.Length), progress, cancel)];
-            WriteCache(cacheFile, stamp, tunes);
+            WriteCache(cacheFile, stamp, tunes, cancel);
         }
-        var index = new TuneIndex(tunes, stilPath is null ? [] : ReadStil(stilPath));
+        cancel.ThrowIfCancellationRequested();
+        var index = new TuneIndex(tunes, stilPath is null ? [] : ReadStil(stilPath, cancel));
+        cancel.ThrowIfCancellationRequested();
         _ = index._words.Value;   // here, in the background: the first misspelt word waited a second for them
+        cancel.ThrowIfCancellationRequested();
         return index;
     }
 
@@ -379,7 +385,12 @@ internal sealed class TuneIndex
     }
 
     /// <summary>What there is to know about a whole file.</summary>
-    internal static FoundTune ParseTune(string path, ReadOnlySpan<byte> file) => ParseHeader(path, file) with { Facts = TuneFacts.Parse(file) };
+    internal static FoundTune ParseTune(string path, ReadOnlySpan<byte> file)
+    {
+        TuneFacts? facts = TuneFacts.Parse(file);
+        bool incomplete = file.Length < HeaderLength || (facts is null && (file.StartsWith("PSID"u8) || file.StartsWith("RSID"u8)));
+        return ParseHeader(path, file) with { Facts = facts, ReadFailed = incomplete };
+    }
 
     /// <summary>The texts alone, for a folder listing.</summary>
     /// <param name="path">What the tune is listed as.</param>
@@ -412,7 +423,7 @@ internal sealed class TuneIndex
     }
 
     /// <summary>Each tune's STIL entry by its path; folder comments are left out.</summary>
-    private static Dictionary<string, string> ReadStil(string stilPath)
+    private static Dictionary<string, string> ReadStil(string stilPath, CancellationToken cancel)
     {
         var entries = new Dictionary<string, string>(StringComparer.Ordinal);
         try
@@ -421,6 +432,7 @@ internal sealed class TuneIndex
             var text = new StringBuilder();
             foreach (string line in File.ReadLines(stilPath, SidCharset.HvscDocuments).Append("/"))
             {
+                cancel.ThrowIfCancellationRequested();
                 if (!HvscDatabaseIndex.IsStilEntryBoundary(line))
                 {
                     text.Append(line).Append(' ');
@@ -439,7 +451,7 @@ internal sealed class TuneIndex
         return entries;
     }
 
-    private static FoundTune[]? ReadCache(string file, string stamp, int maxCount)
+    private static FoundTune[]? ReadCache(string file, string stamp, int maxCount, CancellationToken cancel)
     {
         try
         {
@@ -451,8 +463,11 @@ internal sealed class TuneIndex
                 return null;
             var tunes = new FoundTune[count];
             for (int i = 0; i < tunes.Length; i++)
+            {
+                cancel.ThrowIfCancellationRequested();
                 tunes[i] = new FoundTune(reader.ReadString(), reader.ReadString(), reader.ReadString(), reader.ReadString(),
                     reader.ReadBoolean() ? TuneFacts.Read(reader) : null) { ReadFailed = reader.ReadBoolean() };
+            }
             return tunes;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FormatException or OverflowException or ArgumentException)
@@ -461,7 +476,7 @@ internal sealed class TuneIndex
         }
     }
 
-    private static void WriteCache(string file, string stamp, FoundTune[] tunes)
+    private static void WriteCache(string file, string stamp, FoundTune[] tunes, CancellationToken cancel = default)
     {
         try
         {
@@ -472,6 +487,7 @@ internal sealed class TuneIndex
                 writer.Write(tunes.Length);
                 foreach (FoundTune tune in tunes)
                 {
+                    cancel.ThrowIfCancellationRequested();
                     writer.Write(tune.Path);
                     writer.Write(tune.Title);
                     writer.Write(tune.Author);

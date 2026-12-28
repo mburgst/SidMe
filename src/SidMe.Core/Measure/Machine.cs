@@ -37,13 +37,13 @@ internal sealed class Machine : IBus
     /// <summary>The stack pointer before each interrupt still being handled.</summary>
     private readonly Stack<byte> _interrupts = new();
 
-    public Machine(bool ntsc)
+    public Machine(bool ntsc, bool rsid)
     {
         Cpu = new Cpu6510(this);
         (_cyclesPerLine, _lines) = ntsc ? (65, 263) : (63, 312);
-        // The default VBI interrupt is on the last line. A tune can still program
-        // any line of its own via $D011/$D012, including one outside the frame.
-        _rasterCompare = _lines - 1;
+        // PSID starts below $100. Writing just $D012 must not inherit a set
+        // ninth bit. RSID starts at line $137 with the raster IRQ disabled.
+        _rasterCompare = rsid ? 0x137 : 0xFF;
 
         // RTS wherever a tune calls that is not one of the few below.
         Array.Fill(_kernal, (byte)0x60);

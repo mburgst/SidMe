@@ -78,7 +78,7 @@ namespace sidfp::detail
 
     bool PcmCache::sameSource(const CacheRenderJob& job) const
     {
-        return job.mutedVoices == source_.mutedVoices && sameButVoices(job);
+        return job.mutedVoices == source_.mutedVoices && job.totalSamples == source_.totalSamples && sameTune(job);
     }
 
     bool PcmCache::caughtUp() const
@@ -89,10 +89,9 @@ namespace sidfp::detail
             || static_cast<uint64_t>(samples_.size()) >= cursor_ + margin;
     }
 
-    bool PcmCache::sameButVoices(const CacheRenderJob& job) const
+    bool PcmCache::sameTune(const CacheRenderJob& job) const
     {
         return job.subtune == source_.subtune
-            && job.totalSamples == source_.totalSamples
             && job.sidData == source_.sidData
             && sameSettings(job.settings, source_.settings);
     }
@@ -171,10 +170,11 @@ namespace sidfp::detail
         if (!job.wavPath.empty() && complete_.load(std::memory_order_acquire) && sameSource(job))
             return startExport(std::move(job));
 
-        // Voices changed while the cache plays: it plays on until the new render has
-        // caught up. Judged against the job before, which source_ still holds.
-        const bool playOn = playback_.load(std::memory_order_acquire)
-            && job.wavPath.empty() && job.mutedVoices != source_.mutedVoices && sameButVoices(job);
+        // A cancelled render of this exact source has a usable prefix. The
+        // fresh engine must replay it to recover its state, but neither a seek
+        // nor a WAV export needs to throw the prefix or cursor away.
+        const bool resume = !complete_.load(std::memory_order_acquire) && sameSource(job);
+        const bool compatible = sameTune(job);
 
         source_ = Source{job.sidData, job.settings, job.subtune, job.mutedVoices, job.totalSamples};
 
@@ -185,18 +185,28 @@ namespace sidfp::detail
         std::vector<int16_t> older;
         {
             std::lock_guard<std::mutex> guard(mutex_);
-            // A second change before the first was heard keeps what is playing.
-            if (!playOn || !usingPrevious())
+            const bool playOn = compatible && playback_.load(std::memory_order_acquire);
+            if (!resume)
             {
-                older.swap(previous_);
-                if (playOn)
-                    previous_.swap(samples_);
+                // Keep at most the audible source and the incoming mix. Track
+                // the old seek range separately so repeated voice switches
+                // cannot shorten it or bring a retired voice back.
+                const auto range = std::max<uint64_t>(seekLimit_, active().size());
+                seekLimit_ = playOn ? std::min(job.totalSamples, range) : 0;
+                if (playOn && job.totalSamples > targetSamples_)
+                    seekLimit_ = job.totalSamples; // a longer catalogue entry supersedes the old end
+                if (!playOn || !playPrevious_)
+                {
+                    older.swap(previous_);
+                    if (playOn)
+                        previous_.swap(samples_);
+                }
+                playPrevious_ = playOn && !previous_.empty();
+                previous.swap(samples_);
+                steps_.clear();
+                ++generation_;
             }
-            playPrevious_ = playOn;
-            previous.swap(samples_);
-            steps_.clear();
-            if (!playOn)
-                cursor_ = 0;
+            cursor_ = playOn ? std::min(cursor_, job.totalSamples) : 0;
             targetMs_ = job.targetMs;
             targetSamples_ = job.totalSamples;
             wavPath_ = job.wavPath;
@@ -223,6 +233,8 @@ namespace sidfp::detail
             std::lock_guard<std::mutex> guard(mutex_);
             older.swap(previous_);
             playPrevious_ = false;
+            seekLimit_ = 0;
+            ++generation_;
             playback_.store(false, std::memory_order_release);
             complete_.store(false, std::memory_order_release);
             rendering_.store(false, std::memory_order_release);
@@ -251,9 +263,9 @@ namespace sidfp::detail
         target.playingFromCache = playback_.load(std::memory_order_acquire) ? 1 : 0;
         target.renderedSamples = static_cast<uint64_t>(samples_.size());
         target.totalSamples = targetSamples_;
-        target.renderedMs = format_.samplesToMs(static_cast<uint64_t>(samples_.size()));
+        target.renderedMs = samples_.size() == targetSamples_ ? targetMs_ : format_.samplesToMs(samples_.size());
         target.totalMs = targetMs_;
-        target.positionMs = format_.samplesToMs(cursor_);
+        target.positionMs = cursor_ == targetSamples_ ? targetMs_ : format_.samplesToMs(cursor_);
         target.lastResult = lastResult_.load(std::memory_order_acquire);
         copyText(target.wavPath, wavPath_);
         static_assert(sizeof(target.lastError) == sizeof(error_), "cache error buffer must match SidFpCacheInfo.lastError");
@@ -269,13 +281,14 @@ namespace sidfp::detail
     bool PcmCache::seekMs(uint32_t positionMs)
     {
         std::lock_guard<std::mutex> guard(mutex_);
-        // A voice change may have replaced samples_ just before this seek.
-        // The previous buffer still plays, even before the first new chunk.
-        const uint64_t rendered = std::max(samples_.size(), playPrevious_ ? previous_.size() : 0);
+        const uint64_t prior = rendering_.load(std::memory_order_acquire) ? seekLimit_ : 0;
+        const uint64_t rendered = std::min(targetSamples_, std::max<uint64_t>(prior, std::max(samples_.size(), active().size())));
         if (rendered == 0)
             return false;
 
         cursor_ = std::min(format_.msToSamples(positionMs), rendered);
+        if (playPrevious_ && caughtUp())
+            playPrevious_ = false;
         return true;
     }
 
@@ -290,7 +303,7 @@ namespace sidfp::detail
         std::lock_guard<std::mutex> guard(mutex_);
         // The same test fill() uses to end the stream: nothing more is coming.
         const bool finished = complete_.load(std::memory_order_acquire) || !rendering_.load(std::memory_order_acquire);
-        if (active().empty() || cursor_ < active().size() || !finished)
+        if (active().empty() || cursor_ < std::min<uint64_t>(targetSamples_, active().size()) || !finished)
             return false;
 
         cursor_ = 0;
@@ -300,7 +313,7 @@ namespace sidfp::detail
     uint32_t PcmCache::positionMs() const
     {
         std::lock_guard<std::mutex> guard(mutex_);
-        return format_.samplesToMs(cursor_);
+        return cursor_ == targetSamples_ ? targetMs_ : format_.samplesToMs(cursor_);
     }
 
     bool PcmCache::setPlayback(bool enabled)
@@ -313,7 +326,7 @@ namespace sidfp::detail
             return true;
         }
 
-        if (active().empty())
+        if (active().empty() && !playback_.load(std::memory_order_acquire))
             return false;
 
         playback_.store(true, std::memory_order_release);
@@ -341,7 +354,7 @@ namespace sidfp::detail
         std::lock_guard<std::mutex> guard(mutex_);
         // The same "nothing more is coming" test fill() and rewindIfFinished() use.
         const bool finished = complete_.load(std::memory_order_acquire) || !rendering_.load(std::memory_order_acquire);
-        return Extent{ static_cast<uint64_t>(samples_.size()), targetSamples_, !finished, steps_.size() };
+        return Extent{ static_cast<uint64_t>(samples_.size()), targetSamples_, !finished, steps_.size(), generation_ };
     }
 
     size_t PcmCache::fill(int16_t* out, size_t requestedSamples, float volume,
@@ -351,9 +364,10 @@ namespace sidfp::detail
         std::lock_guard<std::mutex> guard(mutex_);
         const float targetGain = gain();
         const std::vector<int16_t>& source_samples = active();
+        const uint64_t end = std::min<uint64_t>(source_samples.size(), targetSamples_);
         while (written < requestedSamples)
         {
-            if (cursor_ >= source_samples.size())
+            if (cursor_ >= end)
             {
                 // The end of the stream once nothing more can arrive: either the
                 // render finished, or it stopped early (cancelled, or failed after
@@ -361,7 +375,7 @@ namespace sidfp::detail
                 // a partial cache playing silence forever with the device held.
                 // rendering_ is cleared only after the worker's final append and
                 // unlock, so seeing it false here means every sample is in.
-                if (complete_.load(std::memory_order_acquire) || !rendering_.load(std::memory_order_acquire))
+                if (cursor_ >= targetSamples_ || complete_.load(std::memory_order_acquire) || !rendering_.load(std::memory_order_acquire))
                 {
                     playing.store(false, std::memory_order_release);
                     endOfStream.store(true, std::memory_order_release);
@@ -370,7 +384,7 @@ namespace sidfp::detail
             }
 
             const size_t available = static_cast<size_t>(std::min<uint64_t>(
-                static_cast<uint64_t>(source_samples.size()) - cursor_,
+                end - cursor_,
                 static_cast<uint64_t>(requestedSamples - written)));
 
             const int16_t* source = source_samples.data() + static_cast<size_t>(cursor_);
@@ -422,20 +436,25 @@ namespace sidfp::detail
         return cursor_;
     }
 
-    bool PcmCache::louderThan(const PcmCache& other, double& db) const
+    bool PcmCache::louderThan(const PcmCache& other, size_t common, double& db) const
     {
         // Copied one after the other: never two caches' locks at once.
-        std::vector<float> mine, theirs;
+        if (common < 4)
+            return false;
+        std::vector<float> mine(common), theirs(common);
         {
             std::lock_guard<std::mutex> guard(mutex_);
-            mine = steps_;
+            if (steps_.size() < common)
+                return false;
+            std::copy_n(steps_.begin(), common, mine.begin());
         }
         {
             std::lock_guard<std::mutex> guard(other.mutex_);
-            theirs = other.steps_;
+            if (other.steps_.size() < common)
+                return false;
+            std::copy_n(other.steps_.begin(), common, theirs.begin());
         }
 
-        const size_t common = std::min(mine.size(), theirs.size());
         double mineLufs = 0.0;
         double theirLufs = 0.0;
         if (!loudnessOf(mine, common, mineLufs) || !loudnessOf(theirs, common, theirLufs))
@@ -524,6 +543,7 @@ namespace sidfp::detail
             return -92;
         }
 
+        size_t replay;
         {
             // The total length is known before the render starts, so reserve once.
             // Growing geometrically meant copying the whole buffer on every
@@ -532,6 +552,7 @@ namespace sidfp::detail
             // is reported as -97.
             std::lock_guard<std::mutex> guard(mutex_);
             samples_.reserve(static_cast<size_t>(job.totalSamples));
+            replay = samples_.size();
             steps_.reserve(static_cast<size_t>(job.targetMs / 100u + 1u));
         }
 
@@ -548,6 +569,12 @@ namespace sidfp::detail
                 if (samples_.size() >= job.totalSamples)
                     break;
             }
+
+            // Back off outside all locks when the device is consuming the
+            // last part of the live lead. Bound the delay even on a stalled
+            // producer so cancellation and comparison renders still progress.
+            if (job.liveRunningLow && job.liveRunningLow())
+                std::this_thread::sleep_for(std::chrono::milliseconds(4));
 
             RenderStatus status;
             {
@@ -570,17 +597,30 @@ namespace sidfp::detail
             }
 
             steps.clear();
-            meter.add(chunk.data(), chunk.size(), steps);
+            if (replay != 0)
+            {
+                // An interrupted prefix consists of whole render chunks.
+                // The power-on delay and settings are identical on restart.
+                if (chunk.size() > replay)
+                {
+                    error = "PCM render changed while resuming a partial cache.";
+                    return -95;
+                }
+                meter.add(chunk.data(), chunk.size(), steps);
+                replay -= chunk.size();
+                continue;
+            }
 
+            // Only the worker appends. Count exactly the samples kept, even
+            // if the last chunk would cross a loudness block boundary.
+            const uint64_t remaining = job.totalSamples - samples_.size();
+            const size_t toAppend = static_cast<size_t>(std::min<uint64_t>(remaining, chunk.size()));
+            meter.add(chunk.data(), toAppend, steps);
             std::vector<int16_t> heard;   // freed after the lock is released
             std::lock_guard<std::mutex> guard(mutex_);
-            const uint64_t remaining = job.totalSamples > samples_.size()
-                ? job.totalSamples - static_cast<uint64_t>(samples_.size())
-                : 0;
-            const size_t toAppend = static_cast<size_t>(std::min<uint64_t>(remaining, chunk.size()));
             samples_.insert(samples_.end(), chunk.begin(), chunk.begin() + toAppend);
             steps_.insert(steps_.end(), steps.begin(), steps.end());
-            if (!previous_.empty() && (!playPrevious_ || samples_.size() >= previous_.size()))
+            if (!previous_.empty() && (!playPrevious_ || caughtUp() || samples_.size() >= previous_.size()))
             {
                 heard.swap(previous_);
                 playPrevious_ = false;

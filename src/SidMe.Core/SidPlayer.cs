@@ -223,7 +223,7 @@ public sealed class SidPlayer : IDisposable
 
     private static uint TargetMs(TimeSpan length) => length <= TimeSpan.Zero
         ? 180_000u
-        : (uint)Math.Clamp(length.TotalMilliseconds, 1000, uint.MaxValue);
+        : (uint)Math.Clamp(length.TotalMilliseconds, 1, uint.MaxValue);
 
     public void CancelCacheRender()
     {

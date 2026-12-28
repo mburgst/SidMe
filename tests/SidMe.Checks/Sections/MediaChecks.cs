@@ -52,6 +52,27 @@ internal static class MediaChecks
             return quiet && ignored && paused && playing && next && first is { HasTune: true, Playing: true, Title: "A" } && first.Length == TimeSpan.FromSeconds(30);
         }, "Pause, Toggle and Next act on the loop's next pass, and the shown state follows");
 
+        r.Check("the system Stop command rewinds a paused tune", () =>
+        {
+            (string root, string[] tunes) = Fixtures.ShortTuneCollection(env.Scratch, "media-stop", ["Pause.sid"], 1, "0:02");
+            using var session = new PlayerSession(new SidPlayer(env.Roms), new AppConfiguration { HvscRootFolder = root }, env.Roms);
+            FakeMedia? fake = null;
+            using var driver = new SessionDriver(session, new StatusLine());
+            driver.UseMediaKeys(press => fake = new FakeMedia(press));
+            session.Reopen(tunes[0], 1);
+            if (!Fixtures.WaitWhileRendering(session.Player, TimeSpan.FromSeconds(30)).Complete)
+                return false;
+            session.Seek(TimeSpan.FromSeconds(1));
+            fake!.Press(MediaCommand.Pause);
+            if (driver.RunMedia(out _) is not null || session.Player.IsPlaying || session.Player.CurrentTime != TimeSpan.FromSeconds(1))
+                return false;
+            fake.Press(MediaCommand.Stop);
+            string? stopped = driver.RunMedia(out Exception? error);
+            fake.Press(MediaCommand.Stop);
+            return stopped == "Stopped and reset to tune start." && error is null && driver.RunMedia(out _) is null
+                && !session.Player.IsPlaying && !session.Player.CacheInfo.PlayingFromCache && session.Player.CurrentTime == TimeSpan.Zero;
+        }, "Pause while paused is ignored, Stop returns to zero and a second Stop has no effect");
+
         r.Check("Windows' media controls accept the player", () =>
         {
             if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 10240))

@@ -11,6 +11,8 @@ internal sealed partial class PlayerSession
 
     /// <summary>The side to be heard, true for B, as soon as its render has reached the position; <see cref="Poll"/> sees to it.</summary>
     private bool? _compareTarget;
+    private bool _endAfterSwitch;
+    private SidPlaybackSettings? _replaceAfterSwitch;
 
     /// <summary>B has been asked for and is not ready to be heard.</summary>
     public bool IsComparePending => _compareTarget == true;
@@ -19,17 +21,17 @@ internal sealed partial class PlayerSession
     public SidPlaybackSettings? Compared => _compared is not null && HasTune && Player.CompareInfo.Active ? _compared : null;
 
     /// <summary>What the player's state shows of a comparison, null without one.</summary>
-    public string? CompareNote
+    public string? CompareNote => ComparisonStatus().Note;
+
+    public (string? Note, bool HeardOther) ComparisonStatus()
     {
-        get
-        {
-            if (Compared is not SidPlaybackSettings other)
-                return null;
-            string difference = ConfigOptions.Difference(Player.Settings, other);
-            return Player.CompareInfo.HeardOther ? $"hearing B: {difference}"
-                : IsComparePending ? $"B is being rendered: {difference}"
-                : $"hearing A, your settings; B: {difference}";
-        }
+        if (_compared is null || !HasTune || Player.CompareInfo is not { Active: true } info)
+            return (null, false);
+        string difference = ConfigOptions.Difference(Player.Settings, _compared);
+        string note = info.HeardOther ? $"hearing B: {difference}"
+            : IsComparePending ? $"B is being rendered: {difference}"
+            : $"hearing A, your settings; B: {difference}";
+        return (note, info.HeardOther);
     }
 
     /// <summary>E: starts a comparison, with the settings of the last one, or changes over between A and B.</summary>
@@ -40,10 +42,15 @@ internal sealed partial class PlayerSession
 
         if (_compareTarget is bool waiting)
         {
+            _replaceAfterSwitch = null;
+            _endAfterSwitch = false;
             _compareTarget = null;
             return waiting ? "Staying with A, your settings. E goes to B." : "Staying with B. E goes to A.";
         }
-        return SelectCompared(!Player.CompareInfo.HeardOther);
+        bool toA = Player.CompareInfo.HeardOther;
+        if (toA)
+            EnsureReturnRender();
+        return SelectCompared(!toA);
     }
 
     /// <summary>Compares the player's settings with <paramref name="other"/>, which is heard as soon as it is ready.</summary>
@@ -55,14 +62,24 @@ internal sealed partial class PlayerSession
         if (!IsDifferent(other))
             return "Nothing to compare: these are the settings in use.";
 
-        // The bridge swaps the samples out under a render with new settings.
+        // The bridge drops B's samples when a draft replaces it. Switch
+        // safely to A first, even if its render was previously cancelled.
+        _replaceAfterSwitch = null;
+        _endAfterSwitch = false;
+        _compareTarget = null;
+        EnsureReturnRender();
         if (Player.CompareInfo.HeardOther)
+        {
+            string message = SelectCompared(false);
+            if (_compareTarget == false)
+            {
+                _replaceAfterSwitch = other;
+                return "Waiting for A to reach this position before replacing B.";
+            }
+            if (Player.CompareInfo.HeardOther)
+                return message;
             Player.EndCompare();
-
-        // A must be there to go back to; X may have cancelled it.
-        AudioCacheInfo cache = Player.CacheInfo;
-        if (!cache.Rendering && !cache.Complete && !cache.PlayingFromCache && TryStartPrerender().Failure is string failure)
-            return $"PCM cache not started: {failure}";
+        }
 
         Player.StartCompare(other, CacheFiles.TargetLength(Hvsc, Player.CurrentInfo));
         _compared = other;
@@ -78,9 +95,29 @@ internal sealed partial class PlayerSession
     {
         if (Compared is null)
             return "There is no comparison running; E starts one.";
+        _replaceAfterSwitch = null;
+        _endAfterSwitch = false;
         _compareTarget = null;
+        if (Player.CompareInfo.HeardOther)
+        {
+            EnsureReturnRender();
+            string message = SelectCompared(false);
+            if (_compareTarget == false)
+            {
+                _endAfterSwitch = true;
+                return "Ending comparison when A reaches the current position. B keeps playing.";
+            }
+            if (Player.CompareInfo.HeardOther)
+                return message;
+        }
         Player.EndCompare();
         return "Comparison ended; playing your settings.";
+    }
+
+    private void EnsureReturnRender()
+    {
+        if (Player.CacheInfo is { Rendering: false, Complete: false } && TryStartPrerender().Failure is string failure)
+            throw new InvalidOperationException($"PCM cache not started: {failure}");
     }
 
     private bool IsDifferent(SidPlaybackSettings other) => ConfigOptions.Difference(Player.Settings, other).Length > 0;
@@ -132,6 +169,8 @@ internal sealed partial class PlayerSession
         CompareInfo info = HasTune ? Player.CompareInfo : new CompareInfo(false, false, false, false, default, 0, null, string.Empty);
         if (!info.Active)
         {
+            _replaceAfterSwitch = null;
+            _endAfterSwitch = false;
             _compareTarget = null;
             return null;
         }
@@ -140,7 +179,29 @@ internal sealed partial class PlayerSession
             _compareTarget = null;
             throw new InvalidOperationException($"The other settings could not be rendered: {info.LastError}");
         }
+        // Avoid a native switch request, gain calculation and status text on
+        // every UI tick while the target cannot possibly reach the cursor.
+        // Once it can, the bridge checks the exact sample and fade reserve.
+        if (target && info.Rendering && info.Rendered < Player.CurrentTime)
+            return null;
+        if (!target && Player.CacheInfo is { Rendering: true, Complete: false } a && a.Rendered < Player.CurrentTime)
+            return null;
         string message = SelectCompared(target);
+        if (_replaceAfterSwitch is SidPlaybackSettings draft && _compareTarget is null)
+        {
+            _replaceAfterSwitch = null;
+            if (!Player.CompareInfo.HeardOther)
+            {
+                Player.EndCompare();
+                return CompareWith(draft);
+            }
+        }
+        if (_endAfterSwitch && _compareTarget is null)
+        {
+            _endAfterSwitch = false;
+            if (!Player.CompareInfo.HeardOther)
+                return EndCompare();
+        }
         return _compareTarget is null ? message : null;
     }
 

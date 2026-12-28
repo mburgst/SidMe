@@ -54,6 +54,8 @@ internal static class CacheChecks
             player.StartCacheRender(TimeSpan.FromMilliseconds(1005), wav);
             AudioCacheInfo info = Fixtures.WaitWhileRendering(player, TimeSpan.FromSeconds(60));
             const int frames = 44_100 * 1005 / 1000;
+            player.SeekCache(TimeSpan.FromMilliseconds(1005));
+            player.SetCachePlayback(true);
             using var reader = new BinaryReader(File.OpenRead(wav));
             reader.BaseStream.Position = 32;
             ushort align = reader.ReadUInt16();
@@ -62,8 +64,53 @@ internal static class CacheChecks
             Console.WriteLine($"          {info.RenderedSamples} samples, {bytes} bytes, {align} bytes per frame");
             return info.Complete && info.LastResult == 0 && info.RenderedSamples == frames * 2
                 && info.TotalSamples == info.RenderedSamples && align == 4 && bytes == frames * align
+                && info.Rendered == info.Total && player.CurrentTime == TimeSpan.FromMilliseconds(1005)
                 && reader.BaseStream.Length == 44 + bytes;
         }, "44,320 complete frames, 177,280 data bytes, no dangling channel");
+
+        r.Check("a sub-second render exports the requested duration", () =>
+        {
+            using var player = new SidPlayer(env.Roms);
+            string file = Path.Combine(env.Scratch, "half-second.sid");
+            string wav = Path.ChangeExtension(file, ".wav");
+            File.WriteAllBytes(file, Fixtures.SilentPsid());
+            player.LoadSidFile(file);
+            player.StartCacheRender(TimeSpan.FromMilliseconds(500), wav);
+            var info = Fixtures.WaitWhileRendering(player, TimeSpan.FromSeconds(15));
+            return info.Complete && info.Total == TimeSpan.FromMilliseconds(500) && info.Rendered == info.Total
+                && info.RenderedSamples == 48_000 && new FileInfo(wav).Length == 44 + 96_000;
+        }, "half a second at 48 kHz stereo in both the cache and the file");
+
+        r.Check("exporting a cancelled partial cache preserves the cursor and produces one complete waveform", () =>
+        {
+            using var player = new SidPlayer(env.Roms);
+            string file = Path.Combine(env.Scratch, "resume.sid");
+            string wav = Path.ChangeExtension(file, ".wav");
+            string reference = Path.Combine(env.Scratch, "whole.wav");
+            File.WriteAllBytes(file, Fixtures.ThreeVoicePsid());
+            player.LoadSidFile(file);
+            var duration = TimeSpan.FromSeconds(8);
+            player.StartCacheRender(duration, null);
+            if (!SpinWait.SpinUntil(() => player.CacheInfo.Rendered.TotalSeconds >= 1, TimeSpan.FromSeconds(30)))
+                return false;
+            player.SeekCache(TimeSpan.FromMilliseconds(500));
+            player.SetCachePlayback(true);
+            player.CancelCacheRender();
+            var partial = player.CacheInfo;
+            if (partial.Complete)
+                CheckRunner.Skip("the worker completed before it could be cancelled");
+            player.StartCacheRender(duration, wav);
+            var resumed = player.CacheInfo;
+            if (!resumed.PlayingFromCache || resumed.Position != TimeSpan.FromMilliseconds(500)
+                || resumed.RenderedSamples < partial.RenderedSamples
+                || !Fixtures.WaitWhileRendering(player, TimeSpan.FromSeconds(60)).Complete)
+                return false;
+            // Change the length first so the reference cannot reuse this cache.
+            player.StartCacheRender(TimeSpan.FromSeconds(1), null);
+            player.StartCacheRender(duration, reference);
+            return Fixtures.WaitWhileRendering(player, TimeSpan.FromSeconds(60)).Complete
+                && File.ReadAllBytes(wav).AsSpan().SequenceEqual(File.ReadAllBytes(reference));
+        }, "same samples as a fresh uninterrupted render, without duplicating the prefix");
 
         r.Check("two players can export to the same WAV without sharing a temporary file", () =>
         {
@@ -454,13 +501,16 @@ internal static class CacheChecks
             }
 
             VoiceSet all = session.Voices, none = all with { Muted = 0xF };
+            var warm = player.AudioDebug;
             session.SetVoices(none);
             double first = Until(silent: true);
             session.SetVoices(all);
             double second = Until(silent: false);
+            var unmuted = player.AudioDebug;
 
             if (!Fixtures.WaitWhileRendering(player, TimeSpan.FromSeconds(60)).Complete)
                 return false;
+            var live = player.AudioDebug;
             session.Seek(TimeSpan.FromSeconds(5) - player.CurrentTime);
             TimeSpan before = player.CurrentTime;
             // Two changes at once: the second must not cut off what plays.
@@ -469,8 +519,11 @@ internal static class CacheChecks
             bool playsOn = player.IsPlaying && player.CacheInfo.PlayingFromCache && player.AudioDebug.OutputPeak >= 0 && player.CurrentTime >= before;
             double cached = Until(silent: true);
             TimeSpan after = player.CurrentTime;
-            Console.WriteLine($"          live {first:0.00} s and {second:0.00} s, cache {cached:0.00} s; clock {before.TotalSeconds:0.0} to {after.TotalSeconds:0.0} s, {player.AudioDebug.Underruns} underruns");
+            var pcm = player.AudioDebug;
+            Console.WriteLine($"          live {first:0.00} s and {second:0.00} s, cache {cached:0.00} s; clock {before.TotalSeconds:0.0} to {after.TotalSeconds:0.0} s");
+            Console.WriteLine($"          underruns: warmup {warm.Underruns}, mute +{unmuted.Underruns - warm.Underruns}, prerender +{live.Underruns - unmuted.Underruns}, PCM +{pcm.Underruns - live.Underruns}");
             return first < 3 && second < 2 && cached < 30 && playsOn && player.IsPlaying && player.CacheInfo.PlayingFromCache
+                && live.CallbackCount > warm.CallbackCount && (!env.RealtimeAudio || pcm.Underruns == warm.Underruns)
                 && after >= before && after < before + TimeSpan.FromSeconds(cached + 2);
         }, "the level falls and returns, and the cache's clock runs on from the same place");
 

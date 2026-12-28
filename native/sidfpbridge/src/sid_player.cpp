@@ -429,12 +429,20 @@ namespace sidfp::detail
         job.settings = effectiveSettings();
         job.subtune = currentSubtune_;
         job.mutedVoices = mutedVoices_;
+        // Both workers are joined before their player or its ring goes away.
+        // Leave the live producer room to refill before the first underrun.
+        job.liveRunningLow = [this]
+        {
+            return playing_.load(std::memory_order_acquire) && heardCache() == nullptr
+                && !liveExhausted_.load(std::memory_order_acquire)
+                && pcmRing_.available() < PcmPrimeSamples;
+        };
         return job;
     }
 
     bool SidFpPlayer::setRenderLength(CacheRenderJob& job, uint32_t targetMs) const
     {
-        if (targetMs < 1000)
+        if (targetMs == 0)
             targetMs = 180000;
         // Clamp upwards too. targetMs is uint32, so an unclamped value asks for
         // roughly 800 GB of int16 samples and thrashes the machine until the
@@ -651,7 +659,7 @@ namespace sidfp::detail
             return 0;
 
         double db = 0.0;
-        const bool measured = other_.louderThan(cache_, db);
+        const bool measured = measureDifference(db);
         const int result = switchTo(other ? other_ : cache_, attenuation(-db), attenuation(db),
             true, format_.msToSamples(250), other ? "The render with the other settings" : "The PCM cache");
         if (result == 0)
@@ -660,6 +668,23 @@ namespace sidfp::detail
             lastGainSteps_ = 0;
         }
         return result;
+    }
+
+    // Both renderers only append within a generation. Repeated polls of the
+    // same common prefix therefore need neither copies nor a fresh LUFS pass.
+    bool SidFpPlayer::measureDifference(double& db)
+    {
+        const auto a = cache_.extent();
+        const auto b = other_.extent();
+        const size_t common = std::min(a.loudnessSteps, b.loudnessSteps);
+        if (a.generation != difference_.a || b.generation != difference_.b || common != difference_.steps)
+        {
+            Difference next{a.generation, b.generation, common, false, 0.0};
+            next.measured = other_.louderThan(cache_, common, next.db);
+            difference_ = next;
+        }
+        db = difference_.db;
+        return difference_.measured;
     }
 
     void SidFpPlayer::matchPendingGain()
@@ -674,7 +699,7 @@ namespace sidfp::detail
 
         lastGainSteps_ = steps;
         double db = 0.0;
-        if (other_.louderThan(cache_, db))
+        if (measureDifference(db))
         {
             cache_.setGain(attenuation(-db));
             other_.setGain(attenuation(db));
@@ -728,7 +753,7 @@ namespace sidfp::detail
         std::memcpy(target->lastError, render.lastError, sizeof(target->lastError));
 
         double db = 0.0;
-        target->measured = other_.louderThan(cache_, db) ? 1 : 0;
+        target->measured = measureDifference(db) ? 1 : 0;
         target->differenceDb = static_cast<float>(db);
         return 0;
     }
@@ -1010,13 +1035,16 @@ namespace sidfp::detail
                         && !liveExhausted_.load(std::memory_order_acquire)
                         && tune_ && tuneLoaded_;
 
-                    if (voicesTouched_)
+                    if (wanted && voicesTouched_)
                     {
                         const uint64_t underruns = underrunCount_.load(std::memory_order_acquire);
-                        if (underruns != voiceUnderruns_)
+                        const size_t available = pcmRing_.available();
+                        // Increase the reserve on a near miss too, while there
+                        // is still enough live audio to cover the next block.
+                        if (underruns != voiceUnderruns_ || available < PcmPrimeSamples / 2)
                             voiceLead_ = std::min(voiceLead_ * 2, pcmRing_.capacity());
                         voiceUnderruns_ = underruns;
-                        leadReached = pcmRing_.available() >= voiceLead_;
+                        leadReached = available >= voiceLead_;
                     }
                     if (wanted && !leadReached && pcmRing_.space() >= PcmChunkHeadroom)
                     {
@@ -1106,8 +1134,11 @@ namespace sidfp::detail
             // them, for about 0.15 s on an idle machine and up to a second on a
             // busy one. With the device a good half second ahead, a pause between
             // chunks costs nothing and lets them in.
-            else if (pcmRing_.available() >= PcmYieldLead || callersWaiting_.load(std::memory_order_acquire) > 0)
+            else if (pcmRing_.available() >= PcmYieldLead || (callersWaiting_.load(std::memory_order_acquire) > 0
+                && pcmRing_.available() >= PcmPrimeSamples))
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            else if (callersWaiting_.load(std::memory_order_acquire) > 0)
+                std::this_thread::yield();
         }
     }
 

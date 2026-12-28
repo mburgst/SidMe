@@ -85,6 +85,7 @@ internal static class MeasureChecks
             return m is { IsCalled: true, AverageCycles: 21, MostCycles: 21, InitCycles: 9, InitReturns: true, StackBytes: 2, DataBytes: 64 }
                 && Math.Abs(m.CallsPerSecond - 50.12) < 0.1
                 && m.ZeroPage.SequenceEqual([(0xFB, 0xFB)]) && m.Written.SequenceEqual([(0x2000, 0x2000)])
+                && !TechnicalTerm.Parse("free:$fb")!.Matches!(TuneFacts.Parse(tune)!)
                 && m.DataUsed == 3 + 11 + 1 && m.Sids is [SidUse { Voices.Count: 1, Filtered.Count: 0 }]
                 && m.Deviations is [string outside] && outside.Contains("$2000", StringComparison.Ordinal);
         }, "21 cycles a call at 50.1 Hz, $FB, $2000 against a header that says nothing outside, voice 2 without a filter");
@@ -137,6 +138,117 @@ internal static class MeasureChecks
                 && off.CallsPerSecond == 0 && off.Sids[0].Writes == 0;
         }, "one call per frame with SID writes on both standards until the tune chooses an unreachable line");
 
+        r.Check("a low-byte raster change starts with the correct ninth bit for the file format", () =>
+        {
+            foreach (byte clock in new byte[] { 4, 8 })
+            {
+                byte[] tune = Fixtures.SilentPsid();
+                tune[0x0C] = tune[0x0D] = 0;
+                tune[0x77] = clock;
+                byte[] code =
+                [
+                    0xA9, 0x10, 0x8D, 0x14, 0x03, 0xA9, 0x10, 0x8D, 0x15, 0x03,  // IRQ at $1010
+                    0xA9, 100, 0x8D, 0x12, 0xD0, 0x60,                             // write only $D012, RTS
+                    0xA9, 0x11, 0x8D, 0x04, 0xD4, 0x0E, 0x19, 0xD0, 0x4C, 0x31, 0xEA,
+                ];
+                code.CopyTo(tune, 0x7C);
+                TimeSpan length = TimeSpan.FromSeconds(2);
+                TuneMeasurement low = TuneMeter.Measure(tune, 1, length);
+                TuneMeasurement high = TuneMeter.Measure(tune, 1, length, onFrame: m => m.Write(0xD011, 0x9B));
+                if (Math.Abs(low.CallsPerSecond - (clock == 4 ? 50.12 : 59.83)) > 0.1 || low.Sids[0].Writes < 100
+                    || high.CallsPerSecond != 0 || high.Sids[0].Writes != 0)
+                    return false;
+            }
+
+            var rsid = new Machine(ntsc: false, rsid: true);
+            if ((rsid.Read(0xD01A) & 1) != 0)
+                return false;
+            rsid.EnableRasterInterrupt();
+            rsid.Call(0x1000, 0, interruptsOff: true);
+            rsid.Write(0x1000, 0x60);
+            long compare = 0x137 * rsid.CyclesPerLine;
+            while (rsid.Cycles < compare - 1)
+                rsid.Step(compare - 1);
+            bool quiet = (rsid.Read(0xD019) & 1) == 0;
+            rsid.Step(compare);
+            return quiet && (rsid.Read(0xD019) & 1) == 1;
+        }, "line 100 on PAL and NTSC, no IRQ at line 356, RSID initially disabled at line 311");
+
+        r.Check("the speed word repeats only for PSID v1 and PlaySID-specific tunes", () =>
+        {
+            foreach ((int version, bool playSid) in new[] { (1, false), (2, true), (5, true), (2, false), (5, false) })
+            {
+                byte[] tune = Fixtures.Psid(65, 1, 0x1000, payload: 64, version: (ushort)version);
+                tune[0x15] = 1;   // CIA on the first song
+                tune[0x7C] = tune[0x7F] = 0x60;
+                if (version == 1)
+                {
+                    tune[7] = 0x76;
+                    tune = [.. tune[..0x76], .. tune[0x7C..]];
+                }
+                else
+                    tune[0x77] = (byte)(playSid ? 6 : 4);
+                bool repeats = version == 1 || playSid;
+                SidHeader header = SidHeader.Parse(tune)!;
+                string timing = header.DescribeTiming(65);
+                TuneMeasurement m = TuneMeter.Measure(tune, 33, TimeSpan.FromSeconds(2));
+                if (!timing.StartsWith(repeats ? "CIA timer: 1, 33, 65;" : "CIA timer: 1;", StringComparison.Ordinal)
+                    || Math.Abs(m.CallsPerSecond - (repeats ? 60 : 50.12)) > 0.1)
+                    return false;
+                tune[0x15] = 0;
+                tune[0x12] = 0x80;    // CIA on the 32nd song
+                header = SidHeader.Parse(tune)!;
+                if (!header.UsesTimer(32) || header.UsesTimer(33) == repeats || !header.UsesTimer(64))
+                    return false;
+            }
+            return true;
+        }, "song 33 takes bit zero for PlaySID and bit 31 for ordinary PSIDs in both the text and the meter");
+
+        r.Check("the data sheet does not allocate on every register write", () =>
+        {
+            byte[] tune = Fixtures.ThreeVoicePsid();
+            TimeSpan length = TimeSpan.FromMinutes(3);
+            TuneMeasurement warm = TuneMeter.Measure(tune, 1, length);
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            TuneMeasurement measured = TuneMeter.Measure(tune, 1, length);
+            long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+            Console.WriteLine($"          {measured.Sids[0].Writes:N0} writes, {bytes:N0} bytes");
+            return bytes < 256 * 1024 && measured.Sids[0].Writes > 27_000 && measured.Rows().SequenceEqual(warm.Rows());
+        }, "the same rows for three minutes with over 27,000 writes in less than 256 KiB");
+
+        r.Check("a cancelled measurement stops before init or during a non-returning routine", () =>
+        {
+            // Cancel on the first I/O write. Verify the cycle count rather than relying on wall time.
+            foreach (int offset in new[] { -1, 0, 3 })
+            {
+                using var cancel = new CancellationTokenSource();
+                byte[] tune = Fixtures.SilentPsid();
+                if (offset < 0)
+                    cancel.Cancel();
+                else
+                {
+                    byte[] loop = [0x8D, 0x18, 0xD4, 0x4C, (byte)offset, 0x10]; // STA $D418, JMP back
+                    loop.CopyTo(tune, 0x7C + offset);
+                }
+                Machine? seen = null;
+                try
+                {
+                    TuneMeter.Measure(tune, 1, TimeSpan.FromSeconds(1), cancel.Token, m =>
+                    {
+                        seen = m;
+                        m.OnIoWrite = (_, _) => cancel.Cancel();
+                    });
+                    return false;
+                }
+                catch (OperationCanceledException ex) when (ex.CancellationToken == cancel.Token)
+                {
+                    if (offset < 0 ? seen is not null : seen is not { Cycles: > 0 and < 32_768 })
+                        return false;
+                }
+            }
+            return true;
+        }, "an already cancelled job never starts and a loop in init or play stops within 32,768 cycles");
+
         r.Check("the technical words of the search find by address, size, chip, clock, free memory and routine", () =>
         {
             static byte[] Tune(ushort load, int size, byte flags, byte freeStart = 0, byte freePages = 0)
@@ -157,6 +269,8 @@ internal static class MeasureChecks
                 ("load:$1000", "a"), ("load:$8000-$cfff", "bc"), ("load:>=0xc000", "b"), ("size:<4k", "a"), ("size:<=4k", "ac"), ("size:$1000", "c"), ("size:>1.5k", "abc"),
                 ("chip:6581", "a"), ("chip:8580", "b"), ("CHIP:both", "c"), ("clock:pal", "a"), ("clock:ntsc", "b"),
                 ("free:$0400-$0fff", "ab"), ("free:$1000-$13ff", "b"), ("free:$2000-$2fff", "a"), ("songs:>9", "a"), ("sids:2", ""), ("format:psid", "abc"), ("format:rsid", ""),
+                ("free:$03ff-$0400", ""), ("free:$9fff", "a"), ("free:$9fff-$c000", ""), ("free:$a000", ""), ("free:$c000-$cfff", "a"),
+                ("free:$cfff-$d000", ""), ("free:$d400", ""), ("free:$ffff", ""),
                 ("speed:vbi", "abc"), ("routine:none", "abc"), ("routine:goattracker", ""), ("size:<8k chip:8580", ""), ("bb size:>4k", "b"),
                 ("size:", "abc"), ("size:<", "abc"), ("load:$zz", "abc"),
             ];
@@ -179,6 +293,45 @@ internal static class MeasureChecks
             return ok && help && note.StartsWith("size: takes", StringComparison.Ordinal) && none.Length == 0;
         }, "every query finds its tunes, from the files and from the cache; an unfinished word is passed over with a note; the examples in the help are valid");
 
+        r.Check("a PSID relocation range crossing BASIC ROM leaves usable RAM on both sides", () =>
+        {
+            byte[] tune = Fixtures.Psid(1, 1, 0x1000, payload: 0x1BC7);
+            tune[0x78] = 0x2C;
+            tune[0x79] = 0xA4;    // $2C00-$CFFF
+            SidHeader header = SidHeader.Parse(tune)!;
+            TuneFacts facts = TuneFacts.Parse(tune)!;
+            bool Matches(string query) => TechnicalTerm.Parse(query)!.Matches!(facts);
+            return header.FreeRange is (0x2C00, 0xCFFF)
+                && header.DescribeFree().Contains("$2C00-$9FFF and $C000-$CFFF", StringComparison.Ordinal)
+                && Matches("free:$2c00-$9fff") && Matches("free:$c000-$cfff")
+                && !Matches("free:$2bff-$2c00") && !Matches("free:$a000") && !Matches("free:$bfff")
+                && !Matches("free:$9fff-$c000") && !Matches("free:$2c00-$cfff") && !Matches("free:$cfff-$d000");
+        }, "both driver ranges match individually, the ROM and requests that cross it do not");
+
+        r.Check("BASIC keeps init zero, including in the old search cache", () =>
+        {
+            byte[] psid = Fixtures.SilentPsid();
+            psid[0x0A] = psid[0x0B] = 0;
+            (string root, _) = Fixtures.ShortTuneCollection(env.Scratch, "basic-init", ["Basic.sid", "Asm.sid"], 1, "0:30",
+                i => i == 0 ? [.. Fixtures.BasicRsid(), .. new byte[32]] : psid);
+            string db = Path.Combine(root, "DOCUMENTS", "Songlengths.md5"), cache = Path.Combine(root, "index.bin");
+            static bool Correct(TuneIndex index) =>
+                index.Find("format:basic init:0", 2).Shown is [{ Facts: { Load: 0x0801, Init: 0 } }]
+                && index.Find("format:basic init:$0801", 2).Total == 0 && index.Find("format:psid init:$1000", 2).Total == 1;
+            TuneIndex index = TuneIndex.Load(root, db, null, null, default, cache);
+            if (!Correct(index))
+                return false;
+
+            // Write the erroneous value recorded by 1.5.2. The title proves
+            // the next load actually reads that entry rather than rebuilding.
+            Dictionary<string, FoundTune> known = index.Find("", 2).Shown.ToDictionary(t => t.Path);
+            FoundTune basic = known.Values.Single(t => t.Facts!.IsBasic);
+            known[basic.Path] = basic with { Title = "Cached", Facts = basic.Facts! with { Init = 0x0801 } };
+            TuneIndex.Save(root, db, known, cache);
+            TuneIndex loaded = TuneIndex.Load(root, db, null, null, default, cache);
+            return Correct(loaded) && loaded.Find("format:basic", 1).Shown[0].Title == "Cached";
+        }, "BASIC runs without an init routine and a PSID with init zero starts at its load address");
+
         r.Check("a real play routine is found by the name on its info page", () =>
         {
             if (Fixtures.FindTune() is not string file || Players.MusicRoutines.IdentifyFile(file) is not Players.MusicRoutine routine)
@@ -194,6 +347,35 @@ internal static class MeasureChecks
 
         if (!r.Section("Data sheet in the player", Needs.Player))
             return;
+
+        r.Check("technical facts use libsidplayfp's effective song count and play address", () =>
+        {
+            using var player = new SidPlayer(env.Roms);
+            foreach (int songs in new[] { 0, 1, 257 })
+            {
+                byte[] tune = Fixtures.SilentPsid(songs);
+                tune[0x15] = 1;
+                if (songs == 1)
+                    tune[0x0C] = tune[0x0D] = 0xFF;    // historical sentinel for no play routine
+                string path = Path.Combine(env.Scratch, $"effective-{songs}.sid");
+                File.WriteAllBytes(path, tune);
+                player.LoadSidFile(path, 1);
+                SidTuneInfo info = player.CurrentInfo;
+                TuneFacts facts = TuneFacts.Parse(tune)!;
+                if (facts.Songs != info.Songs || facts.Play != info.PlayAddress || facts.Init != info.InitAddress
+                    || !TechnicalTerm.Parse($"songs:{info.Songs}")!.Matches!(facts))
+                    return false;
+                if (songs == 1 && (!TechnicalTerm.Parse("play:0")!.Matches!(facts) || TuneMeter.Measure(tune, 1, TimeSpan.Zero).IsCalled))
+                    return false;
+                if (songs == 0 && (!TechnicalTerm.Parse("speed:vbi")!.Matches!(facts) || SidHeader.Parse(tune)!.UsesTimer(1)))
+                    return false;
+            }
+            // In v5 the physical length table still has one slot per declared song.
+            byte[] oversized = Fixtures.SilentPsid(257);
+            oversized[5] = 5;
+            oversized[0x76] = 4;
+            return TuneFacts.Parse([.. oversized, .. new byte[257 * 4]]) is { Songs: 256, Size: 64 };
+        }, "0 and 257 become 1 and 256, $FFFF means play address zero, and v5 lengths stay outside the program");
 
         r.Check("the search and data sheet load the same v5 program as libsidplayfp with either form of load address", () =>
         {

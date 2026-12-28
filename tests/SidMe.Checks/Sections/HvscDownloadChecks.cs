@@ -118,6 +118,35 @@ internal static class HvscDownloadChecks
                 && HvscRelease.Installed(root) == 86;
         }, "Same untouched, Changed and New written, Gone gone with its folder, Edited and Mine kept, respelt.sid now Respelt.sid");
 
+        r.Check("case-only renames work in a partial collection without a MUSICIANS folder", () =>
+        {
+            byte[] sid = Fixtures.SilentPsid(1);
+            byte[] Catalogue(string name) => Encoding.Latin1.GetBytes(
+                $"[Database]\n; /DEMOS/A/{name}.sid\n{Convert.ToHexStringLower(MD5.HashData(sid))}=0:00.125\n");
+            foreach (string state in new[] { "same", "missing", "already-renamed", "changed" })
+            {
+                string root = Path.Combine(folder, "case", state);
+                Put(root, "DOCUMENTS/HVSC.txt", "Release 85"u8.ToArray());
+                Put(root, "DOCUMENTS/Songlengths.md5", Catalogue("demo"));
+                if (state != "missing")
+                    Put(root, state == "already-renamed" ? "DEMOS/A/Demo.sid" : "DEMOS/A/demo.sid",
+                        state == "changed" ? Fixtures.SilentPsid(2) : sid);
+                bool separate = state == "changed" && !File.Exists(Path.Combine(root, "DEMOS/A/Demo.sid"));
+                new HvscInstaller(root).Install(file =>
+                {
+                    file("C64Music/DEMOS/A/Demo.sid", sid);
+                    file("C64Music/DOCUMENTS/HVSC.txt", "Release 86"u8);
+                    file("C64Music/DOCUMENTS/Songlengths.md5", Catalogue("Demo"));
+                }, default, expectedVersion: 86);
+                string[] files = [.. Directory.GetFiles(Path.Combine(root, "DEMOS/A"))];
+                if (HvscRelease.Installed(root) != 86 || files.Length != (separate ? 2 : 1)
+                    || !files.Any(file => Path.GetFileName(file) == "Demo.sid" && File.ReadAllBytes(file).SequenceEqual(sid))
+                    || (separate && !File.ReadAllBytes(Path.Combine(root, "DEMOS/A/demo.sid")).SequenceEqual(Fixtures.SilentPsid(2))))
+                    return false;
+            }
+            return true;
+        }, "the delivered Demo.sid exists, and a local edit under a distinct path is kept");
+
         r.Check("an update restores a same-size local change and indexes the bytes it installed", () =>
         {
             string root = Path.Combine(folder, "repair", "C64Music");
@@ -174,7 +203,10 @@ internal static class HvscDownloadChecks
                         File.ReadAllBytes(Path.Combine(root, "MUSICIANS/A", name)).SequenceEqual(old));
             }
 
-            return Unchanged([]) && Unchanged(SongLengths())
+            bool BadLengths(string values) =>
+                Unchanged(Encoding.Latin1.GetBytes(Encoding.Latin1.GetString(valid).Replace("=1:00", "=" + values)));
+            return new[] { "oops", "   ", "0:00", "1:60", "1:10 1:02.1234", "0:20.1 oops", "9999999999999999:15" }.All(BadLengths)
+                && Unchanged([]) && Unchanged(SongLengths())
                 && Unchanged(SongLengths(("A/Change.sid", replacement), ("B/New.sid", replacement)))
                 && Unchanged(SongLengths(("A/Keep.sid", old), ("A/Change.sid", old), ("B/New.sid", replacement)))
                 && Unchanged(SongLengths(("A/Keep.sid", old), ("A/Change.sid", replacement), ("B/Other.sid", replacement)))
@@ -283,6 +315,57 @@ internal static class HvscDownloadChecks
                 && File.Exists(Path.Combine(place, "C64Music", "MUSICIANS", "X", "New.sid"))
                 && Directory.GetFiles(AppConfigStore.ConfigDirectory, "hvsc-download*").Length == 0;
         }, "the root is set, the tunes are there and in the search index already, the archive is gone, and the second time there is nothing to do");
+
+        r.Check("a completed download respects a later manual selection, including clearing the folder", () =>
+        {
+            string other = Directory.CreateDirectory(Path.Combine(folder, "other")).FullName;
+            foreach (string? choice in new string?[] { other, "", null })
+            {
+                using var session = Session(env, new Site(Archive));
+                string place = Directory.CreateDirectory(Path.Combine(folder, Path.GetRandomFileName())).FullName;
+                session.UpdateHvsc(place);
+                session.SetHvscRoot(choice);
+                string result = Await(session);
+                string installed = Path.Combine(place, "C64Music");
+                string? expected = choice is null ? installed : choice == "" ? null : choice;
+                if (!result.StartsWith("HVSC 86 is in", StringComparison.Ordinal) || session.Views.Root != expected
+                    || AppConfigStore.Load().Config.HvscRootFolder != expected
+                    || HvscRelease.Installed(installed) != 86)
+                    return false;
+            }
+            return true;
+        }, "the archive lands in A, B or the cleared selection stays active, cancelling the picker still selects A");
+
+        r.Check("the session discards old searches and can rebuild an unchanged catalogue on demand", () =>
+        {
+            (string root, string[] tunes) = Fixtures.ShortTuneCollection(folder, "reselect", ["One.sid"], 1, "0:30");
+            using var session = Session(env, new Site(Archive));
+            HvscSearch Search()
+            {
+                HvscSearch search = session.Search!;
+                search.Prepare().GetAwaiter().GetResult();
+                return search;
+            }
+            session.SetHvscRoot(root);
+            HvscSearch first = Search();
+            session.SetHvscRoot(null);
+            if (first.Count != 1 || first != session.Search)
+                return false;
+            session.SetHvscRoot("");
+            if (session.Search is not null)
+                return false;
+            Fixtures.ShortTuneCollection(folder, "reselect", ["One.sid", "Two.sid"], 1, "0:30");
+            session.SetHvscRoot(root);
+            HvscSearch second = Search();
+            if (first == second || second.Count != 2)
+                return false;
+            byte[] edited = File.ReadAllBytes(tunes[0]);
+            "Repaired"u8.CopyTo(edited.AsSpan(0x16));
+            File.WriteAllBytes(tunes[0], edited);
+            session.SetHvscRoot(root);
+            HvscSearch third = Search();
+            return second != third && third.Find("title:repaired", 10).Total == 1;
+        }, "cancelling keeps the search, clearing resets it, reselecting picks up a same-size title edit");
 
         r.Check("a download that fails or is cancelled says so and leaves no archive", () =>
         {

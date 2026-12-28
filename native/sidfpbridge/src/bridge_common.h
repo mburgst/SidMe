@@ -45,8 +45,10 @@ namespace sidfp::detail
 
     // How far ahead the engine runs once voices have been muted for a tune: a
     // change is heard only when what was rendered before it has played out, more
-    // than a second with the ring full. As much as playback starts with.
-    constexpr size_t PcmVoiceLead = PcmPrimeSamples;
+    // than a second with the ring full. A quarter second was too short on
+    // busy machines even with the background render stopped. Keep half a
+    // second at 48 kHz stereo, increasing it under pressure.
+    constexpr size_t PcmVoiceLead = 2 * PcmPrimeSamples;
 
     // How long a comparison takes to fade from one setting to the other.
     constexpr uint32_t SwitchFadeMs = 10;

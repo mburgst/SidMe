@@ -1,3 +1,5 @@
+using System.Numerics;
+
 namespace SidMe.Model;
 
 /// <summary>One voice of a tune: chip and voice from 0; voice 3 is the samples played through the volume register.</summary>
@@ -27,6 +29,15 @@ public readonly record struct VoiceSet(int Chips, uint Muted)
     }
 
     private uint All => Chips <= 0 ? 0 : (1u << (Chips * Voice.PerChip)) - 1;
+
+    /// <summary>Keep the remaining mutes, but release a solo whose chip was removed.</summary>
+    internal VoiceSet WithChips(int chips)
+    {
+        var installed = new VoiceSet(chips, 0);
+        uint muted = Muted & installed.All;
+        bool lostSolo = muted == installed.All && BitOperations.IsPow2(All & ~Muted);
+        return installed with { Muted = lostSolo ? 0 : muted };
+    }
 
     public bool IsMuted(Voice voice) => (Muted & voice.Bit) != 0;
 

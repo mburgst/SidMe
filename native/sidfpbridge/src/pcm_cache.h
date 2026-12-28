@@ -5,6 +5,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -28,6 +29,7 @@ namespace sidfp::detail
         uint32_t targetMs = 0;
         uint64_t totalSamples = 0;
         std::string wavPath;   // empty: render to memory only
+        std::function<bool()> liveRunningLow;
     };
 
     class PcmCache
@@ -67,8 +69,8 @@ namespace sidfp::detail
 
         bool hasSamples() const;
 
-        /// Moves the playback cursor, clamped to what has been rendered. False when
-        /// the cache is empty.
+        /// A voice change retains the seek range of the preceding render even
+        /// after its mix is retired. The new mix may need time to reach it.
         bool seekMs(uint32_t positionMs);
 
         void rewind();
@@ -101,6 +103,7 @@ namespace sidfp::detail
             uint64_t target;
             bool growing;
             size_t loudnessSteps;
+            uint64_t generation;
         };
         Extent extent() const;
 
@@ -127,7 +130,7 @@ namespace sidfp::detail
 
         /// How much louder than <paramref name="other"/> this render is, in dB, over the
         /// stretch that both have. False while there is nothing to compare.
-        bool louderThan(const PcmCache& other, double& db) const;
+        bool louderThan(const PcmCache& other, size_t common, double& db) const;
 
     private:
         /// What the samples in a complete cache were rendered from. Guarded by
@@ -142,14 +145,10 @@ namespace sidfp::detail
         };
 
         bool sameSource(const CacheRenderJob& job) const;
-        bool sameButVoices(const CacheRenderJob& job) const;
+        bool sameTune(const CacheRenderJob& job) const;
         /// Whether the new render may take over from previous_. Caller holds mutex_.
         bool caughtUp() const;
-        /// A forward seek can put the cursor ahead of the new render again.
-        /// Keep the previous samples available until all of their range is
-        /// covered. Caller holds mutex_.
-        bool usingPrevious() const { return playPrevious_ && previous_.size() > samples_.size() && !caughtUp(); }
-        const std::vector<int16_t>& active() const { return usingPrevious() ? previous_ : samples_; }
+        const std::vector<int16_t>& active() const { return playPrevious_ ? previous_ : samples_; }
         bool startExport(CacheRenderJob job);
         bool spawn(void (PcmCache::*body)(CacheRenderJob), CacheRenderJob job);
 
@@ -174,10 +173,12 @@ namespace sidfp::detail
         std::vector<int16_t> samples_;
         // The energy of every 100 ms of samples_, see LoudnessMeter.
         std::vector<float> steps_;
+        uint64_t generation_ = 0;
         // What plays while a render with other voices muted catches up with the
         // cursor, while playPrevious_ is set.
         std::vector<int16_t> previous_;
         bool playPrevious_ = false;
+        uint64_t seekLimit_ = 0;
         uint64_t cursor_ = 0;
         uint64_t targetSamples_ = 0;
         uint32_t targetMs_ = 0;

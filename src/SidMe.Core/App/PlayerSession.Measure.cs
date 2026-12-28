@@ -28,7 +28,7 @@ internal sealed partial class PlayerSession
             DropSheet();
             var cancel = new CancellationTokenSource();
             CancellationToken token = cancel.Token;
-            _sheet = new Sheet(file, info.CurrentSong, length, Task.Run(() => Measure(file, info.CurrentSong, length, token)), cancel);
+            _sheet = new Sheet(file, info.CurrentSong, length, Task.Run(() => Measure(file, info.CurrentSong, length, token), token), cancel);
         }
         return _sheet.Rows.IsCompletedSuccessfully ? _sheet.Rows.Result : Measuring;
     }
@@ -49,6 +49,7 @@ internal sealed partial class PlayerSession
     private void DropSheet()
     {
         _sheet?.Cancel.Cancel();
+        _sheet?.Cancel.Dispose();
         _sheet = null;
     }
 }

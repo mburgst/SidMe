@@ -45,6 +45,29 @@ internal static class CompareChecks
             return same && heard;
         }, "8 s rendered alone and beside another filter range are identical, and the two filters differ");
 
+        r.Check("a comparison at the same duration measures a new mix only against the matching generation", () =>
+        {
+            string tune = Path.Combine(env.Scratch, "compare-generation.sid");
+            File.WriteAllBytes(tune, Fixtures.FilteredPsid());
+            using var player = new SidPlayer(env.Roms);
+            player.ApplySettings(player.Settings with { ForceSidModel = true, PowerOnDelay = 1000 });
+            player.LoadSidFile(tune);
+            var duration = TimeSpan.FromSeconds(2);
+            player.StartCacheRender(duration, null);
+            player.StartCompare(player.Settings with { FilterEnabled = false }, duration);
+            if (!WaitFor(() => player.CacheInfo.Complete && player.CompareInfo.Complete)
+                || player.CompareInfo.DifferenceDb is not float filtered || Math.Abs(filtered) < 0.1)
+                return false;
+            if (Enumerable.Range(0, 100).Any(_ => player.CompareInfo.DifferenceDb != filtered))
+                return false;
+            player.StartCompare(player.Settings, duration);
+            if (!WaitFor(() => player.CompareInfo.Complete)
+                || player.CompareInfo.DifferenceDb is not float identical || Math.Abs(identical) >= 0.001)
+                return false;
+            player.StartCompare(player.Settings, TimeSpan.FromMilliseconds(399));
+            return WaitFor(() => player.CompareInfo.Complete) && player.CompareInfo.DifferenceDb is null;
+        }, "repeated polls agree, replacing B invalidates the previous result, and 399 ms cannot fill a 400 ms block");
+
         r.Check("the change to B and back keeps the position, and B's loudness is measured", () =>
         {
             string tune = Path.Combine(env.Scratch, "compare-voices.sid");
@@ -148,8 +171,40 @@ internal static class CompareChecks
             using var session = new PlayerSession(new SidPlayer(env.Roms), new AppConfiguration { AutoAdvance = false }, env.Roms);
             string none = session.ToggleCompare();
             session.LoadTune(tune);
+            // This session check also runs on machines that cannot emulate
+            // three engines faster than the device. Exercise a user's pause
+            // if a renderer falls behind. The six live handovers and their
+            // sample-clock tolerance are tested separately above.
+            bool Switched(bool other)
+            {
+                var elapsed = System.Diagnostics.Stopwatch.StartNew();
+                TimeSpan? paused = null;
+                bool selected = WaitFor(() =>
+                {
+                    session.Poll();
+                    var player = session.Player;
+                    var info = player.CompareInfo;
+                    if (info.HeardOther == other)
+                        return true;
+                    if (paused is null && elapsed.Elapsed >= TimeSpan.FromSeconds(2) && player.IsPlaying
+                        && (other ? info.Rendered : player.CacheInfo.Rendered) < player.CurrentTime)
+                    {
+                        session.TogglePlay();
+                        paused = player.CurrentTime;
+                        Console.WriteLine($"          paused at {paused} while {(other ? "B" : "A")} caught up");
+                    }
+                    return false;
+                });
+                if (paused is TimeSpan position)
+                {
+                    if (session.Player.IsPlaying || session.Player.CurrentTime != position)
+                        return false;
+                    session.TogglePlay();
+                }
+                return selected && session.Player.IsPlaying;
+            }
             string started = session.ToggleCompare();
-            if (!WaitFor(() => { session.Poll(); return session.Player.CompareInfo.HeardOther; }))
+            if (!Switched(true))
             {
                 Console.WriteLine($"          never got to B: {started}, at {session.Player.CurrentTime}, {session.Player.CompareInfo}, {session.Player.CacheInfo}");
                 return false;
@@ -157,8 +212,7 @@ internal static class CompareChecks
             string? note = session.CompareNote;
             string back = session.ToggleCompare();
             bool ownText = back.StartsWith("Hearing A", StringComparison.Ordinal) || back.StartsWith("A, your settings", StringComparison.Ordinal);
-            WaitFor(() => { session.Poll(); return !session.Player.CompareInfo.HeardOther; });
-            bool own = !session.Player.CompareInfo.HeardOther;
+            bool own = Switched(false);
 
             // Voices render both again; the comparison goes on.
             session.ToggleVoice(session.Voices.Voices.First());

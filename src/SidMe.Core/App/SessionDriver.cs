@@ -70,7 +70,11 @@ internal sealed class SessionDriver(PlayerSession session, StatusLine status) : 
         while (_pressed.TryDequeue(out MediaCommand command))
         {
             bool playing = session.Player.IsPlaying;
-            if (command == MediaCommand.Play && playing || command is MediaCommand.Pause or MediaCommand.Stop && !playing)
+            if (command == MediaCommand.Play && playing || command == MediaCommand.Pause && !playing)
+                continue;
+            // Stop also rewinds a paused tune and leaves cache playback.
+            if (command == MediaCommand.Stop && !playing &&
+                (!session.HasTune || session.Player.CurrentTime == TimeSpan.Zero && !session.Player.CacheInfo.PlayingFromCache))
                 continue;
             ran = true;
             Run(() => command switch

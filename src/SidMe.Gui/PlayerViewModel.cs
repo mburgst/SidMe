@@ -103,7 +103,7 @@ internal sealed class PlayerViewModel : ViewModel
     public void SetHvscRoot(string? folder)
     {
         Run(() => Session.SetHvscRoot(folder));
-        Library.HvscRootChanged();
+        Library.WatchHvsc();
     }
 
     /// <param name="folder">Where a new collection goes; null for the configured one.</param>
@@ -339,10 +339,10 @@ internal sealed class PlayerViewModel : ViewModel
 
         IsRendering = cache.Rendering;
         PlaysFromCache = cache.PlayingFromCache;
-        string? note = Session.CompareNote;
+        var (note, heardOther) = Session.ComparisonStatus();
         IsComparing = note is not null;
         CompareNote = note is null ? string.Empty : $"{char.ToUpperInvariant(note[0])}{note[1..]}";
-        Compare = note is null ? "Compare A/B" : Session.Player.CompareInfo.HeardOther ? "Back to A" : Session.IsComparePending ? "Stay with A" : "Go to B";
+        Compare = note is null ? "Compare A/B" : heardOther ? "Back to A" : Session.IsComparePending ? "Stay with A" : "Go to B";
         Source = cache.PlayingFromCache ? "PCM cache" : "Live emulation";
         Cache = "PCM cache: " + cache.ToShortString();
         Volume = Math.Round(Session.Volume * 100);

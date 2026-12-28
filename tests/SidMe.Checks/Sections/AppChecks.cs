@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.Json;
 using SidMe.App;
 using SidMe.Checks.Harness;
@@ -38,6 +39,53 @@ internal static class AppChecks
                 && beforePair == new string('x', 63) + "_song1_01234567.wav"
                 && !SongLengthDatabase.IsMd5("-") && !SongLengthDatabase.IsMd5("");
         }, "\"Some Tune_song2.wav\" without an MD5, \"Some Tune_song1_01234567.wav\" with one, subtune 0 counting as 1; a long name clipped to 64 units, short of a split surrogate pair");
+
+        r.Check("a three-SID excerpt keeps its full suffix within the UTF-8 filename limit", () =>
+        {
+            SidTuneInfo info = SidTuneInfo.Empty with { Md5 = "0123456789ABCDEF0123456789abcdef", CurrentSong = 256 };
+            const string suffix = "_song256_01234567_voices-1.2-1.3-1.s-2.1-2.2-2.3-2.s-3.1-3.2-3.3-3.s.wav";
+            string Name(string stem) => Path.GetFileName(CacheFiles.WavPathFor(stem + ".sid", info, env.Scratch, new VoiceSet(3, 1)));
+            string longest = Name(new string('界', 64));
+            string pair = Name(new string('界', 60) + "\U0001F3B5");
+            string fits = new string('界', 59) + "\U0001F3B5xx";
+            return Encoding.UTF8.GetByteCount(longest) == 255 && longest == new string('界', 61) + suffix
+                && pair == new string('界', 60) + suffix && Name(fits) == fits + suffix;
+        }, "keep song, hash and all eleven voice labels, and include a four-byte character only if it fits");
+
+        r.Check("manually selecting a tune takes it out of the shuffled round", () =>
+        {
+            foreach (int count in new[] { 3, 4 })
+            {
+                string[] files = ["A.sid", "B.sid", "C.sid", "D.sid"];
+                (_, string[] tunes) = Fixtures.ShortTuneCollection(env.Scratch, $"shuffle-pick-{count}", files[..count], 1, "0:01");
+                foreach (bool playlist in new[] { false, true })
+                for (int seed = 0; seed < 16; seed++)
+                {
+                    var queue = new PlayQueue(new AppConfiguration { PlayOrder = PlayOrders.ShuffleFolder }) { Dice = new Random(seed) };
+                    if (playlist)
+                        queue.SetPlaylist(tunes);
+                    queue.Loaded(tunes[0]);
+                    string drawn = queue.After(tunes[0]).First();
+                    queue.Loaded(drawn);
+                    string[] rest = [.. tunes.Where(file => file != tunes[0] && file != drawn)];
+                    queue.Loaded(rest[0]);
+                    string next = queue.After(rest[0]).First();
+                    if (rest.Length == 1 ? next == rest[0] : next != rest[1])
+                        return false;
+                }
+            }
+            return true;
+        }, "in a folder or playlist, play the remaining tune or start a new round excluding the current one");
+
+        r.Check("changing chip count keeps deliberate mutes and releases a vanished solo", () =>
+        {
+            var two = new VoiceSet(2, 0);
+            return new VoiceSet(2, 0x11).WithChips(1) == new VoiceSet(1, 1)
+                && new VoiceSet(2, 0xff).WithChips(1) == new VoiceSet(1, 0xf)
+                && new VoiceSet(1, 3).WithChips(2) == new VoiceSet(2, 3)
+                && two.Solo(new Voice(0, 1)).WithChips(1).IsSolo(new Voice(0, 1))
+                && two.Solo(new Voice(1, 3)).WithChips(1) == new VoiceSet(1, 0);
+        }, "mute bits stay on their chip, all-muted stays muted and only a removed solo restores the other voices");
 
         r.Check("a render that ends on its own is reported once, naming the WAV when there is one", () =>
         {
@@ -717,6 +765,32 @@ internal static class AppChecks
             session.Player.CancelCacheRender();
             return afterLoad && afterSubtune && afterSettings;
         }, "the cache reports enabled after a load, a subtune change and a settings change");
+
+        r.Check("removing a second SID clears its mute bits and lets the first SID be heard after a solo", () =>
+        {
+            (string root, string[] tunes) = Fixtures.ShortTuneCollection(env.Scratch, "remove-chip", ["solo.sid"], 2, "0:02",
+                content: _ => Fixtures.AudiblePsid());
+            using var session = new PlayerSession(new SidPlayer(env.Roms), new AppConfiguration { HvscRootFolder = root }, env.Roms);
+            session.Reopen(tunes[0], 1);
+            SidPlayer player = session.Player;
+            var second = new Voice(1, 0);
+            SidPlaybackSettings single = player.Settings, dual = single with { SecondSidAddress = 0xd420 };
+            session.ApplySettings(dual);
+            if (session.Voices.Chips != 2)
+                return false;
+            session.ToggleVoice(second);
+            session.ApplySettings(single);
+            string wav = CacheFiles.WavPathFor(tunes[0], player.CurrentInfo, env.Scratch, session.Voices);
+            if (session.Voices != new VoiceSet(1, 0) || Path.GetFileName(wav).Contains("_voices", StringComparison.Ordinal))
+                return false;
+            session.ApplySettings(dual);
+            session.SoloVoice(second);
+            session.ApplySettings(single);
+            player.StartCacheRender(TimeSpan.FromSeconds(2), wav);
+            AudioCacheInfo result = Fixtures.WaitWhileRendering(player, TimeSpan.FromSeconds(30));
+            return session.Voices == new VoiceSet(1, 0) && result.Complete && result.LastResult == 0
+                && Fixtures.WavSamples(wav).Skip(48_000).Any(sample => Math.Abs((int)sample) > 500);
+        }, "the WAV name has no stale voice tag and the native render contains the synthetic tone");
 
         r.Check("only commands that start, replace or cancel a render move the render generation", () =>
         {
@@ -1470,6 +1544,26 @@ internal static class AppChecks
             Console.WriteLine($"          {string.Join(" ", seen.Select(Path.GetFileName))} back to {Path.GetFileName(previous)}");
             return everyOnce && back && newRound && session.CurrentFile == tunes[0] && last != previous && first.Length > 0;
         }, "A then the other three in some order, PgUp returns to the one before, and back to the first tune and no further");
+
+        r.Check("PgUp in shuffle skips unavailable history entries without losing the previous tune", () =>
+        {
+            (string root, string[] tunes) = Fixtures.ShortTuneCollection(env.Scratch, "shuffle-history", ["A.sid", "B.sid", "C.sid"], 1, "0:03");
+            using var session = new PlayerSession(new SidPlayer(env.Roms),
+                new AppConfiguration { HvscRootFolder = root, AutoAdvance = false, PlayOrder = PlayOrders.ShuffleFolder }, env.Roms);
+            foreach (string file in tunes)
+                session.Reopen(file, 1);
+            File.Delete(tunes[1]);
+            string back = session.StepFile(-1);
+            if (session.CurrentFile != tunes[0] || !back.Contains("Skipped 1 file", StringComparison.Ordinal)
+                || session.StepFile(-1) != "There is no earlier tune to go back to.")
+                return false;
+
+            session.Reopen(tunes[2], 1);
+            File.Delete(tunes[0]);
+            string none = session.StepFile(-1);
+            return session.CurrentFile == tunes[2] && none.Contains("Skipped 1 file", StringComparison.Ordinal)
+                && session.StepFile(-1) == "There is no earlier tune to go back to.";
+        }, "after A, B, C and deleting B, reach A, then keep the current tune when no earlier file survives");
 
         r.Check("shuffling all of HVSC plays only tunes that are there, and Z leaves that order out without a collection", () =>
         {

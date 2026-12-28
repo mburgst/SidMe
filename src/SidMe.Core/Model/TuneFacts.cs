@@ -27,22 +27,21 @@ internal sealed record TuneFacts(ushort Load, int Size, ushort Init, ushort Play
     /// Whether the file promises to leave all of a range alone. One that says nothing
     /// about the memory around it, or names another range, promises nothing.
     /// </summary>
-    public bool LeavesFree(int first, int last) =>
-        Version >= 2 && (last < Load || first > End)
-        && (FreeStart == 0 || (FreeStart != 0xFF && FreePages > 0 && first >= FreeStart << 8 && last < (FreeStart + FreePages) << 8));
+    public bool LeavesFree(int first, int last)
+    {
+        if (Version < 2 || (first <= End && last >= Load) || !SidHeader.FitsDriverRam(first, last))
+            return false;
+        return FreeStart == 0 || (SidHeader.FreeRangeOf(FreeStart, FreePages) is (int from, int to) && first >= from && last <= to);
+    }
 
     /// <summary>"$1000-$1FFF, 8580, PAL, GoatTracker V2.x"</summary>
     public string Describe()
     {
-        var parts = new List<string>
-        {
-            string.Create(CultureInfo.InvariantCulture, $"${Load:X4}-${End:X4}"),
-            Chip switch { 1 => "6581", 2 => "8580", 3 => "6581/8580", _ => string.Empty },
-            Clock switch { 1 => "PAL", 2 => "NTSC", 3 => "PAL/NTSC", _ => string.Empty },
-            Sids > 1 ? $"{Sids} SIDs" : string.Empty,
-            Routine.Replace('_', ' '),
-        };
-        return string.Join(", ", parts.Where(part => part.Length > 0));
+        string chip = Chip switch { 1 => ", 6581", 2 => ", 8580", 3 => ", 6581/8580", _ => "" };
+        string clock = Clock switch { 1 => ", PAL", 2 => ", NTSC", 3 => ", PAL/NTSC", _ => "" };
+        string chips = Sids > 1 ? $", {Sids} SIDs" : "";
+        string separator = Routine.Length > 0 ? ", " : "";
+        return string.Create(CultureInfo.InvariantCulture, $"${Load:X4}-${End:X4}{chip}{clock}{chips}{separator}{Routine.Replace('_', ' ')}");
     }
 
     /// <summary>The facts of a whole file, null when it is no PSID or RSID.</summary>
@@ -60,7 +59,7 @@ internal sealed record TuneFacts(ushort Load, int Size, ushort Init, ushort Play
         if (header.Version >= 2 && file.Length < 0x7C)
             return null;
 
-        ushort flags = header.Version >= 2 ? Word(file, 0x76) : (ushort)0;
+        ushort flags = header.Flags;
         ushort songs = Word(file, 0x0E);
         // PSID and RSID v5 can end in four bytes per song. Like libsidplayfp,
         // count a zero in the header as one song and take the table off first.
@@ -79,13 +78,25 @@ internal sealed record TuneFacts(ushort Load, int Size, ushort Init, ushort Play
             data = data[2..];
         }
 
-        sidBases = header.SidBases(file, flags);
+        sidBases = header.SidBases(file);
         if (sidBases.IsEmpty)
             return null;
-        ushort init = Word(file, 0x0A);
-        return new TuneFacts(load, data.Length, init == 0 ? load : init, Word(file, 0x0C), songs, header.IsRsid,
+        return new TuneFacts(load, data.Length, Word(file, 0x0A), Word(file, 0x0C), songs, header.IsRsid,
             (byte)Math.Min(header.Version, 255), flags, header.FreeStartPage, header.FreePages, header.Speed,
-            (byte)sidBases.Length, MusicRoutines.Default.Identify(file)?.Id ?? string.Empty);
+            (byte)sidBases.Length, MusicRoutines.Default.Identify(file)?.Id ?? string.Empty).Effective();
+    }
+
+    // Apply the same conventions to fresh headers and older cached facts. In
+    // particular, format 3 used to save a BASIC program's load address as init.
+    // A v5 trailer above must still be sized using the original song count.
+    private TuneFacts Effective()
+    {
+        ushort init = IsBasic ? (ushort)0 : Init == 0 ? Load : Init;
+        ushort play = Play == 0xFFFF ? (ushort)0 : Play;
+        ushort songs = Math.Clamp(Songs, (ushort)1, (ushort)256);
+        if (init == Init && play == Play && songs == Songs)
+            return this;
+        return this with { Init = init, Play = play, Songs = songs, Speed = Songs == 0 ? 0 : Speed };
     }
 
     public void Write(BinaryWriter to)
@@ -105,6 +116,6 @@ internal sealed record TuneFacts(ushort Load, int Size, ushort Init, ushort Play
         to.Write(Routine);
     }
 
-    public static TuneFacts Read(BinaryReader from) => new(from.ReadUInt16(), from.ReadInt32(), from.ReadUInt16(), from.ReadUInt16(), from.ReadUInt16(),
-        from.ReadBoolean(), from.ReadByte(), from.ReadUInt16(), from.ReadByte(), from.ReadByte(), from.ReadUInt32(), from.ReadByte(), from.ReadString());
+    public static TuneFacts Read(BinaryReader from) => new TuneFacts(from.ReadUInt16(), from.ReadInt32(), from.ReadUInt16(), from.ReadUInt16(), from.ReadUInt16(),
+        from.ReadBoolean(), from.ReadByte(), from.ReadUInt16(), from.ReadByte(), from.ReadByte(), from.ReadUInt32(), from.ReadByte(), from.ReadString()).Effective();
 }

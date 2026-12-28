@@ -20,7 +20,8 @@ internal sealed class PlayQueue(AppConfiguration config)
     private readonly List<string> _history = [];
 
     // The rest of the folder's shuffled round, and the folder it is of.
-    private Queue<string> _round = new();
+    private List<string> _round = [];
+    private string? _lastDraw;
     private string? _roundFolder;
 
     /// <summary>The shuffle's dice; a seeded one in the checks.</summary>
@@ -35,16 +36,34 @@ internal sealed class PlayQueue(AppConfiguration config)
     public void SetPlaylist(IReadOnlyList<string> files)
     {
         Playlist = files;
-        _round.Clear();
+        _round = [];
+        _lastDraw = null;
         _roundFolder = null;
     }
 
     /// <summary>Notes a tune that has been loaded.</summary>
-    public void Loaded(string file)
+    public void Loaded(string file, bool goingBack = false)
     {
         if (Playlist.Count > 0 && Paths.IndexOf(Playlist, file) < 0)
             SetPlaylist([]);
 
+        // A manual selection counts as a draw too. Check the last draw first so
+        // normal playback still takes constant time to advance through the round.
+        if (_round.Count > 0 && _lastDraw != file)
+        {
+            if (config.PlayOrder != PlayOrders.ShuffleFolder || !InRound(file))
+                _round.Clear();
+            else
+            {
+                int index = Paths.IndexOf(_round, file);
+                if (index >= 0)
+                    _round.RemoveAt(index);
+            }
+        }
+        _lastDraw = null;
+
+        if (goingBack)
+            _history.RemoveAt(_history.Count - 1);
         if (_history.Count > 0 && _history[^1] == file)
             return;
         _history.Add(file);
@@ -52,14 +71,17 @@ internal sealed class PlayQueue(AppConfiguration config)
             _history.RemoveAt(0);
     }
 
-    /// <summary>The tune loaded before the last one, null when there is none. Both leave the history: loading it puts it back.</summary>
+    /// <summary>
+    /// Take the preceding tune. Keep the current one until a load succeeds,
+    /// so a missing file cannot cost another step back through the history.
+    /// </summary>
     public string? TakePrevious()
     {
         if (_history.Count < 2)
             return null;
 
         string previous = _history[^2];
-        _history.RemoveRange(_history.Count - 2, 2);
+        _history.RemoveAt(_history.Count - 2);
         return previous;
     }
 
@@ -103,24 +125,31 @@ internal sealed class PlayQueue(AppConfiguration config)
         return loop ? rest.Concat(files.Take(present ? index + 1 : index)) : rest;
     }
 
+    // A playlist has one round wherever its files are. SetPlaylist starts it anew.
+    private bool InRound(string file) => Playlist.Count > 0 ||
+        string.Equals(_roundFolder, Path.GetDirectoryName(Path.GetFullPath(file)), StringComparison.OrdinalIgnoreCase);
+
     private IEnumerable<string> ShuffledFolder(string current)
     {
         while (true)
         {
-            // A playlist's round is one round wherever its files are; SetPlaylist starts it anew.
-            string folder = Playlist.Count > 0 ? "playlist" : Path.GetDirectoryName(Path.GetFullPath(current)) ?? string.Empty;
-            if (_round.Count == 0 || !string.Equals(_roundFolder, folder, StringComparison.OrdinalIgnoreCase))
+            if (_round.Count == 0 || !InRound(current))
             {
-                IReadOnlyList<string> tunes = Neighbours(current);
-                int self = Paths.IndexOf(tunes, current);
-                string[] round = [.. tunes.Where((_, i) => i != self)];
-                if (round.Length == 0)
+                _round = new List<string>(Neighbours(current));
+                _roundFolder = Path.GetDirectoryName(Path.GetFullPath(current));
+                int self = Paths.IndexOf(_round, current);
+                if (self >= 0)
+                    _round.RemoveAt(self);
+                if (_round.Count == 0)
                     yield break;
-                Dice.Shuffle(round);
-                _round = new Queue<string>(round);
-                _roundFolder = folder;
             }
-            yield return _round.Dequeue();
+
+            // One Fisher-Yates step per draw, releasing the entry just heard.
+            int index = Dice.Next(_round.Count);
+            _lastDraw = _round[index];
+            _round[index] = _round[^1];
+            _round.RemoveAt(_round.Count - 1);
+            yield return _lastDraw;
         }
     }
 
