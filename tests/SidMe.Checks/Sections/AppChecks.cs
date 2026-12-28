@@ -356,6 +356,52 @@ internal static class AppChecks
             return ok && kept && File.Exists(cache);
         }, "every query finds its tunes, read from the files and again from the cache");
 
+        r.Check("a limited search keeps the full count and the best matches in order, even after a spelling correction", () =>
+        {
+            string root = Directory.CreateDirectory(Path.Combine(env.Scratch, "ranked-search")).FullName;
+            string database = Path.Combine(root, "Songlengths.md5"), stil = Path.Combine(root, "STIL.txt"), cache = Path.Combine(root, "index.bin");
+            TuneFacts facts = TuneFacts.Parse(Fixtures.SilentPsid(2))!;
+            // The strongest matches come last. F and E tie on title length,
+            // and H has searchable text but no technical information.
+            FoundTune[] tunes =
+            [
+                new("/A.sid", "Ambient", "", "1985", facts),
+                new("/B.sid", "Theme", "", "1986 Delta", facts),
+                new("/C.sid", "Score", "Delta", "1987", facts),
+                new("/D.sid", "Delta Adventure", "", "1988", facts),
+                new("/F.sid", "Delta Z", "", "1985", facts),
+                new("/E.sid", "Delta A", "", "1989", facts),
+                new("/G.sid", "Delta", "", "1990", facts),
+                new("/H.sid", "Delta", "", "1987"),
+                new("/I.sid", "Delta", "", "1987", facts with { Load = 0x2000 }),
+                new("/J.sid", "Delta", "", "1987", facts with { Songs = 1 }),
+            ];
+            File.WriteAllLines(database, tunes.Select(tune => $"; {tune.Path}"));
+            File.WriteAllText(stil, "/A.sid\nCOMMENT: Delta\n/D.sid\nCOMMENT: Remix\n/E.sid\nCOMMENT: Remix\n");
+            TuneIndex.Save(root, database, tunes.ToDictionary(tune => tune.Path), cache);
+            TuneIndex index = TuneIndex.Load(root, database, stil, null, CancellationToken.None, cache);
+
+            const string filters = "load:$1000 songs:2 1985-1989";
+            (string Query, string Expected)[] cases =
+            [
+                ("", "ABCDFEGHIJ"), ("year:1987 size:", "CHIJ"), (filters, "ABCDFE"),
+                ("delta", "GHIJFEDCBA"), ($"delta {filters}", "FEDCBA"),
+                ($"delat {filters}", "FEDC"), ($"title:delat stil:remix {filters}", "DE"),
+            ];
+            foreach ((string query, string expected) in cases)
+            {
+                foreach (int max in new[] { 0, 1, 2, 4, tunes.Length })
+                {
+                    var (shown, total) = index.Find(query, max);
+                    if (total == expected.Length && shown.Select(tune => tune.Path[1]).SequenceEqual(expected.Take(max)))
+                        continue;
+                    Console.WriteLine($"          \"{query}\", limit {max}, got {string.Concat(shown.Select(tune => tune.Path[1]))} of {total}, expected a prefix of {expected}");
+                    return false;
+                }
+            }
+            return true;
+        }, "catalogue order for filters alone, shortest titles first with stable ties, then author, release and STIL");
+
         r.Check("favourites and recent tunes are kept, shared between two players, and a damaged file is set aside", () =>
         {
             string file = Path.Combine(env.Scratch, "library", "library.json");

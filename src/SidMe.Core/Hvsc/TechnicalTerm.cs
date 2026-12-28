@@ -78,6 +78,11 @@ internal sealed record TechnicalTerm(string Name, Func<TuneFacts, bool>? Matches
     private static TechnicalTerm Number(string name, string value, Func<TuneFacts, int> of, string expected) =>
         new(name, Range(value) is (int first, int last) ? facts => of(facts) >= first && of(facts) <= last : null, expected);
 
+    // The embedded catalogue is immutable. Normalise it once, and only if a
+    // routine search needs it, instead of rebuilding every description per key.
+    private static readonly Lazy<(string Id, string Name, string Description)[]> RoutineKeys = new(() =>
+        [.. MusicRoutines.Default.All.Select(routine => (routine.Id, Letters(routine.Id), Letters(routine.Describe())))]);
+
     private static Func<TuneFacts, bool>? Routine(string value)
     {
         if (value == "none")
@@ -88,9 +93,10 @@ internal sealed record TechnicalTerm(string Name, Func<TuneFacts, bool>? Matches
             return null;
 
         // By its id, its written-out name or its author, as the info page shows them.
-        HashSet<string> ids = [.. MusicRoutines.Default.All
-            .Where(routine => Letters(routine.Id).Contains(wanted, StringComparison.Ordinal) || Letters(routine.Describe()).Contains(wanted, StringComparison.Ordinal))
-            .Select(routine => routine.Id)];
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var key in RoutineKeys.Value)
+            if (key.Name.Contains(wanted, StringComparison.Ordinal) || key.Description.Contains(wanted, StringComparison.Ordinal))
+                ids.Add(key.Id);
         return facts => ids.Contains(facts.Routine);
     }
 

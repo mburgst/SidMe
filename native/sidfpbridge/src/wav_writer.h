@@ -12,7 +12,7 @@ namespace sidfp::detail
     /// Writes interleaved int16 samples as a canonical 44-byte-header PCM WAV.
     ///
     /// An empty path is a successful no-op. The path is UTF-8. The samples go to
-    /// a sibling "<path>.part" in chunks, stopping early when cancel becomes true,
+    /// a separate sibling .part file in chunks, stopping early when cancel becomes true,
     /// and only a complete file replaces <path>. On cancellation or any I/O
     /// failure the partial file is removed and error says why, so a file at <path>
     /// always holds what its header claims, and an earlier export there survives

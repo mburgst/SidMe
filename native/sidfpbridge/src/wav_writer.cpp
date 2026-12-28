@@ -6,7 +6,9 @@
 #include <system_error>
 
 #ifdef _WIN32
+#include <chrono>
 #include <process.h>
+#include <thread>
 #else
 #include <unistd.h>
 #endif
@@ -166,6 +168,23 @@ namespace sidfp::detail
         // the export is then reported failed like any other write error.
         std::error_code renamed;
         std::filesystem::rename(partial, target, renamed);
+#ifdef _WIN32
+        // Two MoveFileExW calls finishing together can briefly exclude one
+        // another. Retry only the final rename, up to 63 ms of requested sleep.
+        // A persistent lock still fails without touching the old destination.
+        for (int delay = 1; delay <= 32 && (renamed == std::errc::permission_denied
+            || renamed == std::errc::device_or_resource_busy); delay *= 2)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(delay));
+            if (cancel != nullptr && cancel->load(std::memory_order_acquire))
+            {
+                discard(stream, partial);
+                error = "WAV export cancelled.";
+                return false;
+            }
+            std::filesystem::rename(partial, target, renamed);
+        }
+#endif
         if (renamed)
         {
             discard(stream, partial);

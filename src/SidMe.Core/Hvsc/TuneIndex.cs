@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text;
@@ -104,24 +105,55 @@ internal sealed class TuneIndex
                 terms.Add(new Term(field, Spellings(part), []));
         }
 
+        if (terms.Count == 0 && facts.Count == 0 && from == 0 && to == int.MaxValue)
+            return ([.. _tunes.Take(max)], _tunes.Length);
+
         (List<FoundTune> shown, int total) = Match(terms, facts, from, to, max);
         if (total == 0 && terms.Count > 0)
-            (shown, total) = Match([.. terms.Select(term => term with { Guesses = [.. Similar(term.Texts[0])] })], facts, from, to, max);
+        {
+            bool retry = false;
+            for (int i = 0; i < terms.Count; i++)
+            {
+                string[] guesses = [.. Similar(terms[i].Texts[0])];
+                if (guesses.Length == 0)
+                    continue;
+                terms[i] = terms[i] with { Guesses = guesses };
+                retry = true;
+            }
+            if (retry)
+                return Match(terms, facts, from, to, max);
+        }
         return (shown, total);
     }
 
     private (List<FoundTune> Shown, int Total) Match(List<Term> terms, List<Func<TuneFacts, bool>> facts, int from, int to, int max)
     {
-        // Every letter typed looks through all of the collection, and the guesses at a
-        // misspelt word make that a few hundred texts for each tune, so all the
-        // processors share it.
-        var found = new byte[_tunes.Length];
-        Parallel.ForEach(Partitioner.Create(0, Math.Max(_tunes.Length, 1)), part =>
-        {
-            for (int i = part.Item1; i < Math.Min(part.Item2, _tunes.Length); i++)
-                found[i] = (byte)(facts.TrueForAll(matches => _tunes[i].Facts is TuneFacts known && matches(known)) ? RankOf(i, terms, from, to) : Fields);
-        });
+        if (_tunes.Length == 0)
+            return ([], 0);
 
+        // Searches can overlap while the user types. Each owns its ranks until
+        // all workers have finished and the result list has been materialised.
+        byte[] found = ArrayPool<byte>.Shared.Rent(_tunes.Length);
+        try
+        {
+            Parallel.ForEach(Partitioner.Create(0, _tunes.Length), part =>
+            {
+                for (int i = part.Item1; i < part.Item2; i++)
+                    found[i] = (byte)RankOf(i, terms, facts, from, to);
+            });
+            return Collect(found.AsSpan(0, _tunes.Length), terms.Count > 0, max);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(found);
+        }
+    }
+
+    private (List<FoundTune> Shown, int Total) Collect(ReadOnlySpan<byte> found, bool sortTitles, int max)
+    {
+        // Keep only the best 'max' titles. The longest title, and for equal
+        // lengths the latest in catalogue order, is first to be displaced.
+        PriorityQueue<int, (int Length, int Order)>? titles = sortTitles ? new() : null;
         List<FoundTune>[] ranks = [[], [], [], []];
         int total = 0;
         for (int i = 0; i < found.Length; i++)
@@ -131,20 +163,42 @@ internal sealed class TuneIndex
                 continue;
 
             total++;
-            if (rank == Name || ranks[rank].Count < max)
+            if (rank == Name && titles is not null)
+            {
+                var priority = (-_tunes[i].Title.Length, -i);
+                if (titles.Count < max)
+                    titles.Enqueue(i, priority);
+                else
+                    titles.EnqueueDequeue(i, priority);
+            }
+            else if (ranks[rank].Count < max)
                 ranks[rank].Add(_tunes[i]);
         }
-        // "Commando" itself before the longer titles that hold the word.
-        if (terms.Count > 0)
-            ranks[Name] = [.. ranks[Name].OrderBy(tune => tune.Title.Length)];
+        if (titles is not null)
+        {
+            while (titles.TryDequeue(out int index, out _))
+                ranks[Name].Add(_tunes[index]);
+            ranks[Name].Reverse();
+        }
         return ([.. ranks.SelectMany(rank => rank).Take(max)], total);
     }
 
     /// <summary>The field that holds the tune's worst word, <see cref="Fields"/> when one is missing.</summary>
-    private int RankOf(int tune, List<Term> terms, int from, int to)
+    private int RankOf(int tune, List<Term> terms, List<Func<TuneFacts, bool>> facts, int from, int to)
     {
         if ((from > 0 || to < int.MaxValue) && (_years[tune] == 0 || _years[tune] < from || _years[tune] > to))
             return Fields;
+
+        // Reuse the predicates parsed once per query. A capturing predicate
+        // passed to TrueForAll here used to allocate for every tune.
+        if (facts.Count > 0)
+        {
+            if (_tunes[tune].Facts is not TuneFacts known)
+                return Fields;
+            foreach (var matches in facts)
+                if (!matches(known))
+                    return Fields;
+        }
 
         int rank = 0;
         foreach (Term term in terms)

@@ -210,6 +210,60 @@ internal static class HvscChecks
                 && third.Find("load:$1000", 10).Total == 3 && third.Find("title:recovered", 10).Total == 2;
         }, "only the failed reads are retried, and the repaired index survives another restart");
 
+        r.Check("a search with few or many hits avoids allocating a predicate or a result slot per tune", () =>
+        {
+            // A non-power-of-two index also exercises the unused tail of rented buffers.
+            const int count = 16_385;
+            string database = Path.Combine(fixture, "many.md5"), cache = Path.Combine(fixture, "many.bin");
+            TuneFacts facts = TuneFacts.Parse(Fixtures.SilentPsid(1))! with { Routine = "GoatTracker_V2.x" };
+            var tunes = new Dictionary<string, FoundTune>();
+            for (int i = 0; i < count; i++)
+            {
+                string path = $"/T/{i}.sid";
+                tunes.Add(path, new FoundTune(path, "Example", "", i % 2 == 0 ? "1985" : "1986", facts));
+            }
+            File.WriteAllLines(database, tunes.Keys.Select(path => $"; {path}"));
+            TuneIndex.Save(fixture, database, tunes, cache);
+            TuneIndex index = TuneIndex.Load(fixture, database, null, null, default, cache);
+
+            (string Query, int Hits)[] cases =
+            [
+                ("year:1970", 0), ("year:1985", count / 2 + 1), ("load:$1000", count), ("example", count),
+                ("routine:Goat-Tracker", count), ("player:cadaver", count), ("routine:none", 0),
+            ];
+            bool Correct(string query, int hits)
+            {
+                var (shown, total) = index.Find(query, 10);
+                return total == hits && shown.Count == Math.Min(hits, 10)
+                    && (hits == 0 || shown[^1].Path == (query == "year:1985" ? "/T/18.sid" : "/T/9.sid"));
+            }
+
+            foreach ((string query, int hits) in cases)
+            {
+                // Include worker threads. Take the quietest of several warm calls so
+                // unrelated background work cannot spoil a single measurement.
+                if (!Correct(query, hits))
+                    return false;
+                long best = long.MaxValue;
+                for (int i = 0; i < 5; i++)
+                {
+                    long before = GC.GetTotalAllocatedBytes(precise: true);
+                    if (!Correct(query, hits))
+                        return false;
+                    best = Math.Min(best, GC.GetTotalAllocatedBytes(precise: true) - before);
+                }
+                Console.WriteLine($"          {query} over {count} tunes: {best:N0} bytes");
+                if (best >= 256 * 1024)  // one captured predicate per tune alone cost over 1 MB
+                    return false;
+            }
+
+            return Enumerable.Range(0, 24).AsParallel().All(i =>
+            {
+                var (query, hits) = cases[i % cases.Length];
+                return Correct(query, hits);
+            });
+        }, "under 256 KiB for each warmed search, with correct counts and order even when searches overlap");
+
         try { Directory.Delete(fixture, recursive: true); } catch { /* best effort */ }
     }
 

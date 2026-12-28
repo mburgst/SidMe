@@ -89,16 +89,46 @@ internal static class CacheChecks
 
             byte[] a = Render(first, "one", Fixtures.AudiblePsid());
             byte[] b = Render(second, "two", Fixtures.ThreeVoicePsid());
-            first.StartCacheRender(length, wav);
-            second.StartCacheRender(length, wav);
-            var one = Fixtures.WaitWhileRendering(first, timeout);
-            var two = Fixtures.WaitWhileRendering(second, timeout);
-            byte[] result = File.ReadAllBytes(wav);
-            return one.LastResult == 0 && two.LastResult == 0 && !a.AsSpan().SequenceEqual(b)
-                && (a.AsSpan().SequenceEqual(result) || b.AsSpan().SequenceEqual(result))
-                && Directory.EnumerateFiles(folder, "*.part").SequenceEqual([oldPart])
-                && File.ReadAllText(oldPart) == "another writer";
+            if (a.AsSpan().SequenceEqual(b))
+                return false;
+            // Both exports now use cached audio. Repeat the race at the final
+            // rename without spending time on another pair of renders.
+            for (int attempt = 0; attempt < 12; attempt++)
+            {
+                File.Delete(wav);
+                first.StartCacheRender(length, wav);
+                second.StartCacheRender(length, wav);
+                var one = Fixtures.WaitWhileRendering(first, timeout);
+                var two = Fixtures.WaitWhileRendering(second, timeout);
+                if (one.Rendering || two.Rendering || one.LastResult != 0 || two.LastResult != 0)
+                {
+                    Console.WriteLine($"          pair {attempt + 1}: {one.LastResult} {one.LastError} / {two.LastResult} {two.LastError}");
+                    return false;
+                }
+                byte[] result = File.ReadAllBytes(wav);
+                if (!a.AsSpan().SequenceEqual(result) && !b.AsSpan().SequenceEqual(result))
+                    return false;
+            }
+            return Directory.EnumerateFiles(folder, "*.part").SequenceEqual([oldPart]) && File.ReadAllText(oldPart) == "another writer";
         }, "one complete export at the destination, both writers done, the unrelated .part file untouched");
+
+        if (OperatingSystem.IsWindows())
+        {
+            r.Check("a persistent Windows lock on the WAV still reports failure and preserves the earlier file", () =>
+            {
+                string folder = Directory.CreateDirectory(Path.Combine(env.Scratch, "locked-wav")).FullName;
+                string wav = Path.Combine(folder, "locked.wav"), sid = Path.Combine(folder, "trial.sid");
+                File.WriteAllText(wav, "earlier export");
+                File.WriteAllBytes(sid, Fixtures.SilentPsid());
+                using var player = new SidPlayer(env.Roms);
+                player.LoadSidFile(sid);
+                using var held = File.Open(wav, FileMode.Open, FileAccess.Read, FileShare.Read);
+                player.StartCacheRender(TimeSpan.FromMilliseconds(250), wav);
+                var done = Fixtures.WaitWhileRendering(player, TimeSpan.FromSeconds(10));
+                return !done.Rendering && done.LastResult != 0 && done.LastError.Contains("replace WAV", StringComparison.Ordinal)
+                    && File.ReadAllText(wav) == "earlier export" && !Directory.EnumerateFiles(folder, "*.part").Any();
+            }, "replace fails after a bounded wait, original bytes retained, no temporary file left");
+        }
 
         r.Check("a WAV exports to a path containing non-ASCII characters", () =>
         {
