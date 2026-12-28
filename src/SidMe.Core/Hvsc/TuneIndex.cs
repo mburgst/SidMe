@@ -28,7 +28,7 @@ internal sealed class TuneIndex
 {
     // v3 records failed reads and excludes v5 length tables from the tune's data.
     private const int FormatVersion = 3;
-    internal const int HeaderLength = 0x76;
+    internal const int HeaderLength = 0x7C;
     private const int BlockSize = 5000;
 
     // A tune's texts as they are searched, best first: a hit in the title or the
@@ -59,8 +59,32 @@ internal sealed class TuneIndex
             ];
             _years[i] = tune.Released.Length >= 4 && int.TryParse(tune.Released.AsSpan(0, 4), NumberStyles.None, CultureInfo.InvariantCulture, out int year) ? year : 0;
         });
-        _words = new Lazy<string[]>(() => [.. _keys.SelectMany(keys => (keys[Name] + keys[Author]).Split(' ', StringSplitOptions.RemoveEmptyEntries))
-            .Where(word => word.Length > 3).Distinct()]);
+        _words = new Lazy<string[]>(() => SpellingWords(_keys));
+    }
+
+    /// <summary>First occurrence order, with just one string per distinct spelling.</summary>
+    internal static string[] SpellingWords(string[][] keys)
+    {
+        var words = new HashSet<string>(StringComparer.Ordinal);
+        var seen = words.GetAlternateLookup<ReadOnlySpan<char>>();
+        List<string> ordered = [];
+        foreach (string[] row in keys)
+        {
+            for (int field = Name; field <= Author; field++)
+            {
+                ReadOnlySpan<char> text = row[field];
+                foreach (Range range in text.Split(' '))
+                {
+                    ReadOnlySpan<char> part = text[range];
+                    if (part.Length <= 3 || seen.Contains(part))
+                        continue;
+                    string word = part.ToString();
+                    words.Add(word);
+                    ordered.Add(word);
+                }
+            }
+        }
+        return [.. ordered];
     }
 
     public int Count => _tunes.Length;
@@ -82,6 +106,11 @@ internal sealed class TuneIndex
 
     internal (List<FoundTune> Shown, int Total) Find(string query, int max, out string hint, out bool hasFacts)
     {
+        // A terminal can deliver a surrogate pair one half at a time.
+        // UTF-8 preserves complete pairs and replaces isolated halves with
+        // a separator before Key calls Normalize, which rejects invalid UTF-16.
+        if (query.AsSpan().ContainsAnyInRange('\uD800', '\uDFFF'))
+            query = Encoding.UTF8.GetString(Encoding.UTF8.GetBytes(query));
         hint = string.Empty;
         List<Term> terms = [];
         List<Func<TuneFacts, bool>> facts = [];
@@ -324,12 +353,12 @@ internal sealed class TuneIndex
         bool recovered = false;
         for (int i = 0; i < tunes.Length; i++)
         {
-            // Version 3 also cached empty files as successful reads with no
-            // fields. Give those the same chance as a missing or locked file.
-            if (!tunes[i].ReadFailed && tunes[i] is not { Facts: null, Title: "", Author: "", Released: "" })
+            // Older v3 files can contain a title from a damaged signature
+            // with no technical data and no failure flag.
+            if (!tunes[i].ReadFailed && tunes[i].Facts is not null)
                 continue;
             cancel.ThrowIfCancellationRequested();
-            tunes[i] = ReadTune(paths[i], HvscCollection.FilePath(root, paths[i]));
+            tunes[i] = ReadTune(paths[i], HvscCollection.FilePath(root, paths[i]), tunes[i]);
             recovered |= !tunes[i].ReadFailed;
         }
         if (recovered && tunes.Length == paths.Count)
@@ -401,7 +430,7 @@ internal sealed class TuneIndex
     }
 
     /// <summary>Reads all of a file: the routine is recognised by the code.</summary>
-    private static FoundTune ReadTune(string path, string fileName)
+    private static FoundTune ReadTune(string path, string fileName, FoundTune? cached = null)
     {
         try
         {
@@ -409,16 +438,16 @@ internal sealed class TuneIndex
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or InvalidDataException)
         {
-            return new FoundTune(path, string.Empty, string.Empty, string.Empty) { ReadFailed = true };
+            // A disconnected or locked file may still have usable title
+            // fields in a legacy index. Retry it on the next open.
+            return cached is null ? Failed(path) : cached with { ReadFailed = true };
         }
     }
 
     /// <summary>What there is to know about a whole file.</summary>
     internal static FoundTune ParseTune(string path, ReadOnlySpan<byte> file)
     {
-        TuneFacts? facts = TuneFacts.Parse(file);
-        bool incomplete = file.Length < HeaderLength || (facts is null && (file.StartsWith("PSID"u8) || file.StartsWith("RSID"u8)));
-        return ParseHeader(path, file) with { Facts = facts, ReadFailed = incomplete };
+        return TuneFacts.Parse(file) is TuneFacts facts ? ParseHeader(path, file, facts) : Failed(path);
     }
 
     /// <summary>The texts alone, for a folder listing.</summary>
@@ -428,21 +457,26 @@ internal sealed class TuneIndex
         try
         {
             using var file = new FileStream(fileName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, bufferSize: 0);
-            if (file.ReadAtLeast(header, HeaderLength, throwOnEndOfStream: false) == HeaderLength && header.AsSpan(1).StartsWith("SID"u8))
-                return ParseHeader(path, header);
+            int read = file.ReadAtLeast(header, HeaderLength, throwOnEndOfStream: false);
+            return ParseHeader(path, header.AsSpan(0, read));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
         {
             // Found by its path alone.
         }
-        return new FoundTune(path, string.Empty, string.Empty, string.Empty);
+        return Failed(path);
     }
 
+    private static FoundTune Failed(string path) => new(path, string.Empty, string.Empty, string.Empty) { ReadFailed = true };
+
     /// <param name="header">The start of the file; one that is no SID file is known by its path alone.</param>
-    private static FoundTune ParseHeader(string path, ReadOnlySpan<byte> header) =>
-        header.Length >= HeaderLength && header[1..].StartsWith("SID"u8)
-            ? new FoundTune(path, Text(header, 0x16), Text(header, 0x36), Text(header, 0x56))
-            : new FoundTune(path, string.Empty, string.Empty, string.Empty);
+    private static FoundTune ParseHeader(string path, ReadOnlySpan<byte> header, TuneFacts? facts = null)
+    {
+        bool v1 = header is [(byte)'P', (byte)'S', (byte)'I', (byte)'D', 0, 1, ..];
+        if (header.Length < (v1 ? 0x76 : HeaderLength) || !(header.StartsWith("PSID"u8) || header.StartsWith("RSID"u8)))
+            return Failed(path);
+        return new FoundTune(path, Text(header, 0x16), Text(header, 0x36), Text(header, 0x56), facts);
+    }
 
     private static string Text(ReadOnlySpan<byte> header, int start)
     {

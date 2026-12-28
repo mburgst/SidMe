@@ -65,6 +65,30 @@ internal static class MeasureChecks
             return ok;
         }, "all programs end with the right A and carry after the right number of cycles");
 
+        r.Check("a jam during init cannot be described as a running main program", () =>
+        {
+            var jam = TuneMeter.Measure(Fixtures.JamAtInitPsid(), 1, TimeSpan.FromSeconds(1));
+            var rows = jam.Rows();
+            return jam is { Jammed: true, InitJammed: true, InitReturns: false, CallsPerSecond: 0 }
+                && rows.Single(row => row.Key == "Init").Value.Contains("stopped", StringComparison.Ordinal)
+                && !rows.Any(row => row.Value.Contains("main program", StringComparison.Ordinal));
+        }, "init, timing and processor rows agree about the stopped CPU");
+
+        r.Check("the sheet includes gate-off waveforms and separates init writes from the playback rate", () =>
+        {
+            byte[] sid = Fixtures.SilentPsid();
+            byte[] play = [0xA9, 0x11, 0x8D, 0x04, 0xD4, 0xA9, 0x20, 0x8D, 0x04, 0xD4, 0x60];
+            play.CopyTo(sid, 0x7F);
+            var m = TuneMeter.Measure(sid, 1, TimeSpan.FromSeconds(1));
+            var writes = m.Sids[0];
+            var init = TuneMeter.Measure(Fixtures.AudiblePsid(), 1, TimeSpan.FromSeconds(10));
+            var setup = init.Sids[0];
+            return writes.Describe(m.Length).Contains("triangle, sawtooth", StringComparison.Ordinal)
+                && writes.Voices.SequenceEqual([1]) && writes.InitWrites == 0
+                && setup.InitWrites == setup.Writes && setup.Writes > 0
+                && setup.Describe(init.Length).Contains("no further writes", StringComparison.Ordinal);
+        }, "a waveform change during release is recorded and an init-only tune has no recurring writes");
+
         r.Check("the data sheet of a called tune counts cycles, zero page, foreign memory and voices", () =>
         {
             byte[] tune = Fixtures.Psid(songs: 2, startSong: 1, load: 0x1000, payload: 64);
@@ -467,6 +491,47 @@ internal static class MeasureChecks
             return session.CurrentSongLength == TimeSpan.FromSeconds(17) && Ready()
                 && session.DataSheet().SequenceEqual(TuneMeter.Measure(File.ReadAllBytes(files[0]), 1, TimeSpan.FromSeconds(17)).Rows());
         }, "replacement, failed load, HVSC change, deliberate reload and deletion never mix the two files");
+
+        r.Check("the time row and both detail views agree on embedded times and prefer HVSC", () =>
+        {
+            var (root, files) = Fixtures.ShortTuneCollection(env.Scratch, "embedded-or-hvsc", ["A.sid"], 2, "0:17",
+                _ => Fixtures.PsidV5WithSongLengths());
+            string file = Path.Combine(env.Scratch, "embedded-outside.sid");
+            File.Copy(files[0], file);
+            using var session = new PlayerSession(new SidPlayer(env.Roms),
+                new AppConfiguration { HvscRootFolder = null }, env.Roms);
+            session.Reopen(file, 1);
+            string Detail() => PlayerText.TuneRows(session.Player.CurrentInfo, session.Hvsc).Single(row => row.Key == "Song length").Value;
+            bool Embedded() => session.Hvsc.DescribeFor(session.Player.CurrentInfo).Any(line => line.Contains("from SID file", StringComparison.Ordinal));
+            if (!Embedded() || !Detail().Contains("0:07.5 (SID file)", StringComparison.Ordinal))
+                return false;
+            session.SelectSubtune(2);
+            if (!Detail().StartsWith("1:02", StringComparison.Ordinal))
+                return false;
+            session.SetHvscRoot(root);
+            return !Embedded() && Detail().StartsWith("0:17", StringComparison.Ordinal) && session.CurrentSongLength == TimeSpan.FromSeconds(17);
+        }, "7.5 s then 62 s from the file, 17 s with a matching database");
+
+        r.Check("the player shows the extra addresses actually installed and keeps large mixes readable", () =>
+        {
+            using var player = new SidPlayer(env.Roms);
+            string path = Path.Combine(env.Scratch, "config-bases.sid");
+            File.WriteAllBytes(path, Fixtures.SilentPsid());
+            player.LoadSidFile(path);
+            player.ApplySettings(player.Settings with { SecondSidAddress = 0xD420, ThirdSidAddress = 0xD440 });
+            string Bases() => PlayerText.TuneRows(player.CurrentInfo, HvscTuneMetadata.Empty).Single(row => row.Key == "SID base(s)").Value;
+            if (Bases() != "$D400, $D420, $D440 (file: $D400)" || player.CurrentInfo.SidBase2 != 0)
+                return false;
+            player.ApplySettings(player.Settings with { SecondSidAddress = 0 });
+            if (Bases() != "$D400, $D440 (file: $D400)")
+                return false;
+            player.ApplySettings(player.Settings with { SecondSidAddress = 0xD440 });
+            var voices = new VoiceSet(15, 0xaaaaaaaaaaaaaaaUL);
+            string status = PlayerText.State(true, true, player.CurrentInfo, true, true, voices: voices);
+            return player.Settings.ThirdSidAddress == 0 && player.CurrentInfo.InstalledSids == 2
+                && status.Length < 80 && status.Contains("30 of 60 voices muted", StringComparison.Ordinal)
+                && voices.Describe().Contains("SID 15 samples", StringComparison.Ordinal);
+        }, "configured SIDs are separate from header fields, duplicate addresses collapse and full voice details remain available");
 
         r.Check("the subtune picker knows all PSID v5 times before the first change", () =>
         {

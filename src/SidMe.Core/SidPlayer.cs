@@ -356,6 +356,13 @@ public sealed class SidPlayer : IDisposable
             }
             info = info with { AdditionalSids = Array.AsReadOnly(extra) };
         }
+        else if (info.InstalledSids > info.SidChips)
+        {
+            var bases = new ushort[info.InstalledSids];
+            for (int i = 0; i < bases.Length; i++)
+                ThrowIfNativeError(SidFpNative.sidfp_get_chip_info(_handle, (uint)i, out bases[i], out _, out _));
+            info = info with { ConfiguredBases = Array.AsReadOnly(bases) };
+        }
         _currentInfo = info;
     }
 

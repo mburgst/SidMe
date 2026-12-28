@@ -67,7 +67,7 @@ namespace sidfp::detail
 
     bool writeWavFile(
         const std::string& path,
-        const std::vector<int16_t>& samples,
+        const PcmSamples& samples,
         const AudioFormat& format,
         std::string& error,
         const std::atomic<bool>* cancel)
@@ -127,8 +127,7 @@ namespace sidfp::detail
         // write of up to 691 MB made every caller that cancels the render -- the X
         // key, loading a tune, changing subtune or settings, and shutdown -- block
         // for its whole duration.
-        constexpr std::streamsize WavChunkBytes = 4 << 20;
-        for (std::streamsize offset = 0; offset < static_cast<std::streamsize>(dataBytes) && stream; )
+        for (size_t offset = 0; offset < samples.size() && stream; )
         {
             if (cancel != nullptr && cancel->load(std::memory_order_acquire))
             {
@@ -137,9 +136,9 @@ namespace sidfp::detail
                 return false;
             }
 
-            const std::streamsize run = std::min(WavChunkBytes, static_cast<std::streamsize>(dataBytes) - offset);
-            stream.write(reinterpret_cast<const char*>(samples.data()) + offset, run);
-            offset += run;
+            const auto run = samples.read(offset, samples.size() - offset);
+            stream.write(reinterpret_cast<const char*>(run.data), static_cast<std::streamsize>(run.count * sizeof(int16_t)));
+            offset += run.count;
         }
 
         // flush() forces the final buffer out; without it a full disk surfaced only

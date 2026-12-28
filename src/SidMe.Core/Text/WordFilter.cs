@@ -8,6 +8,24 @@ internal sealed class WordFilter(string typed)
     public bool IsEmpty => _words.Length == 0;
 
     /// <param name="more">A second text, in which a word may be instead.</param>
-    public bool Matches(string text, string more = "") => _words.All(word =>
-        text.Contains(word, StringComparison.OrdinalIgnoreCase) || more.Contains(word, StringComparison.OrdinalIgnoreCase));
+    public bool Matches(string text, string more = "") => MatchesFields(text, more);
+
+    /// <summary>Search fields separated by blanks without first building the displayed row.</summary>
+    public bool MatchesFields(params ReadOnlySpan<string> fields)
+    {
+        foreach (string word in _words)
+        {
+            bool found = false;
+            foreach (string field in fields)
+            {
+                if (!field.Contains(word, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                found = true;
+                break;
+            }
+            if (!found)
+                return false;
+        }
+        return true;
+    }
 }

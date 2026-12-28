@@ -71,11 +71,59 @@ internal static class AbiChecks
 
             return info.Songs > 0
                 && info.InstalledSids > 0
-                && info.InstalledSids <= 3
+                && info.InstalledSids <= VoiceSet.MaxChips
                 && info.EffectiveSidModel1 is "6581" or "8580"
                 && info.Md5.Length == 32
                 && (info.FileSongLengthMs == 0 || !env.TuneIsReal || info.Format.Contains("v5", StringComparison.Ordinal))
                 && fileLength == 7500;
         }, "songs, installed SID count, a real effective model name, a 32-character MD5, and 7500 ms from a PSID v5 file's own table");
+
+        r.Check("installed SID addresses include overrides without duplicating a chip", () =>
+        {
+            string path = Path.Combine(env.Scratch, "configured-chips.sid");
+            byte[] sid = Fixtures.SilentPsid();
+            File.WriteAllBytes(path, sid);
+            using var player = new SidPlayer(env.Roms);
+            player.LoadSidFile(path);
+            bool Bases(params ushort[] expected)
+            {
+                if (player.AudioDebug.InstalledSids != expected.Length)
+                    return false;
+                for (int i = 0; i < expected.Length; i++)
+                {
+                    if (SidFpNative.sidfp_get_chip_info(player.NativeHandle, (uint)i, out ushort address, out _, out _) != 0
+                        || address != expected[i])
+                        return false;
+                }
+                return true;
+            }
+
+            var pair = player.Settings with { SecondSidAddress = 0xd420, ThirdSidAddress = 0xd440 };
+            player.ApplySettings(pair);
+            if (!Bases(0xd400, 0xd420, 0xd440) || player.CurrentInfo.SidChips != 1)
+                return false;
+            player.ApplySettings(pair with { SecondSidAddress = 0 });
+            if (!Bases(0xd400, 0xd440))
+                return false;
+
+            // Go through the ABI directly so managed normalization cannot mask a native duplicate.
+            NativeSidSettings raw = pair.ToNative();
+            raw.ThirdSidAddress = raw.SecondSidAddress;
+            if (SidFpNative.sidfp_set_settings(player.NativeHandle, in raw) != 0 || !Bases(0xd400, 0xd420))
+                return false;
+
+            // A tune can supply the same base as the third-slot override.
+            // Suppress it only for this tune, retaining the user's preference.
+            player.ApplySettings(pair);
+            string stereo = Path.Combine(env.Scratch, "declared-chips.sid");
+            sid[5] = 3;
+            sid[0x7a] = 0x44;
+            File.WriteAllBytes(stereo, sid);
+            player.LoadSidFile(stereo);
+            if (!Bases(0xd400, 0xd440) || player.CurrentInfo.SidChips != 2 || player.Settings != pair)
+                return false;
+            player.LoadSidFile(path);
+            return Bases(0xd400, 0xd420, 0xd440);
+        }, "configured addresses are installed in order, declared addresses take priority and a duplicate occupies only one slot");
     }
 }

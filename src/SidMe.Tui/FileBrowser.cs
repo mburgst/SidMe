@@ -129,6 +129,7 @@ public static class FileBrowser
         string? notice = null;
         // Typed with / while a filter is on, null otherwise.
         string? filter = null;
+        var typing = new SearchScreen.TextInput();
         int filteredVersion = 0;
         int selected = HighlightIndex(all, highlight);
         int scroll = 0;
@@ -203,7 +204,22 @@ public static class FileBrowser
             Draw(mode, title, views?.Name(current) ?? current, entries, selected, scroll, pageRows,
                 filter is null ? notice : FilterLine(filter, entries, all), details.For, session?.CurrentFile);
 
-            if (DialogInput.ReadKey(host) is not ConsoleKeyInfo info)
+            ConsoleKeyInfo? input = DialogInput.ReadKey(host);
+            if (views is not null && details.CollectionChanged)
+            {
+                // Idle can finish installing a collection while the picker
+                // is open. Refresh both the names and the data behind them.
+                if (!Directory.Exists(current) || (views.IsHvsc && !HvscDatabaseLocator.IsBelowDirectory(current, views.Root!)))
+                    current = views.Start();
+                views.Opened(current);
+                all = List();
+                SetFilter(filter, refresh: true);
+                clear = true;
+                notice = null;
+                if (input?.Key == ConsoleKey.Enter || (filter is null && input?.Key is ConsoleKey.Spacebar or ConsoleKey.V))
+                    continue;   // never act on an unseen replacement row
+            }
+            if (input is not ConsoleKeyInfo info)
                 continue;
 
             notice = null;
@@ -230,13 +246,17 @@ public static class FileBrowser
                 }
                 if (key == ConsoleKey.Backspace)
                 {
-                    SetFilter(filter.Length > 0 ? filter[..^1] : null);
+                    SetFilter(filter.Length > 0 || typing.Pending ? typing.Backspace(filter) : null);
                     continue;
                 }
                 if (key != ConsoleKey.Enter)
                 {
                     if (!char.IsControl(info.KeyChar))
-                        SetFilter(filter + info.KeyChar);
+                    {
+                        string next = typing.Append(filter, info.KeyChar);
+                        if (next != filter)
+                            SetFilter(next);
+                    }
                     continue;
                 }
             }
@@ -244,6 +264,7 @@ public static class FileBrowser
             {
                 // By character: '/' is Oem2 on a US layout, Shift+7 on a German
                 // one, and Divide on Unix terminals.
+                typing = default;
                 SetFilter(string.Empty);
                 continue;
             }
@@ -345,12 +366,15 @@ public static class FileBrowser
         private CancellationTokenSource? _cancel;
         private ConcurrentDictionary<string, TuneDetails> _known = new();
         private int _version;
+        private int _generation;
 
         public int Version => Volatile.Read(ref _version);
+        public bool CollectionChanged => session is not null && session.HvscGeneration != _generation;
         public TuneDetails? For(string file) => _known.GetValueOrDefault(file);
 
         public void Start(string[] files)
         {
+            _generation = session?.HvscGeneration ?? 0;
             _cancel?.Cancel();
             _cancel?.Dispose();
             _cancel = null;

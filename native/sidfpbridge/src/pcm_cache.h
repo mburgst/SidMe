@@ -13,6 +13,7 @@
 
 #include "bridge_common.h"
 #include "engine_setup.h"
+#include "pcm_samples.h"
 #include "sidfp_bridge.h"
 
 namespace sidfp::detail
@@ -151,7 +152,7 @@ namespace sidfp::detail
         bool sameTune(const CacheRenderJob& job) const;
         /// Whether the new render may take over from previous_. Caller holds mutex_.
         bool caughtUp() const;
-        const std::vector<int16_t>& active() const { return playPrevious_ ? previous_ : samples_; }
+        const PcmSamples& active() const { return playPrevious_ ? previous_ : samples_; }
         bool startExport(CacheRenderJob job);
         bool spawn(void (PcmCache::*body)(CacheRenderJob), CacheRenderJob job);
 
@@ -173,14 +174,14 @@ namespace sidfp::detail
         // Guards the samples, the cursor and the status fields below. The device
         // callback takes it in cache playback mode, so nothing slow happens under it.
         mutable std::mutex mutex_;
-        std::vector<int16_t> samples_;
+        PcmSamples samples_;
         // The energy of every 100 ms of samples_, see LoudnessMeter.
         std::vector<float> steps_;
         uint64_t generation_ = 0;
         bool releasedSolo_ = false;
         // What plays while a render with other voices muted catches up with the
         // cursor, while playPrevious_ is set.
-        std::vector<int16_t> previous_;
+        PcmSamples previous_;
         bool playPrevious_ = false;
         bool resumeOnPlay_ = false;
         uint64_t seekLimit_ = 0;

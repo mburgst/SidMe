@@ -18,6 +18,14 @@ internal sealed partial class PlayerSession
 
     /// <summary>B has been asked for and is not ready to be heard.</summary>
     public bool IsComparePending => _compareTarget == true;
+    public bool IsReturnPending => _compareTarget == false;
+
+    private void CancelPendingSwitch()
+    {
+        _replaceAfterSwitch = null;
+        _endAfterSwitch = false;
+        _compareTarget = null;
+    }
 
     /// <summary>The other settings while a comparison is on, null otherwise.</summary>
     public SidPlaybackSettings? Compared => _compared is not null && HasTune && Player.CompareInfo.Active ? _compared : null;
@@ -41,9 +49,7 @@ internal sealed partial class PlayerSession
 
         if (_compareTarget is bool waiting)
         {
-            _replaceAfterSwitch = null;
-            _endAfterSwitch = false;
-            _compareTarget = null;
+            CancelPendingSwitch();
             return waiting ? "Staying with A, your settings. E goes to B." : "Staying with B. E goes to A.";
         }
         bool toA = Player.CompareInfo.HeardOther;
@@ -64,9 +70,7 @@ internal sealed partial class PlayerSession
 
         // The bridge drops B's samples when a draft replaces it. Switch
         // safely to A first, even if its render was previously cancelled.
-        _replaceAfterSwitch = null;
-        _endAfterSwitch = false;
-        _compareTarget = null;
+        CancelPendingSwitch();
         EnsureReturnRender();
         if (Player.CompareInfo.HeardOther)
         {
@@ -100,9 +104,7 @@ internal sealed partial class PlayerSession
     {
         if (Compared is null)
             return "There is no comparison running; E starts one.";
-        _replaceAfterSwitch = null;
-        _endAfterSwitch = false;
-        _compareTarget = null;
+        CancelPendingSwitch();
         if (Player.CompareInfo.HeardOther)
         {
             EnsureReturnRender();
@@ -116,6 +118,7 @@ internal sealed partial class PlayerSession
                 return message;
         }
         Player.EndCompare();
+        _compared = null;
         return "Comparison ended; playing your settings.";
     }
 
@@ -174,9 +177,8 @@ internal sealed partial class PlayerSession
         CompareInfo info = HasTune ? Player.CompareInfo : new CompareInfo(false, false, false, false, default, 0, null, string.Empty);
         if (!info.Active)
         {
-            _replaceAfterSwitch = null;
-            _endAfterSwitch = false;
-            _compareTarget = null;
+            CancelPendingSwitch();
+            _compared = null;
             return null;
         }
         if (target && info.LastResult < 0)

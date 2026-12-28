@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using SidMe.Model;
 
@@ -6,6 +7,9 @@ namespace SidMe.Config;
 
 public sealed class AppConfiguration
 {
+    // Kept apart from the mutable settings, including their nested playback options.
+    internal JsonObject? SavedValues { get; set; }
+
     public SidPlaybackSettings Playback { get; set; } = new();
 
     /// <summary>The other settings of the last comparison, null before the first one.</summary>
@@ -92,6 +96,7 @@ public static partial class AppConfigStore
     /// <summary>Written at build time, so that reading the settings needs no reflection.</summary>
     [JsonSourceGenerationOptions(WriteIndented = true, PropertyNameCaseInsensitive = true)]
     [JsonSerializable(typeof(AppConfiguration))]
+    [JsonSerializable(typeof(JsonObject))]
     private sealed partial class SettingsJson : JsonSerializerContext;
 
     /// <summary>
@@ -259,6 +264,13 @@ public static partial class AppConfigStore
     /// <inheritdoc cref="Load()"/>
     internal static (AppConfiguration Config, ConfigLoadResult Result) LoadFrom(string configPath)
     {
+        var (config, result) = Read(configPath);
+        config.SavedValues = Snapshot(config);
+        return (config, result);
+    }
+
+    private static (AppConfiguration Config, ConfigLoadResult Result) Read(string configPath, bool locked = false)
+    {
         if (!File.Exists(configPath))
             return (new AppConfiguration(), ConfigLoadResult.Missing);
 
@@ -286,6 +298,12 @@ public static partial class AppConfigStore
 
         try
         {
+            if (!locked)
+            {
+                // Another player may have replaced or rescued it while we read.
+                using var guard = LockSettings(configPath);
+                return Read(configPath, locked: true);
+            }
             File.Move(configPath, configPath + ".bad");
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -297,6 +315,68 @@ public static partial class AppConfigStore
         return (new AppConfiguration(), ConfigLoadResult.Corrupt);
     }
 
-    public static void Save(AppConfiguration configuration) =>
-        AtomicFile.WriteText(ConfigPath, JsonSerializer.Serialize(Normalize(configuration), SettingsJson.Default.AppConfiguration));
+    private static FileStream LockSettings(string path)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
+        // Keep this file in place. Unlinking it can split the lock on Unix.
+        for (int attempt = 0; ; attempt++)
+        {
+            try { return new FileStream(path + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
+            catch (IOException) when (attempt < 50) { Thread.Sleep(10); }
+        }
+    }
+
+    private static JsonObject Snapshot(AppConfiguration config) =>
+        JsonSerializer.SerializeToNode(config, SettingsJson.Default.AppConfiguration)!.AsObject();
+
+    public static void Save(AppConfiguration configuration) => SaveTo(ConfigPath, configuration);
+
+    internal static void SaveTo(string path, AppConfiguration configuration)
+    {
+        JsonObject local = Snapshot(Normalize(configuration));
+        using var guard = LockSettings(path);
+        JsonObject result = local;
+        try
+        {
+            string json = File.ReadAllText(path);
+            // Validate types as well as syntax. Only startup may rescue a bad file.
+            if (JsonSerializer.Deserialize(json, SettingsJson.Default.AppConfiguration) is null)
+                throw new JsonException();
+            if (configuration.SavedValues is { } before)
+            {
+                // Patch only fields this player changed. Keep unknown settings and
+                // the other player's latest changes, even inside Playback.
+                result = JsonNode.Parse(json, new JsonNodeOptions { PropertyNameCaseInsensitive = true })!.AsObject();
+                MergeChanges(result, before, local);
+            }
+        }
+        catch (FileNotFoundException) { } // First save, or the file was removed.
+        catch (Exception ex) when (ex is JsonException or ArgumentException)
+        {
+            throw new IOException("settings.json is no longer valid. The existing file was left untouched.", ex);
+        }
+
+        AtomicFile.WriteText(path, JsonSerializer.Serialize(result, SettingsJson.Default.JsonObject));
+        // The baseline is what this player sees. Adopting foreign values here
+        // would make its next save undo those changes.
+        configuration.SavedValues = local;
+    }
+
+    private static void MergeChanges(JsonObject disk, JsonObject before, JsonObject local)
+    {
+        bool newSong = !JsonNode.DeepEquals(before[nameof(AppConfiguration.LastSidFile)], local[nameof(AppConfiguration.LastSidFile)])
+            || !JsonNode.DeepEquals(before[nameof(AppConfiguration.LastSubtune)], local[nameof(AppConfiguration.LastSubtune)]);
+        foreach (var (key, value) in local)
+        {
+            bool resume = key is nameof(AppConfiguration.LastSidFile) or nameof(AppConfiguration.LastSubtune) or nameof(AppConfiguration.LastDirectory);
+            if (!(resume && newSong) && JsonNode.DeepEquals(before[key], value))
+                continue;
+            if (value is JsonObject options && before[key] is JsonObject old && disk[key] is JsonObject current)
+                MergeChanges(current, old, options);
+            else
+                disk[key] = value?.DeepClone();
+            if (key == nameof(SidPlaybackSettings.Caps6581))
+                disk.Remove("EnableOld6581Caps");
+        }
+    }
 }

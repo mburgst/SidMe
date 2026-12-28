@@ -447,15 +447,19 @@ internal sealed partial class MainWindow : Window
     private void OnDrop(object? sender, DragEventArgs e)
     {
         string[] paths = [.. (e.DataTransfer.TryGetFiles() ?? []).Select(item => item.TryGetLocalPath()).OfType<string>()];
-        if (paths.Length == 0)
-            return;
+        OpenDropped(paths);
+    }
 
-        _player.PlayDropped(paths);
+    /// <summary>A rejected drop leaves the current tab, selection and filter alone.</summary>
+    internal void OpenDropped(IReadOnlyList<string> paths)
+    {
+        if (paths.Count == 0 || !_player.PlayDropped(paths))
+            return;
         LibraryTabs.SelectedIndex = 0;
         if (_player.Session.Playlist.Count > 0)
             _player.Library.ShowPlaylist(_player.Session.Playlist);
         else
-            _player.Library.Open(paths.Length == 1 && Directory.Exists(paths[0]) ? paths[0] : _player.Session.SidBrowserStart);
+            _player.Library.Open(paths.Count == 1 && Directory.Exists(paths[0]) ? paths[0] : _player.Session.SidBrowserStart);
     }
 
     // ---- buttons -----------------------------------------------------------

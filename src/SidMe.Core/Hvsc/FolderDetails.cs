@@ -99,8 +99,7 @@ internal static class FolderDetails
     {
         byte[] header = new byte[TuneIndex.HeaderLength];
         FoundTune tune = TuneIndex.ReadHeader(file, file, header);
-        bool known = header.AsSpan().StartsWith("PSID"u8) || header.AsSpan().StartsWith("RSID"u8);
-        int songs = known ? Math.Clamp((int)BinaryPrimitives.ReadUInt16BigEndian(header.AsSpan(0x0E)), 1, 256) : 0;
+        int songs = tune.ReadFailed ? 0 : Math.Clamp((int)BinaryPrimitives.ReadUInt16BigEndian(header.AsSpan(0x0E)), 1, 256);
         int start = BinaryPrimitives.ReadUInt16BigEndian(header.AsSpan(0x10));
         if (start < 1 || start > songs)
             start = 1;
@@ -110,7 +109,7 @@ internal static class FolderDetails
         if (data is not null)
         {
             string path = data.Folder + Path.GetFileName(file);
-            if (data.Lengths is { } lengths && lengths.TryGetValue(path, out var all) && start <= all.Length)
+            if (songs > 0 && data.Lengths is { } lengths && lengths.TryGetValue(path, out var all) && start <= all.Length)
                 length = all[start - 1];
             stil = data.Stil?.TryGetValue(path, out _) == true;
         }

@@ -182,12 +182,19 @@ internal sealed partial class UserLibrary(string? path = null)
 
     private static void Normalize(List<LibraryTune> tunes)
     {
-        tunes.RemoveAll(tune => string.IsNullOrWhiteSpace(tune?.Path));
+        // A library from an older player can contain several spellings of
+        // the same tune. Keep the first (most recent) occurrence and its text.
+        var seen = new HashSet<string>(tunes.Count, Paths.FileNames);
+        int kept = 0;
         for (int i = 0; i < tunes.Count; i++)
         {
             LibraryTune tune = tunes[i];
-            if (tune.Title is null || tune.Author is null)
-                tunes[i] = tune with { Title = tune.Title ?? "", Author = tune.Author ?? "" };
+            if (tune is null || Paths.FullPath(tune.Path) is not string full || !seen.Add(full))
+                continue;
+            string path = Path.IsPathFullyQualified(tune.Path) ? full : tune.Path;
+            tunes[kept++] = path == tune.Path && tune.Title is not null && tune.Author is not null
+                ? tune : tune with { Path = path, Title = tune.Title ?? "", Author = tune.Author ?? "" };
         }
+        tunes.RemoveRange(kept, tunes.Count - kept);
     }
 }

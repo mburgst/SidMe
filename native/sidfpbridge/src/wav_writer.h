@@ -3,9 +3,9 @@
 #include <atomic>
 #include <cstdint>
 #include <string>
-#include <vector>
 
 #include "bridge_common.h"
+#include "pcm_samples.h"
 
 namespace sidfp::detail
 {
@@ -19,7 +19,7 @@ namespace sidfp::detail
     /// a failed or cancelled one.
     bool writeWavFile(
         const std::string& path,
-        const std::vector<int16_t>& samples,
+        const PcmSamples& samples,
         const AudioFormat& format,
         std::string& error,
         const std::atomic<bool>* cancel = nullptr);

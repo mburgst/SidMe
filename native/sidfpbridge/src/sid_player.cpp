@@ -218,6 +218,14 @@ namespace sidfp::detail
             }
         };
         *base = info->sidChipBase(chip);
+        if (*base == 0 && (chip == 1 || chip == 2))
+        {
+            // libsidplayfp installs only nonzero extra addresses, in order.
+            // With slot two empty, a third-slot override becomes chip two.
+            const SidConfig& config = engine_.config();
+            *base = chip == 1 && config.secondSidAddress != 0
+                ? config.secondSidAddress : config.thirdSidAddress;
+        }
         *requested = model(info->sidModel(chip));
         *effective = model(engine_.info().sidModel(chip));
         return 0;
@@ -329,15 +337,12 @@ namespace sidfp::detail
 
     int SidFpPlayer::setSubtune(int32_t subtune)
     {
-        // The device first, as in loadMemory.
-        stopDevice();
+        // Validate against the same tune we will change. A rejected selection
+        // must not stop playback, discard a WAV export or drop either mix.
         const CallerLock guard(*this);
-        clearCaches();
 
         if (!tune_ || !tuneLoaded_)
             return fail("No SID tune is loaded.", -50);
-
-        resetRuntimeState();
 
         const SidTuneInfo* info = tune_->getInfo();
         if (info == nullptr)
@@ -347,6 +352,9 @@ namespace sidfp::detail
         if (!resolveSubtune(*info, subtune, requested))
             return fail("Invalid subtune selection.", -51);
 
+        stopDevice();
+        clearCaches();
+        resetRuntimeState();
         currentSubtune_ = tune_->selectSong(requested);
 
         // A failed reload leaves the engine without a tune, so stop claiming one.
@@ -1079,10 +1087,9 @@ namespace sidfp::detail
                     if (comparing_ && gainPending_)
                         matchPendingGain();
 
-                    // Re-checked under the lock: every mutation path clears
-                    // playing_ before taking this mutex, so once it holds it this
-                    // thread cannot append stale audio to a ring that was just
-                    // flushed.
+                    // Re-check under the lock: callers clear playing_ before
+                    // flushing the ring under this mutex. Never append stale
+                    // samples to a ring that was just flushed.
                     wanted = playing_.load(std::memory_order_acquire)
                         && heardCache() == nullptr
                         && !liveExhausted_.load(std::memory_order_acquire)

@@ -221,7 +221,9 @@ SIDFP_API int32_t sidfp_load_memory(
     int32_t subtune);
 
 SIDFP_API int32_t sidfp_get_tune_info(SidFpHandle handle, SidFpTuneInfo* info);
-// Zero-based installed SID. Models are 6581, 8580, -1 (any) or 0 (unknown).
+// Zero-based installed SID. The base includes an applied address override,
+// whereas sidfp_get_tune_info reports the header's declarations.
+// Models are 6581, 8580, -1 (any) or 0 (unknown).
 // PSID v5 can declare up to fifteen without changing the original info struct.
 SIDFP_API int32_t sidfp_get_chip_info(SidFpHandle handle, uint32_t chip, uint16_t* base, int32_t* requested, int32_t* effective);
 SIDFP_API int32_t sidfp_play(SidFpHandle handle);

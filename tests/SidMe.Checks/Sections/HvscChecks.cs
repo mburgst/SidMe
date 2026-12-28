@@ -103,6 +103,37 @@ internal static class HvscChecks
                 && stil.EntryLines.Any(l => l.Contains("main collection", StringComparison.Ordinal));
         }, "the copy's STIL entry is the original's, found under /MUSICIANS/X/Tune.sid");
 
+        r.Check("a folder comment does not hide the STIL entry of a renamed copy", () =>
+        {
+            string copy = Path.Combine(Path.GetDirectoryName(mainTune)!, "Renamed.sid");
+            File.Copy(mainTune, copy);
+            return FindsOwnEntry(MetadataFor(copy, mainRoot), "main collection");
+        }, "the original entry found by MD5 and the folder comment are both shown");
+
+        r.Check("an exact STIL path in the length database resolves an ambiguous spelling", () =>
+        {
+            var (root, files) = Fixtures.ShortTuneCollection(fixture, "exact-stil", ["Copy.sid"], 1, "0:17");
+            string db = Path.Combine(root, "DOCUMENTS", "Songlengths.md5");
+            File.WriteAllText(db, File.ReadAllText(db).Replace("Copy.sid", "copy.sid", StringComparison.Ordinal));
+            string stil = Path.Combine(root, "DOCUMENTS", "STIL.txt");
+            File.WriteAllText(stil, "/MUSICIANS/T/copy.sid\nCOMMENT: lower\n/MUSICIANS/T/COPY.sid\nCOMMENT: upper\n");
+            if (MetadataFor(files[0], root).Stil?.EntryLines.LastOrDefault() != "COMMENT: lower")
+                return false;
+            File.AppendAllText(stil, "/MUSICIANS/T/Copy.sid\nCOMMENT: own\n");
+            return MetadataFor(files[0], root).Stil?.EntryLines.LastOrDefault() == "COMMENT: own";
+        }, "only an exact duplicate path is skipped and a tune's own entry still comes first");
+
+        r.Check("a length without a path cannot inherit the previous tune's STIL", () =>
+        {
+            var (root, files) = Fixtures.ShortTuneCollection(fixture, "pathless", ["First.sid", "Second.sid"], 1, "0:17");
+            string db = Path.Combine(root, "DOCUMENTS", "Songlengths.md5");
+            File.WriteAllLines(db, File.ReadAllLines(db).Where(line => !line.Contains("Second.sid", StringComparison.Ordinal)));
+            File.WriteAllText(Path.Combine(root, "DOCUMENTS", "STIL.txt"), "/MUSICIANS/T/First.sid\nCOMMENT: first\n");
+            var second = MetadataFor(files[1], root);
+            return second.SongLengths is { HvscPath: null } && second.GetCurrentSongLength(1) == TimeSpan.FromSeconds(17)
+                && second.Stil is null && MetadataFor(files[0], root).Stil?.EntryLines.LastOrDefault() == "COMMENT: first";
+        }, "each path comment belongs to just one data row, the second tune keeps its own duration");
+
         r.Check("an unreadable database is reported as unreadable, not as a missing entry", () =>
         {
             string stil = Path.Combine(mainRoot, "DOCUMENTS", "STIL.txt");
@@ -322,6 +353,27 @@ internal static class HvscChecks
                 && !HvscDatabaseIndex.HasStilEntry(stil, "/DEMO.sid");
         }, "a unique case change still matches and distinct entries keep their own text");
 
+        r.Check("a partially entered or deleted surrogate pair does not break the search", () =>
+        {
+            string db = Path.Combine(mainRoot, "DOCUMENTS", "Songlengths.md5");
+            var index = TuneIndex.Load(mainRoot, db, null, null, default, Path.Combine(fixture, "surrogates.bin"));
+            return new[] { "title:tüne", "tune\ud83c", "tune\ud83c\udf89", "title:\udf89tune", "\ud83c" }
+                    .All(query => index.Find(query, 1).Total == 1)
+                && index.Find("missing\ud83c", 1).Total == 0;
+        }, "a complete emoji and either half of it act as separators without hiding valid terms");
+
+        r.Check("spelling suggestions allocate for distinct words and retain first occurrence order", () =>
+        {
+            string[][] keys = [.. Enumerable.Repeat<string[]>([" alpha one beta alpha ", " two gamma beta ", " ignored ", " ignored "], 5000),
+                [" gamma delta ", " epsilon delta ", " ignored ", " ignored "]];
+            _ = TuneIndex.SpellingWords(keys);
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            string[] words = TuneIndex.SpellingWords(keys);
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            Console.WriteLine($"          spelling dictionary for {keys.Length} repeated rows: {allocated:N0} bytes");
+            return allocated < 32 * 1024 && words.SequenceEqual(["alpha", "beta", "gamma", "delta", "epsilon"]);
+        }, "title and author words longer than three characters, no per-row strings or arrays");
+
         r.Check("the technical flag and the first incomplete term belong to the same search", () =>
         {
             string db = Path.Combine(mainRoot, "DOCUMENTS", "Songlengths.md5");
@@ -405,6 +457,38 @@ internal static class HvscChecks
             return missing && second.Find("load:$1000", 10).Total == 5 && second.Find("title:recovered", 10).Total == 4
                 && third.Find("load:$1000", 10).Total == 5 && third.Find("title:recovered", 10).Total == 4;
         }, "only the failed reads are retried, and the repaired index survives another restart");
+
+        r.Check("a short header and a wrong signature never claim songs or permanent titles", () =>
+        {
+            var (root, files) = Fixtures.ShortTuneCollection(fixture, "bad-signatures", ["Short.sid", "Wrong.sid"], 1, "0:17");
+            string db = Path.Combine(root, "DOCUMENTS", "Songlengths.md5"), cache = Path.Combine(root, "index.bin");
+            File.WriteAllBytes(files[0], Fixtures.SilentPsid(1)[..18]);
+            byte[] sid = Fixtures.SilentPsid(1);
+            "Stale"u8.CopyTo(sid.AsSpan(0x16));
+            sid[0] = (byte)'X';
+            File.WriteAllBytes(files[1], sid);
+            if (FolderDetails.Read(files, root, default).Single().Any(t => t.Title.Length != 0 || t.Songs != 0 || t.Length is not null))
+                return false;
+            TuneIndex Load() => TuneIndex.Load(root, db, null, null, default, cache);
+            if (Load().Find("", 2).Shown.Any(t => !t.ReadFailed || t.Title.Length != 0))
+                return false;
+            sid[0] = (byte)'P';
+            "Repaired"u8.CopyTo(sid.AsSpan(0x16));
+            File.WriteAllBytes(files[1], sid);
+            return Load().Find("title:repaired load:$1000", 1).Total == 1;
+        }, "the folder and search agree on header validity and the repaired file is indexed with its unchanged catalogue");
+
+        r.Check("an old cached title without technical data recovers after a header repair", () =>
+        {
+            var (root, files) = Fixtures.ShortTuneCollection(fixture, "legacy-signature", ["Good.sid"], 1, "0:17");
+            string db = Path.Combine(root, "DOCUMENTS", "Songlengths.md5"), cache = Path.Combine(root, "index.bin");
+            const string path = "/MUSICIANS/T/Good.sid";
+            TuneIndex.Save(root, db, new Dictionary<string, FoundTune> { [path] = new(path, "Stale", "", "") }, cache);
+            var recovered = TuneIndex.Load(root, db, null, null, default, cache).Find("", 1).Shown.Single();
+            File.Delete(files[0]);
+            return recovered is { Title: "", Facts.Load: 0x1000, ReadFailed: false }
+                && TuneIndex.Load(root, db, null, null, default, cache).Find("load:$1000", 1).Total == 1;
+        }, "the valid file replaces the v3 title-only entry and its technical data is persisted");
 
         r.Check("a cancelled index load leaves the current index available and a blank old entry can recover", () =>
         {

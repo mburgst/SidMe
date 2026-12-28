@@ -313,8 +313,11 @@ internal sealed partial class PlayerSession : IDisposable
     private static string? SaveNote(string? saveWarning) =>
         saveWarning is null ? null : $"Settings not saved: {saveWarning}";
 
-    private void ResetTransport()
+    private void ResetTransport(bool keepComparison = false)
     {
+        CancelPendingSwitch();
+        if (!keepComparison)
+            _compared = null;
         _wasPlaying = false;
         _endHandled = false;
         _advancePending = false;
@@ -360,7 +363,9 @@ internal sealed partial class PlayerSession : IDisposable
     public string Stop()
     {
         Player.Stop();
-        ResetTransport();
+        // Stop rewinds both caches to A. A pending switch must not undo
+        // that choice at the next poll, even if B finishes in the meantime.
+        ResetTransport(keepComparison: true);
         return "Stopped and reset to tune start.";
     }
 
@@ -467,13 +472,20 @@ internal sealed partial class PlayerSession : IDisposable
     /// on through its folder, as if picked there; anything more becomes a playlist,
     /// folders with all their subfolders.
     /// </summary>
-    public string PlayDropped(IReadOnlyList<string> paths)
+    public string PlayDropped(IReadOnlyList<string> paths) => PlayDropped(paths, out _);
+
+    public string PlayDropped(IReadOnlyList<string> paths, out bool accepted)
     {
+        accepted = false;
         if (paths.Count == 1)
         {
             string? single = Directory.Exists(paths[0]) ? FolderListing.TunesIn(paths[0]).FirstOrDefault() : paths[0];
             if (single is not null)
-                return DescribeLoad(Load(single, playlist: []));
+            {
+                string message = DescribeLoad(Load(single, playlist: []));
+                accepted = true;
+                return message;
+            }
         }
 
         List<string> files = PlayQueue.Collect(paths);
@@ -486,6 +498,7 @@ internal sealed partial class PlayerSession : IDisposable
             try
             {
                 string loaded = DescribeLoad(Load(file, playlist: files));
+                accepted = true;
                 return Compose($"Playlist of {files.Count:N0} {(files.Count == 1 ? "tune" : "tunes")}.", SkippedNote(skipped), loaded);
             }
             catch (Exception ex) when (ex is InvalidOperationException or InvalidDataException or IOException or UnauthorizedAccessException)
@@ -718,8 +731,7 @@ internal sealed partial class PlayerSession : IDisposable
         int skipped = 0;
         if (CurrentFile is string current)
         {
-            // A shuffle never runs out of candidates, so a broken collection must
-            // not keep it trying.
+            // Bound the cost of trying unreadable files in a large shuffle.
             foreach (string nextFile in _queue.After(current).Take(PlayOrders.IsShuffle(Config.PlayOrder) ? MaxShuffleAttempts : int.MaxValue))
             {
                 try
@@ -927,15 +939,25 @@ internal sealed partial class PlayerSession : IDisposable
         // Selecting the current folder again asks for a fresh scan, including
         // locally edited tunes whose catalogue entry is unchanged.
         bool rebuild = HvscDatabaseLocator.NormalizeExistingDirectory(selected) is string directory && Views.IsRoot(directory);
+        bool shuffling = Config.PlayOrder == PlayOrders.ShuffleHvsc;
         string? saveWarning = UseHvscRoot(selected, rebuild);
+        string switched = shuffling && Config.PlayOrder == PlayOrders.Folder ? " Switched to folder order." : string.Empty;
         string? activeRoot = HvscDatabaseLocator.NormalizeExistingDirectory(Config.HvscRootFolder);
         if (activeRoot is null)
-            return WithSaveWarning("HVSC root cleared; local database fallback remains active.", saveWarning);
+            return WithSaveWarning("HVSC root cleared; local database fallback remains active." + switched, saveWarning);
 
         // Never "saved" next to "not saved" in the same line.
         return saveWarning is null
-            ? $"HVSC root saved: {activeRoot}"
-            : WithSaveWarning($"HVSC root set: {activeRoot}.", saveWarning);
+            ? $"HVSC root saved: {activeRoot}{switched}"
+            : WithSaveWarning($"HVSC root set: {activeRoot}.{switched}", saveWarning);
+    }
+
+    internal bool FallBackToFolderOrder()
+    {
+        if (Config.PlayOrder != PlayOrders.ShuffleHvsc || HvscSongLengthsPath is not null)
+            return false;
+        Config.PlayOrder = PlayOrders.Folder;
+        return true;
     }
 
     /// <summary>Takes the collection's databases into use and saves the root. Returns why it could not be saved, or null.</summary>
@@ -947,6 +969,7 @@ internal sealed partial class PlayerSession : IDisposable
         _rebuildSearch = rebuildSearch;
         HvscGeneration++;
         Config.HvscRootFolder = string.IsNullOrWhiteSpace(root) ? null : root;
+        FallBackToFolderOrder();
 
         // Reload before saving, so a save failure cannot leave the HVSC row showing
         // the new root while the song lengths and STIL text still come from the old.

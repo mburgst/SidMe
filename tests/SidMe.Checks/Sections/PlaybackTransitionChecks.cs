@@ -25,6 +25,38 @@ internal static class PlaybackTransitionChecks
 
         static bool WaitFor(Func<bool> ready) => SpinWait.SpinUntil(ready, TimeSpan.FromSeconds(60));
 
+        r.Check("two open players save only their own edits and report damage after startup", () =>
+        {
+            string dir = Directory.CreateDirectory(Path.Combine(env.Scratch, "two-players")).FullName;
+            string? before = Environment.GetEnvironmentVariable(AppConfigStore.ConfigDirectoryVariable);
+            Environment.SetEnvironmentVariable(AppConfigStore.ConfigDirectoryVariable, dir);
+            try
+            {
+                AppConfigStore.Save(new AppConfiguration { Volume = 1, HvscRootFolder = null });
+                using var a = Startup.Open().Session;
+                using var b = Startup.Open().Session;
+                a.Reopen(tune, 1);
+                a.ToggleAutoAdvance();
+                a.SetPlayOrder(PlayOrders.ShuffleFolder);
+                b.AdjustVolume(-5);
+                if (b.SavePendingSettings() is not null)
+                    return false;
+                a.Config.WindowWidth = 1100;
+                if (a.TrySaveConfig() is not null)
+                    return false;
+                var saved = AppConfigStore.Load().Config;
+                if (saved.AutoAdvance || saved.Volume != 0.75f || saved.WindowWidth != 1100
+                    || saved.PlayOrder != PlayOrders.ShuffleFolder || saved.LastSidFile != tune || saved.LastSubtune != 1)
+                    return false;
+                const string damaged = "{\"Volume\":0.2,";
+                File.WriteAllText(AppConfigStore.ConfigPath, damaged);
+                b.AdjustVolume(-1);
+                return b.SavePendingSettings()?.Contains("left untouched", StringComparison.Ordinal) == true
+                    && File.ReadAllText(AppConfigStore.ConfigPath) == damaged;
+            }
+            finally { Environment.SetEnvironmentVariable(AppConfigStore.ConfigDirectoryVariable, before); }
+        }, "changing window width keeps volume, order and tune, and a later invalid file triggers a warning");
+
         r.Check("a refused settings backup protects both the original and an existing backup for this session", () =>
         {
             string dir = Directory.CreateDirectory(Path.Combine(env.Scratch, "refused-backup")).FullName;
@@ -268,6 +300,79 @@ internal static class PlaybackTransitionChecks
             return player.CacheInfo.PlayingFromCache && player.CurrentTime == TimeSpan.FromSeconds(2)
                 && File.Exists(wav) && new FileInfo(wav).Length == 44 + 6 * 48_000 * 4;
         }, "external tune from 2 to 12 seconds on A and B, then clamp to 2 only after exporting all 6 seconds");
+
+        r.Check("clearing the active collection leaves shuffle HVSC in folder order", () =>
+        {
+            var (root, files) = Fixtures.ShortTuneCollection(env.Scratch, "shuffle-removed", ["A.sid", "B.sid"], 1, "0:01");
+            using var session = new PlayerSession(new SidPlayer(env.Roms),
+                new AppConfiguration { HvscRootFolder = root }, env.Roms);
+            session.Reopen(files[0], 1);
+            session.SetPlayOrder(PlayOrders.ShuffleHvsc);
+            if (session.Config.PlayOrder != PlayOrders.ShuffleHvsc)
+                return false;
+            string message = session.SetHvscRoot("");
+            return message.Contains("folder order", StringComparison.Ordinal)
+                && session.Config.PlayOrder == PlayOrders.Folder && AppConfigStore.Load().Config.PlayOrder == PlayOrders.Folder;
+        }, "the player explains the fallback and saves it when the root is cleared");
+
+        r.Check("Stop cancels a queued B handover and returns to A regardless of render timing", () =>
+        {
+            using var session = Open();
+            var player = session.Player;
+            if (!WaitFor(() => player.CacheInfo.Rendered > TimeSpan.FromSeconds(4)))
+                return false;
+            session.Seek(TimeSpan.FromSeconds(4));
+            session.ToggleCompare();
+            session.Stop();
+            bool StoppedOnA() => !session.IsComparePending && !session.IsReturnPending && !player.IsPlaying
+                && player.CurrentTime == TimeSpan.Zero && !player.CacheInfo.PlayingFromCache && !player.CompareInfo.HeardOther;
+            if (!StoppedOnA() || !WaitFor(() => player.CompareInfo.Rendered > TimeSpan.FromSeconds(1))
+                || session.Poll() is not null || !StoppedOnA())
+                return false;
+            session.ToggleCompare();
+            if (!WaitFor(() => { session.Poll(); return player.CompareInfo.HeardOther; }))
+                return false;
+            session.Stop();
+            if (session.Poll() is not null || !StoppedOnA())
+                return false;
+            session.TogglePlay();
+            if (!WaitFor(() => player.CurrentTime > TimeSpan.Zero))
+                return false;
+            session.Poll();
+            return player.IsPlaying && !player.CompareInfo.HeardOther && !session.IsComparePending;
+        }, "a late B cannot switch the source after Stop, and a new explicit comparison still works");
+
+        r.Check("Stop discards a replacement draft that was waiting for A", () =>
+        {
+            using var session = Open();
+            var player = session.Player;
+            session.ToggleCompare();
+            session.CancelCacheRender();
+            if (!WaitFor(() => { session.Poll(); return player.CompareInfo.HeardOther && player.CompareInfo.Rendered > TimeSpan.FromSeconds(4); }))
+                return false;
+            session.Seek(TimeSpan.FromSeconds(4));
+            session.CompareWith(player.Settings with { Filter6581Curve = 0.9 });
+            var before = session.Compared;
+            session.Stop();
+            if (!WaitFor(() => player.CacheInfo.Rendered > TimeSpan.FromSeconds(4)))
+                return false;
+            session.Poll();
+            return !session.IsComparePending && !session.IsReturnPending && session.Compared == before
+                && !player.IsPlaying && !player.CacheInfo.PlayingFromCache && !player.CompareInfo.HeardOther;
+        }, "the next poll on A never starts an old draft");
+
+        r.Check("fine profile differences are audible comparison choices, even between display steps", () =>
+        {
+            using var session = Open();
+            var current = session.Player.Settings;
+            var draft = current with { Filter6581Curve = 0.501 };
+            string difference = ConfigOptions.Difference(current, draft);
+            string exact = draft.Filter6581Curve.ToString("R", System.Globalization.CultureInfo.CurrentCulture);
+            session.CompareWith(draft);
+            return session.Compared?.Filter6581Curve == 0.501 && difference.Contains(exact, StringComparison.Ordinal)
+                && ConfigOptions.Difference(current, current with { }).Length == 0
+                && ConfigOptions.Difference(draft, current).Length > 0;
+        }, "0.500 and 0.501 compare in both directions, identical settings do not");
 
         r.Check("the comparison reuses its description until the settings change", () =>
         {

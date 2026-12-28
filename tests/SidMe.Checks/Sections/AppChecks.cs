@@ -111,6 +111,114 @@ internal static class AppChecks
             return true;
         }, "for 100 seeds, picking the third favourite by hand leaves the fourth one to play");
 
+        r.Check("manual picks before the first shuffle count and each failed neighbour is offered only once", () =>
+        {
+            (_, string[] tunes) = Fixtures.ShortTuneCollection(env.Scratch, "early-picks", ["A.sid", "B.sid", "C.sid", "D.sid"], 1, "0:01");
+            foreach (bool playlist in new[] { false, true })
+            for (int seed = 0; seed < 16; seed++)
+            {
+                var q = new PlayQueue(new AppConfiguration { PlayOrder = PlayOrders.ShuffleFolder }) { Dice = new Random(seed) };
+                if (playlist)
+                    q.SetPlaylist(tunes);
+                q.Loaded(tunes[0]);
+                q.Loaded(tunes[1]);
+                string third = q.After(tunes[1]).First();
+                q.Loaded(third);
+                string fourth = q.After(third).First();
+                if (!new HashSet<string>(tunes[2..]).SetEquals([third, fourth]))
+                    return false;
+                q.SetPlaylist(tunes[..2]);
+                q.Loaded(tunes[0]);
+                if (!q.After(tunes[0]).Take(20).SequenceEqual([tunes[1]]))
+                    return false;
+            }
+            return true;
+        }, "A and B are followed by C and D in either order; a failing neighbour is tried just once");
+
+        r.Check("alternate spellings preserve a playlist round and the HVSC shuffle history", () =>
+        {
+            (string root, string[] tunes) = Fixtures.ShortTuneCollection(env.Scratch, "shuffle-alias", ["A.sid", "B.sid", "C.sid", "D.sid"], 1, "0:01");
+            string dir = Path.GetDirectoryName(tunes[0])!;
+            string lower = Path.Combine(dir, "a.sid");
+            string alias = File.Exists(lower) ? lower : Path.Combine(dir, ".", "A.sid");
+            for (int seed = 0; seed < 16; seed++)
+            {
+                var q = new PlayQueue(new AppConfiguration { PlayOrder = PlayOrders.ShuffleFolder }) { Dice = new Random(seed) };
+                q.SetPlaylist(tunes);
+                q.Loaded(tunes[0]);
+                string second = q.After(tunes[0]).First();
+                q.Loaded(second);
+                string[] left = [.. tunes.Skip(1).Where(t => t != second)];
+                q.SetPlaylist([alias, .. tunes[1..]]);
+                q.Loaded(left[0]);
+                if (q.After(left[0]).First() != left[1])
+                    return false;
+                var whole = new PlayQueue(new AppConfiguration { PlayOrder = PlayOrders.ShuffleHvsc, HvscRootFolder = root })
+                    { Dice = new Random(seed) };
+                whole.Loaded(alias);
+                if (!tunes.Skip(1).Contains(whole.After(alias).First()))
+                    return false;
+                foreach (string file in tunes.Skip(1))
+                    whole.Loaded(file);
+                if (whole.After(tunes[^1]).First() != tunes[0])
+                    return false;
+            }
+            return true;
+        }, "same playlist despite another spelling; a small collection resumes with the least recently heard tune");
+
+        r.Check("favourites and history repair duplicate and invalid paths without discarding offline tunes", () =>
+        {
+            string dir = Directory.CreateDirectory(Path.Combine(env.Scratch, "library-paths")).FullName;
+            string file = Path.Combine(dir, "library.json"), sid = Path.Combine(dir, "A.sid");
+            File.WriteAllBytes(sid, Fixtures.SilentPsid());
+            string alias = Path.Combine(dir, "a.sid");
+            if (!File.Exists(alias))
+                alias = Path.Combine(dir, ".", "A.sid");
+            LibraryTune first = new(sid, "First", "T"), missing = new(Path.Combine(dir, "missing.sid"), "Offline", "");
+            LibraryTune[] entries = [first, first with { Path = alias }, first with { Path = "invalid\0.sid" }, missing];
+            File.WriteAllText(file, JsonSerializer.Serialize(new { Favourites = entries, Recent = entries }));
+            var library = new UserLibrary(file);
+            if (!library.Favourites.SequenceEqual([first, missing]) || !library.Recent.SequenceEqual([first, missing])
+                || !Paths.UniqueFiles(entries.Select(entry => entry.Path)).SequenceEqual([sid, missing.Path]))
+                return false;
+            library.Played(first);
+            return !library.ToggleFavourite(first) && !library.IsFavourite(sid)
+                && new UserLibrary(file).Favourites.SequenceEqual([missing]) && library.Recent.SequenceEqual([first, missing]);
+        }, "one click removes the star and the other items can still be opened");
+
+        r.Check("filtering favourites formats only hits and keeps the displayed search semantics", () =>
+        {
+            string file = Path.Combine(env.Scratch, "listed.json");
+            LibraryTune[] favourites = [.. Enumerable.Range(0, 1000)
+                .Select(i => new LibraryTune($"Group {i % 5}/Track_{i:D4}.sid", $"Track {i:D4}", $"Müller {i % 50}"))];
+            File.WriteAllText(file, JsonSerializer.Serialize(new { Favourites = favourites, Recent = favourites[..100] }));
+            var library = new UserLibrary(file);
+            string[] rows = [.. favourites.Select(t => $"* {t.Title} - {t.Author}  {t.Path}"),
+                .. favourites.Take(100).Select(t => $"  {t.Title} - {t.Author}  {t.Path}")];
+            foreach (string query in new[] { "", "* 0030", "-", "track_0002 MÜLLER", "4 0099", "track 0483" })
+            {
+                var filter = new WordFilter(query);
+                if (!SearchScreen.Search(library, query).Entries.Select(entry => entry.Text).SequenceEqual(rows.Where(row => filter.Matches(row))))
+                    return false;
+            }
+            if (SearchScreen.Search(library, "absent").Entries.Single().Kind != FileBrowser.EntryKind.Notice)
+                return false;
+            long start = GC.GetAllocatedBytesForCurrentThread();
+            var result = SearchScreen.Search(library, "track 0483");
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - start;
+            return result.Entries.Count == 1 && allocated < 16 * 1024;
+        }, "same order, accents, separator, star and multi-field matches; a selective search allocates under 16 KB");
+
+        r.Check("terminal filters edit whole Unicode characters", () =>
+        {
+            var input = new SearchScreen.TextInput();
+            const string text = "abc";
+            return input.Append(text, '\ud83c') == text && input.Append(text, '\udfb5') == "abc\U0001F3B5"
+                && input.Backspace("abc\U0001F3B5") == text && input.Backspace("abce\u0301") == text
+                && input.Append(text, '\udfb5') == text && input.Append(text, '\ud83c') == text
+                && input.Backspace(text) == text && input.Append(text, 'x') == "abcx";
+        }, "input waits for the second code unit and Backspace removes the whole text element");
+
         r.Check("two open libraries refresh external edits and keep the intent of the displayed star", () =>
         {
             string file = Path.Combine(env.Scratch, "refresh-library", "library.json");
@@ -503,7 +611,8 @@ internal static class AppChecks
 
             // What a download saves is read back, and what it did not know is read from the files.
             string saved = Path.Combine(root, "saved.bin");
-            TuneIndex.Save(root, database, new Dictionary<string, FoundTune> { ["/MUSICIANS/T/Aa.sid"] = new("/MUSICIANS/T/Aa.sid", "Fromthearchive", "", "") }, saved);
+            var archived = TuneIndex.ParseTune("/MUSICIANS/T/Aa.sid", File.ReadAllBytes(tunes[0])) with { Title = "Fromthearchive" };
+            TuneIndex.Save(root, database, new Dictionary<string, FoundTune> { [archived.Path] = archived }, saved);
             TuneIndex after = TuneIndex.Load(root, database, stil, null, CancellationToken.None, saved);
             bool kept = Found(after, "fromthearchive") == "a" && Found(after, "beethoven") == "c" && Found(after, "title:elise") == "c";
             Console.WriteLine($"          saved by a download: {kept}");
@@ -923,6 +1032,26 @@ internal static class AppChecks
                 && SearchScreen.KeepSelection(hit, changed.Entries) == -1
                 && !gone.Refresh && gone.Entries.Single().Kind == FileBrowser.EntryKind.Notice;
         }, "the same dialog source follows a folder switch and clears when no collection remains");
+
+        r.Check("a terminal folder notices collection changes even when its old list is empty", () =>
+        {
+            (string root, string[] tunes) = Fixtures.ShortTuneCollection(env.Scratch, "browser-generation", ["Added.sid"], 1, "0:13");
+            using var session = new PlayerSession(new SidPlayer(env.Roms), new AppConfiguration { HvscRootFolder = null }, env.Roms);
+            using var reader = new FileBrowser.DetailsReader(session);
+            reader.Start([]);
+            session.SetHvscRoot(root);
+            if (!reader.CollectionChanged)
+                return false;
+            reader.Start(tunes);
+            if (reader.CollectionChanged || !SpinWait.SpinUntil(() => reader.For(tunes[0])?.Length == TimeSpan.FromSeconds(13),
+                    TimeSpan.FromSeconds(10)))
+                return false;
+            session.SetHvscRoot("");
+            if (!reader.CollectionChanged)
+                return false;
+            reader.Start([]);
+            return !reader.CollectionChanged && reader.For(tunes[0]) is null;
+        }, "relist on a switch or clear, and remove details from the previous collection");
 
         r.Check("a terminal filter can refresh when title details arrive after typing", () =>
         {
@@ -1774,7 +1903,8 @@ internal static class AppChecks
             session.LoadTune(tunes[0]);
             session.StepFile(+1);
             bool toOther = session.CurrentFile == tunes[1];
-            string back = session.StepFile(+1);   // A was just played, B is playing: nothing new to draw
+            string back = session.StepFile(+1);   // No unheard candidate remains. Reuse A, not B or Gone.
+            bool restarted = session.CurrentFile == tunes[0];
             Console.WriteLine($"          {back}");
 
             var cycled = new List<string>();
@@ -1784,9 +1914,9 @@ internal static class AppChecks
                 bare.CyclePlayOrder();
                 cycled.Add(bare.Config.PlayOrder);
             }
-            return toOther && back == "There is no other tune to shuffle to."
+            return toOther && restarted
                 && cycled.SequenceEqual([PlayOrders.FolderLoop, PlayOrders.ShuffleFolder, PlayOrders.Folder, PlayOrders.FolderLoop]);
-        }, "from A only B can be drawn, never Gone.sid; without a collection Z goes folder, loop, shuffle folder, back to folder");
+        }, "A, B and then A again, never Gone.sid; without a collection Z goes folder, loop, shuffle folder, back to folder");
 
         r.Check("auto-advance waits for a WAV export that is running, then says how the export ended", () =>
         {

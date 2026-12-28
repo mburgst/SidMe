@@ -109,7 +109,7 @@ public sealed record SidPlaybackSettings
             // subset of what libsidplayfp's c64::addExtraSid accepts, so neither can
             // be rejected.
             SecondSidAddress = NormalizeExtraSidAddress(s.SecondSidAddress),
-            ThirdSidAddress = NormalizeExtraSidAddress(s.ThirdSidAddress),
+            ThirdSidAddress = s.ThirdSidAddress == s.SecondSidAddress ? (ushort)0 : NormalizeExtraSidAddress(s.ThirdSidAddress),
             Filter6581Curve = Math.Clamp(s.Filter6581Curve, 0.0, 1.0),
             Filter6581Range = Math.Clamp(s.Filter6581Range, 0.0, 1.0),
             Filter8580Curve = Math.Clamp(s.Filter8580Curve, 0.0, 1.0),

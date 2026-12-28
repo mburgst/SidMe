@@ -381,9 +381,13 @@ internal static class HvscDatabaseIndex
         {
             cancel.ThrowIfCancellationRequested();
             ReadOnlySpan<byte> line = TrimLatin1(bytes.AsSpan(start, length));
-            if (line.IsEmpty || line[0] == (byte)'[')
+            if (line.IsEmpty)
                 continue;
 
+            // A comment describes only the next nonblank row. Consume it
+            // even if that row is malformed or another comment follows.
+            long thisPath = pathComment;
+            pathComment = -1;
             if (line[0] == (byte)';')
             {
                 ReadOnlySpan<byte> comment = TrimLatin1(line[1..]);
@@ -414,7 +418,7 @@ internal static class HvscDatabaseIndex
             if (key.Length == 32
                 && UInt128.TryParse(key, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out UInt128 value))
             {
-                entries.TryAdd(value, new SongLengthEntry(start, pathComment));
+                entries.TryAdd(value, new SongLengthEntry(start, thisPath));
             }
         }
         ranges?.Add(new FileRange(runStart, bytes.Length - runStart));

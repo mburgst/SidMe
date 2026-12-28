@@ -53,16 +53,30 @@ public readonly record struct VoiceSet(int Chips, ulong Muted)
     /// <summary>This voice alone, or all of them again when it already was alone.</summary>
     public VoiceSet Solo(Voice voice) => this with { Muted = IsSolo(voice) ? 0 : All & ~voice.Bit };
 
+    internal string Status()
+    {
+        int muted = BitOperations.PopCount(Muted & All);
+        int total = BitOperations.PopCount(All);
+        return muted > 2 && muted < total - 1 ? $"{muted} of {total} voices muted." : Describe();
+    }
+
     public string Describe()
     {
         if (Muted == 0)
             return "All voices play.";
-        VoiceSet set = this;
-        Voice[] heard = [.. Voices.Where(voice => !set.IsMuted(voice))];
-        if (heard.Length == 0)
+        ulong heard = All & ~Muted;
+        if (heard == 0)
             return "All voices are muted.";
-        return heard.Length == 1
-            ? $"Only {heard[0].Name(Chips)} plays."
-            : $"Muted: {string.Join(", ", Voices.Where(set.IsMuted).Select(voice => voice.Name(set.Chips)))}.";
+        static Voice First(ulong mask)
+        {
+            int bit = BitOperations.TrailingZeroCount(mask);
+            return new Voice(bit / Voice.PerChip, bit % Voice.PerChip);
+        }
+        if (BitOperations.IsPow2(heard))
+            return $"Only {First(heard).Name(Chips)} plays.";
+        if (BitOperations.IsPow2(Muted))
+            return $"Muted: {First(Muted).Name(Chips)}.";
+        VoiceSet set = this;
+        return $"Muted: {string.Join(", ", Voices.Where(set.IsMuted).Select(voice => voice.Name(set.Chips)))}.";
     }
 }

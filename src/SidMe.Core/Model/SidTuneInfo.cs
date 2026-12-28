@@ -38,6 +38,9 @@ public sealed record SidTuneInfo(
     /// <summary>Installed SIDs beyond the three described by the original tune info fields.</summary>
     public IReadOnlyList<SidChipInfo> AdditionalSids { get; internal init; } = [];
 
+    /// <summary>Actual routing when settings add chips to those in the file header.</summary>
+    public IReadOnlyList<ushort> ConfiguredBases { get; internal init; } = [];
+
     public static SidTuneInfo Empty { get; } = new(
         "-", "-", "-", "-", "-", "-", "-", "-", "-", "-",
         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,

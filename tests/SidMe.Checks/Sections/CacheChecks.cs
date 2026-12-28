@@ -81,6 +81,33 @@ internal static class CacheChecks
                 && info.RenderedSamples == 48_000 && new FileInfo(wav).Length == 44 + 96_000;
         }, "half a second at 48 kHz stereo in both the cache and the file");
 
+        r.Check("a rejected subtune leaves the current position, both caches and the selected mix intact", () =>
+        {
+            using var player = new SidPlayer(env.Roms);
+            string path = Path.Combine(env.Scratch, "subtune-keeps-cache.sid");
+            File.WriteAllBytes(path, Fixtures.SilentPsid(2));
+            player.LoadSidFile(path, 1);
+            var duration = TimeSpan.FromSeconds(2);
+            player.StartCacheRender(duration, null);
+            player.StartCompare(player.Settings with { FilterEnabled = !player.Settings.FilterEnabled }, duration);
+            if (!SpinWait.SpinUntil(() => player.CacheInfo.Complete && player.CompareInfo.Complete, TimeSpan.FromSeconds(60))
+                || !player.SelectCompared(true))
+                return false;
+            player.SeekCache(TimeSpan.FromMilliseconds(900));
+            try
+            {
+                player.SetSubtune(3);
+                return false;
+            }
+            catch (InvalidOperationException ex) when (ex.Message.Contains("Invalid subtune", StringComparison.Ordinal))
+            {
+                return player.CurrentInfo.CurrentSong == 1 && player.CurrentTime == TimeSpan.FromMilliseconds(900)
+                    && player.CacheInfo is { Complete: true, PlayingFromCache: true }
+                    && player.CompareInfo is { Complete: true, HeardOther: true }
+                    && player.SelectCompared(false) && player.CurrentTime == TimeSpan.FromMilliseconds(900);
+            }
+        }, "song 1 remains on B at 900 ms and switching back to A keeps the exact position");
+
         r.Check("exporting a cancelled partial cache preserves the cursor and produces one complete waveform", () =>
         {
             using var player = new SidPlayer(env.Roms);
@@ -91,9 +118,11 @@ internal static class CacheChecks
             player.LoadSidFile(file);
             var duration = TimeSpan.FromSeconds(8);
             player.StartCacheRender(duration, null);
-            if (!SpinWait.SpinUntil(() => player.CacheInfo.Rendered.TotalSeconds >= 1, TimeSpan.FromSeconds(30)))
+            // Cross two PCM blocks before cancelling, including a seek into
+            // the second one. Resumption must also fill the partial last block.
+            if (!SpinWait.SpinUntil(() => player.CacheInfo.Rendered.TotalSeconds >= 1.5, TimeSpan.FromSeconds(30)))
                 return false;
-            player.SeekCache(TimeSpan.FromMilliseconds(500));
+            player.SeekCache(TimeSpan.FromMilliseconds(900));
             player.SetCachePlayback(true);
             player.CancelCacheRender();
             var partial = player.CacheInfo;
@@ -101,7 +130,7 @@ internal static class CacheChecks
                 CheckRunner.Skip("the worker completed before it could be cancelled");
             player.StartCacheRender(duration, wav);
             var resumed = player.CacheInfo;
-            if (!resumed.PlayingFromCache || resumed.Position != TimeSpan.FromMilliseconds(500)
+            if (!resumed.PlayingFromCache || resumed.Position != TimeSpan.FromMilliseconds(900)
                 || resumed.RenderedSamples < partial.RenderedSamples
                 || !Fixtures.WaitWhileRendering(player, TimeSpan.FromSeconds(60)).Complete)
                 return false;

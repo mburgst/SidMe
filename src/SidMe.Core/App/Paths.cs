@@ -88,11 +88,23 @@ internal static class Paths
         }
     }
 
-    private static readonly IEqualityComparer<string> FileNames = EqualityComparer<string>.Create(
+    internal static readonly IEqualityComparer<string> FileNames = EqualityComparer<string>.Create(
         static (a, b) => a == b || (a is not null && b is not null && SameFile(a, b)),
         StringComparer.OrdinalIgnoreCase.GetHashCode);
 
+    /// <summary>A malformed entry must not prevent opening the rest of a list. A missing file may just be offline.</summary>
+    internal static string? FullPath(string? file)
+    {
+        if (string.IsNullOrWhiteSpace(file))
+            return null;
+        try { return Path.GetFullPath(file); }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return null;
+        }
+    }
+
     /// <summary>One full path per file, preserving the input order.</summary>
     public static IEnumerable<string> UniqueFiles(IEnumerable<string> files) =>
-        files.Select(Path.GetFullPath).Distinct(FileNames);
+        files.Select(FullPath).OfType<string>().Distinct(FileNames);
 }

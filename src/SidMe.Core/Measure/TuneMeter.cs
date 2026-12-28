@@ -70,6 +70,9 @@ internal static class TuneMeter
         onFrame?.Invoke(machine);
         RunRoutine(machine, facts.Init, (byte)(song - 1), (long)(InitSeconds * clock), cancel);
         bool initReturns = machine.IsIdle;
+        bool initJammed = machine.Cpu.Jammed;
+        foreach (SidUse sid in sids)
+            sid.EndInit();
         long initCycles = machine.Cycles;
         if (initReturns)
         {
@@ -139,6 +142,8 @@ internal static class TuneMeter
             Load = work / cycles,
             InitCycles = initCycles,
             InitReturns = initReturns,
+            InitJammed = initJammed,
+            Jammed = machine.Cpu.Jammed,
             ZeroPage = Ranges(machine.Touched, 2, 0x100, Access.Read | Access.Written, null),
             Written = written,
             StackBytes = 0xFF - machine.LowestStack,

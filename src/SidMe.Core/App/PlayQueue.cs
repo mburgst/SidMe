@@ -22,6 +22,9 @@ internal sealed class PlayQueue(AppConfiguration config)
 
     // The rest of the folder's shuffled round, and the folder it is of.
     private List<string> _round = [];
+    // Until the first draw, remember manual starts without enumerating
+    // a potentially slow folder every time the user opens a tune.
+    private readonly HashSet<string> _manual = new(Paths.FileNames);
     private string? _lastDraw;
     private string? _roundFolder;
 
@@ -38,7 +41,7 @@ internal sealed class PlayQueue(AppConfiguration config)
     {
         // Choosing another favourite from the same list consumes a draw
         // in the existing round. Reordering the list starts a new round.
-        if (Playlist.SequenceEqual(files))
+        if (SamePlaylist(files))
             return;
         Playlist = files;
         _positions.Clear();
@@ -48,7 +51,23 @@ internal sealed class PlayQueue(AppConfiguration config)
             if (!_positions.TryAdd(full, i))
                 _positions[full] = -1;   // both spellings exist, resolve exactly below
         }
-        _round = [];
+        ResetRound();
+    }
+
+    private bool SamePlaylist(IReadOnlyList<string> files)
+    {
+        if (Playlist.Count != files.Count)
+            return false;
+        for (int i = 0; i < files.Count; i++)
+            if (Playlist[i] != files[i] && !Paths.SameFile(Path.GetFullPath(Playlist[i]), Path.GetFullPath(files[i])))
+                return false;
+        return true;
+    }
+
+    private void ResetRound()
+    {
+        _round.Clear();
+        _manual.Clear();
         _lastDraw = null;
         _roundFolder = null;
     }
@@ -56,20 +75,23 @@ internal sealed class PlayQueue(AppConfiguration config)
     /// <summary>Notes a tune that has been loaded.</summary>
     public void Loaded(string file, bool goingBack = false)
     {
+        file = Path.GetFullPath(file);
         if (Playlist.Count > 0 && PlaylistIndex(file) < 0)
             SetPlaylist([]);
 
         // A manual selection counts as a draw too. Check the last draw first so
         // normal playback still takes constant time to advance through the round.
-        if (_round.Count > 0 && _lastDraw != file)
+        if (_lastDraw != file)
         {
             if (config.PlayOrder != PlayOrders.ShuffleFolder || !InRound(file))
-                _round.Clear();
-            else
+                ResetRound();
+            if (config.PlayOrder == PlayOrders.ShuffleFolder)
             {
-                int index = Paths.IndexOf(_round, file);
-                if (index >= 0)
-                    _round.RemoveAt(index);
+                _roundFolder = Path.GetDirectoryName(file);
+                if (_round.Count == 0)
+                    _manual.Add(file);
+                else
+                    _round.RemoveAll(candidate => Paths.SameFile(candidate, file));
             }
         }
         _lastDraw = null;
@@ -122,7 +144,7 @@ internal sealed class PlayQueue(AppConfiguration config)
     public IEnumerable<string> After(string current) => config.PlayOrder switch
     {
         PlayOrders.ShuffleFolder => ShuffledFolder(current),
-        PlayOrders.ShuffleHvsc => ShuffledCollection(),
+        PlayOrders.ShuffleHvsc => ShuffledCollection(current),
         _ => InFolder(current, loop: config.PlayOrder == PlayOrders.FolderLoop),
     };
 
@@ -141,29 +163,43 @@ internal sealed class PlayQueue(AppConfiguration config)
 
     private IEnumerable<string> ShuffledFolder(string current)
     {
+        HashSet<string>? attempted = null;
+        bool fullRound = false;
+        if (!InRound(current))
+            ResetRound();
         while (true)
         {
-            if (_round.Count == 0 || !InRound(current))
+            if (_round.Count == 0)
             {
+                if (fullRound)
+                    yield break;
                 var (files, self, present) = Neighbours(current);
                 _round = new List<string>(files);
                 _roundFolder = Path.GetDirectoryName(Path.GetFullPath(current));
                 if (present)
                     _round.RemoveAt(self);
+                // A failed load may bring us into the next round. Try
+                // any previously heard neighbours then, but no file twice.
+                fullRound = _manual.Count == 0 || _round.RemoveAll(_manual.Contains) == 0;
+                _manual.Clear();
+                if (attempted is not null)
+                    _round.RemoveAll(attempted.Contains);
                 if (_round.Count == 0)
-                    yield break;
+                    continue;
             }
 
             // One Fisher-Yates step per draw, releasing the entry just heard.
             int index = Dice.Next(_round.Count);
-            _lastDraw = _round[index];
+            string next = _lastDraw = _round[index];
             _round[index] = _round[^1];
             _round.RemoveAt(_round.Count - 1);
-            yield return _lastDraw;
+            yield return next;
+            // Only reached when the caller needs another candidate.
+            (attempted ??= new(Paths.FileNames)).Add(next);
         }
     }
 
-    private IEnumerable<string> ShuffledCollection()
+    private IEnumerable<string> ShuffledCollection(string current)
     {
         if (HvscCollection.ConfiguredDatabases(config.HvscRootFolder).SongLengthsPath is not string songLengths)
             yield break;
@@ -171,14 +207,33 @@ internal sealed class PlayQueue(AppConfiguration config)
         if (list.Count == 0)
             yield break;
 
-        // Bounded: with every tune listed already heard, or the rest missing from
-        // the collection, no draw qualifies.
-        for (int draws = 0; draws < MaxShuffleDraws; draws++)
+        current = Path.GetFullPath(current);
+        // A sparse Fisher-Yates shuffle: a normal lookup visits one or two
+        // tunes without copying the entire catalogue. Never probe an index
+        // twice, even if all the files are missing or in the history.
+        var moved = new Dictionary<int, int>();
+        var seen = new HashSet<string>(Paths.FileNames);
+        List<(int Rank, string File)>? recent = null;
+        for (int left = list.Count; left > 0 && list.Count - left < MaxShuffleDraws; left--)
         {
-            string file = HvscCollection.FilePath(config.HvscRootFolder, list[Dice.Next(list.Count)]);
-            if (File.Exists(file) && !_history.Contains(file))
+            int draw = Dice.Next(left);
+            int index = moved.GetValueOrDefault(draw, draw);
+            moved[draw] = moved.GetValueOrDefault(left - 1, left - 1);
+            string file = HvscCollection.FilePath(config.HvscRootFolder, list[index]);
+            if (Paths.SameFile(current, file) || !seen.Add(file) || !File.Exists(file))
+                continue;
+            int rank = _history.FindLastIndex(item => Paths.SameFile(item, file));
+            if (rank < 0)
                 yield return file;
+            else
+                (recent ??= []).Add((rank, file));
         }
+
+        // A small collection can fit entirely in the history. Let the
+        // oldest tune play again without consuming the user's PgUp history.
+        if (recent is not null)
+            foreach (var item in recent.OrderBy(item => item.Rank))
+                yield return item.File;
     }
 
     private int PlaylistIndex(string file)

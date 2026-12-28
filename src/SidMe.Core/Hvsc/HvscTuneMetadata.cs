@@ -59,14 +59,21 @@ public sealed record HvscTuneMetadata(
             // first, then the path Songlengths.md5 records for the same file: a tune
             // copied out of HVSC has no collection, but its MD5 still finds it, and
             // the info screen used to say STIL had no entry for it without looking.
-            string?[] keys = [collection.RelativePath, songLengths?.HvscPath];
             try
             {
-                foreach (string key in keys.OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase))
+                if (collection.RelativePath is string local)
+                    stil = StilDatabase.Lookup(stilPath, local, tuneInfo);
+
+                // A folder comment alone must not hide a renamed tune's own
+                // text. Even a change of case may disambiguate a STIL key.
+                if (stil is not { EntryLines.Count: > 1 } && songLengths?.HvscPath is string original
+                    && original != collection.RelativePath)
                 {
-                    stil = StilDatabase.Lookup(stilPath, key, tuneInfo);
-                    if (stil is not null)
-                        break;
+                    var match = StilDatabase.Lookup(stilPath, original, tuneInfo);
+                    if (stil is null)
+                        stil = match;
+                    else if (match is { EntryLines.Count: > 1 })
+                        stil = stil.DirectoryLines.Count > 0 ? match with { DirectoryLines = stil.DirectoryLines } : match;
                 }
             }
             catch (Exception ex)
@@ -95,6 +102,13 @@ public sealed record HvscTuneMetadata(
         };
 
     public TimeSpan? GetCurrentSongLength(int currentSong) => SongLengths?.GetLengthForSubtune(currentSong);
+
+    private bool UseFileLength(SidTuneInfo info) =>
+        info.FileSongLength is not null && GetCurrentSongLength(info.CurrentSong).GetValueOrDefault() <= TimeSpan.Zero;
+
+    internal string GetLengthSummary(SidTuneInfo info) => UseFileLength(info)
+        ? $"{TimeFormat.SongLength(info.FileSongLength!.Value)} (SID file)"
+        : GetLengthSummary(info.CurrentSong);
 
     public string GetLengthSummary(int currentSong)
     {
@@ -160,6 +174,8 @@ public sealed record HvscTuneMetadata(
         }
 
         Part("Song lengths");
+        if (UseFileLength(info))
+            lines.Add($"Song {info.CurrentSong} from SID file: {TimeFormat.SongLength(info.FileSongLength!.Value)}");
         if (SongLengths is not null)
             lines.Add(SongLengths.FormatLengthList());
         else

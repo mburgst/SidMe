@@ -86,6 +86,9 @@ enable_testing()
 add_executable(wav_cancel_check ../../tests/native/wav_cancel.cpp src/wav_writer.cpp)
 target_include_directories(wav_cancel_check PRIVATE src)
 add_test(NAME wav_cancel_before_replace COMMAND wav_cancel_check)
+add_executable(pcm_samples_check ../../tests/native/pcm_samples.cpp src/wav_writer.cpp)
+target_include_directories(pcm_samples_check PRIVATE src)
+add_test(NAME pcm_capacity_and_waveform COMMAND pcm_samples_check)
 
 set(SIDFP_GCC_LIKE $<OR:$<CXX_COMPILER_ID:GNU>,$<CXX_COMPILER_ID:Clang>,$<CXX_COMPILER_ID:AppleClang>>)
 target_compile_options(sidfpbridge PRIVATE
@@ -93,6 +96,7 @@ target_compile_options(sidfpbridge PRIVATE
     $<$<AND:${SIDFP_GCC_LIKE},$<BOOL:${SIDFP_WERROR}>>:-Werror>
 )
 target_compile_options(wav_cancel_check PRIVATE $<TARGET_PROPERTY:sidfpbridge,COMPILE_OPTIONS>)
+target_compile_options(pcm_samples_check PRIVATE $<TARGET_PROPERTY:sidfpbridge,COMPILE_OPTIONS>)
 
 # The bridge only opens a playback device and pushes int16 frames at it. Excluding
 # the decoders, encoders, resource manager, node graph and engine removes a large

@@ -19,7 +19,7 @@ internal static class PlayerText
         // The subtune was shown nowhere an 80x24 window reaches, while N, P and
         // auto-advance kept changing it.
         + (hasTune && info.Songs > 1 ? $" song {info.CurrentSong}/{info.Songs}" : string.Empty)
-        + (hasTune && voices.Muted != 0 ? VoiceStatus(voices.Describe()) : string.Empty)
+        + (hasTune && voices.Muted != 0 ? VoiceStatus(voices.Status()) : string.Empty)
         + (!autoAdvance ? ", auto-advance off"
             : hasTune && !hasLength ? ", auto-advance on (no song length, plays on)"
             : ", auto-advance on")
@@ -51,6 +51,18 @@ internal static class PlayerText
     public static string Hex16(ushort value) => $"${value:X4}";
     public static string HexSidBase(ushort value) => value == 0 ? "-" : Hex16(value);
 
+    private static string SidBases(SidTuneInfo info)
+    {
+        if (info.ConfiguredBases.Count == 0)
+            return $"{HexSidBase(info.SidBase1)}, {HexSidBase(info.SidBase2)}, {HexSidBase(info.SidBase3)}"
+                + string.Concat(info.AdditionalSids.Select(chip => ", " + HexSidBase(chip.Address)));
+
+        string installed = string.Join(", ", info.ConfiguredBases.Select(HexSidBase));
+        ushort[] declared = [info.SidBase1, info.SidBase2, info.SidBase3];
+        string file = string.Join(", ", declared.Where(address => address != 0).Select(HexSidBase));
+        return $"{installed} (file: {file})";
+    }
+
     /// <summary>The tune's details, what a tune is first: an 80x25 window has room for the first five.</summary>
     public static IReadOnlyList<(string Key, string Value)> TuneRows(SidTuneInfo info, HvscTuneMetadata hvsc, SidHeader? header = null, MusicRoutine? routine = null) =>
     [
@@ -58,7 +70,7 @@ internal static class PlayerText
         ("Author", info.Author),
         ("Released", info.Released),
         ("Songs", info.Songs == 0 ? "-" : $"{info.CurrentSong}/{info.Songs} (default {info.StartSong})"),
-        ("Song length", info.Songs == 0 ? "-" : hvsc.GetLengthSummary(info.CurrentSong)),
+        ("Song length", info.Songs == 0 ? "-" : hvsc.GetLengthSummary(info)),
         ("Memory", MemoryMap.For(info)?.Describe() ?? "-"),
         ("Music routine", info.Songs == 0 ? "-" : routine?.Describe() ?? "not recognised"),
         ("Free memory", header?.DescribeFree() ?? "-"),
@@ -70,8 +82,7 @@ internal static class PlayerText
         ("Compatibility", info.Compatibility),
         ("SID chips", info.SidChips == 0 ? "-" : $"{info.SidChips} declared, {info.InstalledSids} installed"),
         ("SID model(s)", info.DescribeSidModels()),
-        ("SID base(s)", $"{HexSidBase(info.SidBase1)}, {HexSidBase(info.SidBase2)}, {HexSidBase(info.SidBase3)}"
-            + string.Concat(info.AdditionalSids.Select(chip => ", " + HexSidBase(chip.Address)))),
+        ("SID base(s)", SidBases(info)),
         ("Data length", info.DataFileLength == 0 ? "-" : $"file {info.DataFileLength:N0} bytes, in memory {info.C64DataLength:N0} bytes"),
         ("MD5", info.Md5),
         .. routine is { About.Length: > 0 } ? [("About routine", routine.About.ReplaceLineEndings("  "))] : Array.Empty<(string, string)>(),

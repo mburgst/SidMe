@@ -188,6 +188,11 @@ If the settings file cannot be parsed, SidMe tries to preserve it as
 player uses defaults and leaves the settings untouched for this session.
 Keep a copy of both files before repairing the configuration and restarting.
 
+The window and terminal can share the same settings. Each saves only the
+values it has changed, keeping the tune and subtune together. If both change
+the same value, the last change saved wins. A settings file that becomes
+unreadable or invalid while the player is open is left untouched.
+
 The browser has two views, and each remembers its folder: Files shows any folder
 of the computer, HVSC the collection from its root down. `G` changes over. Both
 list a tune's title, author and year. In a folder inside the collection the
@@ -210,7 +215,9 @@ keeps its size and the width of the list.
 For PSID v5 the list also shows embedded times for songs you have yet to
 select. A known HVSC time takes precedence. The data sheet and song lookup
 use the SID data loaded by the player. If you edit a tune on disk, open it
-again to hear and inspect the new version.
+again to hear and inspect the new version. If your settings add SID chips,
+the details show the installed addresses alongside those in the file.
+Each SID address is used only once.
 
 `U` in the terminal, or the buttons 1, 2, 3 and Digi under the transport in the
 window, mute a voice; Digi is the samples played through the volume register.
@@ -294,7 +301,9 @@ comparison. B has to be rendered up to the position first, which takes a moment
 late in a song. On a busy machine, press Space to let a pending comparison
 catch up at a fixed position, then Space again to resume. If a switch
 happens before the first loudness reading, the
-volume is matched once both sides have enough signal.
+volume is matched once both sides have enough signal. Stop rewinds to A and
+cancels a pending switch, including a request to replace B. You can still
+select B again.
 
 `W` shows the data sheet of the song. It comes from running its code on a small
 6510 of SidMe's own, without sound, for the length of the song, or about a minute
@@ -302,7 +311,8 @@ of a tune that never rests: average and worst raster time, calls per second, zer
 page, memory written outside its own data, stack, the voices, waveforms and
 filters used, and what contradicts the header. Bad lines and sprites are not
 counted, and a small stand-in takes the KERNAL's place. BASIC tunes are not
-measured.
+measured. The sheet counts writes during initialisation separately from the
+running rate. It lists programmed waveforms even when the gate is off.
 
 The browser, the search, the configuration screen and the text screens leave the
 player running: a song that reaches its length moves on while one of them is open,
@@ -326,7 +336,10 @@ the shuffle orders `PgUp` goes back through the tunes heard, skipping missing
 or unreadable files. A tune you select manually counts towards the current
 folder or playlist round.
 Choosing another favourite in the same list keeps the current shuffle round.
-A rejected drop leaves the previous playlist and its position intact.
+If all other playable tunes in a small HVSC are in the recent history,
+shuffle can play the least recently heard one again. Removing the collection
+while shuffling HVSC switches to folder order.
+A rejected drop leaves the playlist, browser view and filter intact.
 The window and terminal pick up favourites saved by the other player.
 
 Messages appear on the status line above the key hints. A window of 21 rows or
@@ -338,6 +351,7 @@ samples as the live stream, so nothing repeats or drops. Going back to live
 emulation resumes where the live engine was when the cache took over, because the
 emulator cannot seek; the status line says where that is.
 
+The PCM cache grows in blocks of up to 128 KiB as rendering progresses.
 After cancelling an unfinished render, seek beyond its current end or request
 a WAV to resume rendering. The samples already available and the PCM playback
 position are kept. If you cancel A while listening to B, switching back or
@@ -379,9 +393,9 @@ Do not redistribute Commodore ROMs unless you have the rights to do so.
 
 ## Building
 
-SidMe 1.5.4 requires bridge ABI 15. Rebuild the native bridge before the
-.NET projects so the application and its voice controls use the same ABI.
-The native build scripts also run the WAV cancellation check via CTest.
+SidMe 1.5.5 uses bridge ABI 15. Rebuild the native bridge before the
+.NET projects to include the PCM cache and subtune fixes.
+The native build scripts run the PCM block and WAV cancellation checks via CTest.
 
 Everywhere: the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0),
 git, cmake, ninja, a C++ compiler, pkg-config, the autotools and `xa65`, which

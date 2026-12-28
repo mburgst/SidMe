@@ -5,6 +5,7 @@
 #include "residfp_compat.h"
 #include <sidplayfp/sidbuilder.h>
 #include <sidplayfp/SidTune.h>
+#include <sidplayfp/SidTuneInfo.h>
 #include <sidplayfp/builders/residfp.h>
 #include <sidplayfp/builders/sidlite.h>
 
@@ -164,6 +165,8 @@ namespace sidfp::detail
         // when the second is left on auto.
         settings.secondSidAddress = normalizeExtraSidAddress(settings.secondSidAddress);
         settings.thirdSidAddress = normalizeExtraSidAddress(settings.thirdSidAddress);
+        if (settings.thirdSidAddress == settings.secondSidAddress)
+            settings.thirdSidAddress = 0;
         settings.filter6581Curve = clampUnit(settings.filter6581Curve);
         settings.filter6581Range = clampUnit(settings.filter6581Range);
         settings.filter8580Curve = clampUnit(settings.filter8580Curve);
@@ -233,7 +236,14 @@ namespace sidfp::detail
         // power-on delay would take effect one load late.
         engine.load(nullptr);
         engine.zeroXyHack(settings.clearXyBeforeInit != 0);
-        if (!engine.config(makeSidConfig(settings, sampleRate, &builder)))
+        auto config = makeSidConfig(settings, sampleRate, &builder);
+        // A declared SID takes priority over an override. Do not install
+        // two devices at the same address when the file supplies SID two
+        // and the user selected that address for SID three. Keep the saved
+        // preference for the next tune. Both live and PCM use this path.
+        if (const auto* info = tune.getInfo(); info && info->sidChipBase(1) == config.thirdSidAddress)
+            config.thirdSidAddress = 0;
+        if (!engine.config(config))
             return SetupStatus::ConfigFailed;
         if (!engine.load(&tune))
             return SetupStatus::LoadFailed;

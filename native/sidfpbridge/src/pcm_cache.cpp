@@ -41,7 +41,7 @@ namespace sidfp::detail
         // The old voices were a stopgap while the new ones caught up. Once
         // the worker stops, playing them to their end would contradict the
         // mute controls. Keep the requested position even past the prefix.
-        std::vector<int16_t> retired;
+        PcmSamples retired;
         std::lock_guard<std::mutex> guard(mutex_);
         retired.swap(previous_);
         playPrevious_ = false;
@@ -194,11 +194,10 @@ namespace sidfp::detail
 
         source_ = Source{job.sidData, job.settings, job.subtune, job.mutedVoices, job.totalSamples};
 
-        // Swapped out and freed after the lock is released: clear() keeps the
-        // capacity, which after a long render is hundreds of megabytes, and the
-        // device callback must not wait on free().
-        std::vector<int16_t> previous;
-        std::vector<int16_t> older;
+        // Free old blocks after releasing the lock. The device callback
+        // must never wait for the release of a whole mix.
+        PcmSamples previous;
+        PcmSamples older;
         {
             std::lock_guard<std::mutex> guard(mutex_);
             const bool playOn = compatible && playback_.load(std::memory_order_acquire);
@@ -245,8 +244,8 @@ namespace sidfp::detail
         std::lock_guard<std::mutex> threadGuard(threadMutex_);
         cancelLocked();
 
-        std::vector<int16_t> previous;
-        std::vector<int16_t> older;
+        PcmSamples previous;
+        PcmSamples older;
         {
             std::lock_guard<std::mutex> guard(mutex_);
             older.swap(previous_);
@@ -389,7 +388,7 @@ namespace sidfp::detail
         const float targetGain = gain();
         if (resumeOnPlay_)
             return 0; // the device is stopping at this position
-        const std::vector<int16_t>& source_samples = active();
+        const PcmSamples& source_samples = active();
         const uint64_t end = std::min<uint64_t>(source_samples.size(), targetSamples_);
         while (written < requestedSamples)
         {
@@ -413,12 +412,16 @@ namespace sidfp::detail
                 end - cursor_,
                 static_cast<uint64_t>(requestedSamples - written)));
 
-            const int16_t* source = source_samples.data() + static_cast<size_t>(cursor_);
             if (lastGain_ == targetGain)
             {
                 const float level = volume * targetGain;
-                for (size_t i = 0; i < available; i++)
-                    out[written + i] = scaleSample(source[i], level);
+                for (size_t pos = 0; pos < available; )
+                {
+                    const auto run = source_samples.read(static_cast<size_t>(cursor_) + pos, available - pos);
+                    for (size_t i = 0; i < run.count; ++i)
+                        out[written + pos + i] = scaleSample(run.data[i], level);
+                    pos += run.count;
+                }
             }
             else
             {
@@ -429,7 +432,7 @@ namespace sidfp::detail
                 for (size_t i = 0; i < available; i++)
                 {
                     const float level = lastGain_ + step * static_cast<float>(i - i % channels);
-                    out[written + i] = scaleSample(source[i], volume * level);
+                    out[written + i] = scaleSample(source_samples[static_cast<size_t>(cursor_) + i], volume * level);
                 }
                 lastGain_ = targetGain;
             }
@@ -444,7 +447,7 @@ namespace sidfp::detail
     void PcmCache::fadeOut(int16_t* out, size_t count, uint64_t sample, float volume, size_t left, size_t total) const
     {
         std::lock_guard<std::mutex> guard(mutex_);
-        const std::vector<int16_t>& from = active();
+        const PcmSamples& from = active();
         const size_t channels = static_cast<size_t>(format_.channels);
         for (size_t i = 0; i < count && i < left && sample + i < from.size(); i++)
         {
@@ -571,15 +574,12 @@ namespace sidfp::detail
             return -92;
         }
 
+        // Only the worker appends; the callback reads the published prefix.
+        // At startup only the block directory needs space for the whole tune.
+        samples_.prepare(static_cast<size_t>(job.totalSamples));
         size_t replay;
         {
-            // The total length is known before the render starts, so reserve once.
-            // Growing geometrically meant copying the whole buffer on every
-            // doubling, up to hundreds of MB, while holding the mutex the device
-            // callback needs when it is playing from the cache. A bad_alloc here
-            // is reported as -97.
             std::lock_guard<std::mutex> guard(mutex_);
-            samples_.reserve(static_cast<size_t>(job.totalSamples));
             releasedSolo_ = releasedSolo;
             replay = samples_.size();
             steps_.reserve(static_cast<size_t>(job.targetMs / 100u + 1u));
@@ -645,9 +645,10 @@ namespace sidfp::detail
             const uint64_t remaining = job.totalSamples - samples_.size();
             const size_t toAppend = static_cast<size_t>(std::min<uint64_t>(remaining, chunk.size()));
             meter.add(chunk.data(), toAppend, steps);
-            std::vector<int16_t> heard;   // freed after the lock is released
+            samples_.stage(chunk.data(), toAppend);
+            PcmSamples heard;   // freed after the lock is released
             std::lock_guard<std::mutex> guard(mutex_);
-            samples_.insert(samples_.end(), chunk.begin(), chunk.begin() + toAppend);
+            samples_.publish();
             steps_.insert(steps_.end(), steps.begin(), steps.end());
             if (!previous_.empty() && (!playPrevious_ || caughtUp() || samples_.size() >= previous_.size()))
             {

@@ -63,7 +63,12 @@ internal sealed class PlayerViewModel : ViewModel
     }
 
     public void Play(string file, int subtune = 0) => Run(() => Session.LoadTune(file, subtune));
-    public void PlayDropped(IReadOnlyList<string> paths) => Run(() => Session.PlayDropped(paths));
+    public bool PlayDropped(IReadOnlyList<string> paths)
+    {
+        bool accepted = false;
+        Run(() => Session.PlayDropped(paths, out accepted));
+        return accepted;
+    }
     public void PlayFromList(IReadOnlyList<string> files, string file) => Run(() => Session.PlayFromList(files, file));
     public void ToggleFavourite() => Run(Session.ToggleFavourite, needsTune: true);
     public void TogglePlay() => Run(Session.TogglePlay, needsTune: true);
@@ -188,6 +193,7 @@ internal sealed class PlayerViewModel : ViewModel
     }
 
     private string _compare = "", _compareNote = "";
+    private string? _shownCompareNote;
     private bool _isComparing;
 
     /// <summary>The button that starts a comparison and changes over between its two sides.</summary>
@@ -341,8 +347,13 @@ internal sealed class PlayerViewModel : ViewModel
         PlaysFromCache = cache.PlayingFromCache;
         var (note, heardOther) = Session.ComparisonStatus();
         IsComparing = note is not null;
-        CompareNote = note is null ? string.Empty : $"{char.ToUpperInvariant(note[0])}{note[1..]}";
-        Compare = note is null ? "Compare A/B" : heardOther ? "Back to A" : Session.IsComparePending ? "Stay with A" : "Go to B";
+        if (!ReferenceEquals(note, _shownCompareNote))
+        {
+            _shownCompareNote = note;
+            CompareNote = note is null ? string.Empty : $"{char.ToUpperInvariant(note[0])}{note.AsSpan(1)}";
+        }
+        Compare = note is null ? "Compare A/B" : Session.IsReturnPending ? "Stay with B"
+            : heardOther ? "Back to A" : Session.IsComparePending ? "Stay with A" : "Go to B";
         Source = cache.PlayingFromCache ? "PCM cache" : "Live emulation";
         Cache = "PCM cache: " + cache.ToShortString();
         Volume = Math.Round(Session.Volume * 100);

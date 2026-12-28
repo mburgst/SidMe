@@ -97,6 +97,33 @@ internal static class GuiChecks
             return comparing && ended;
         }, "B uses the uncommitted filter curve, A and the draft both survive X");
 
+        Check("the comparison button can cancel a pending return to A", () =>
+        {
+            (PlayerViewModel player, MainWindow window) = Open(new StartRequest.Nothing());
+            using PlayerSession session = player.Session;
+            try
+            {
+                session.Reopen(tunes[0], 1);
+                session.ToggleCompare();
+                session.CancelCacheRender();
+                TimeSpan position = session.Player.CacheInfo.Rendered + TimeSpan.FromSeconds(4);
+                if (!SpinWait.SpinUntil(() =>
+                    {
+                        session.Poll();
+                        var other = session.Player.CompareInfo;
+                        return other.HeardOther && other.Rendered > position;
+                    }, TimeSpan.FromSeconds(60)))
+                    return false;
+                session.Seek(position);
+                player.ToggleCompare();
+                if (!session.IsReturnPending || player.Compare != "Stay with B")
+                    return false;
+                player.ToggleCompare();
+                return !session.IsReturnPending && session.Player.CompareInfo.HeardOther && player.Compare == "Back to A";
+            }
+            finally { window.Close(); }
+        }, "while B plays, a second click cancels the queued return and the label changes back");
+
         Check("letters typed in the filter stay text, and the filter narrows the folder", () =>
         {
             (PlayerViewModel player, MainWindow window) = Open(new StartRequest.BrowseFolder(Path.GetDirectoryName(tunes[0])!));
@@ -130,6 +157,27 @@ internal static class GuiChecks
             window.Close();
             return first && second && memory && folder && parsed.SequenceEqual(["/a b/c.sid", "/d e.sid", @"C:\a b\c.sid", @"D:\d.sid"]);
         }, "B then A as dropped, $1000-$103F, one folder plays as a folder, quoted and escaped paths read");
+
+        Check("a rejected drop preserves the active tab and the filtered folder", () =>
+        {
+            (PlayerViewModel player, MainWindow window) = Open(new StartRequest.BrowseFolder(Path.GetDirectoryName(tunes[0])!));
+            using PlayerSession session = player.Session;
+            var tabs = window.FindControl<TabControl>("LibraryTabs")!;
+            player.Library.Filter = "b.sid";
+            player.Library.Selected = player.Library.Entries.Single();
+            var kept = player.Library.Selected;
+            tabs.SelectedIndex = 2;
+            bool Unchanged() => tabs.SelectedIndex == 2 && player.Library.Filter == "b.sid"
+                && player.Library.Selected == kept && player.Library.Entries.Single() == kept;
+            window.OpenDropped([Directory.CreateDirectory(Path.Combine(env.Scratch, "empty-drop")).FullName]);
+            bool empty = Unchanged();
+            window.OpenDropped([Path.Combine(env.Scratch, "absent.sid")]);
+            bool rejected = player.IsError && Unchanged();
+            window.OpenDropped(tunes);
+            bool accepted = tabs.SelectedIndex == 0 && player.Library.Filter.Length == 0 && session.Playlist.SequenceEqual(tunes);
+            window.Close();
+            return empty && rejected && accepted;
+        }, "both an empty folder and a missing tune keep the view; a successful drop opens the playlist");
 
         Check("V marks a favourite, and one played from the list goes on through the list", () =>
         {

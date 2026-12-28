@@ -25,8 +25,12 @@ internal sealed record ConfigOption(
     string Label,
     Func<SidPlaybackSettings, string> Value,
     Func<SidPlaybackSettings, int, SidPlaybackSettings> Change,
-    OptionScope Scope = OptionScope.Any)
+    OptionScope Scope = OptionScope.Any,
+    Func<SidPlaybackSettings, double>? UnitValue = null)
 {
+    public bool Differs(SidPlaybackSettings a, SidPlaybackSettings b) =>
+        UnitValue is { } unit ? unit(a) != unit(b) : Value(a) != Value(b);
+
     /// <summary>The note after the value that says when the option does nothing.</summary>
     public string Suffix(SidPlaybackSettings s)
     {
@@ -95,18 +99,9 @@ internal static class ConfigOptions
         new("SID filter",
             s => OnOff(s.FilterEnabled),
             (s, _) => s with { FilterEnabled = !s.FilterEnabled }),
-        new("6581 filter curve",
-            s => FormatUnit(s.Filter6581Curve),
-            (s, d) => s with { Filter6581Curve = StepUnit(s.Filter6581Curve, d) },
-            OptionScope.ReSidFp),
-        new("6581 filter range",
-            s => FormatUnit(s.Filter6581Range),
-            (s, d) => s with { Filter6581Range = StepUnit(s.Filter6581Range, d) },
-            OptionScope.ReSidFp),
-        new("8580 filter curve",
-            s => FormatUnit(s.Filter8580Curve),
-            (s, d) => s with { Filter8580Curve = StepUnit(s.Filter8580Curve, d) },
-            OptionScope.ReSidFp),
+        Unit("6581 filter curve", s => s.Filter6581Curve, (s, value) => s with { Filter6581Curve = value }),
+        Unit("6581 filter range", s => s.Filter6581Range, (s, value) => s with { Filter6581Range = value }),
+        Unit("8580 filter curve", s => s.Filter8580Curve, (s, value) => s with { Filter8580Curve = value }),
         new("6581 filter caps",
             s => SettingsLabels.Pick(SettingsLabels.Caps6581, s.Caps6581),
             (s, d) => s with { Caps6581 = Wrap(s.Caps6581 + d, SettingsLabels.Caps6581.Length) },
@@ -119,18 +114,9 @@ internal static class ConfigOptions
             s => OnOff(s.StrongPulseSaw),
             (s, _) => s with { StrongPulseSaw = !s.StrongPulseSaw },
             OptionScope.ReSidFp),
-        new("6581 DAC leakage",
-            s => FormatUnit(s.DacLeakage),
-            (s, d) => s with { DacLeakage = StepUnit(s.DacLeakage, d) },
-            OptionScope.ReSidFp),
-        new("6581 wave offset",
-            s => FormatUnit(s.Offset6581),
-            (s, d) => s with { Offset6581 = StepUnit(s.Offset6581, d) },
-            OptionScope.ReSidFp),
-        new("DC-blocker resistance",
-            s => FormatUnit(s.DcbRes),
-            (s, d) => s with { DcbRes = StepUnit(s.DcbRes, d) },
-            OptionScope.ReSidFp),
+        Unit("6581 DAC leakage", s => s.DacLeakage, (s, value) => s with { DacLeakage = value }),
+        Unit("6581 wave offset", s => s.Offset6581, (s, value) => s with { Offset6581 = value }),
+        Unit("DC-blocker resistance", s => s.DcbRes, (s, value) => s with { DcbRes = value }),
         new("Background noise",
             s => s.NoiseLevel == 0 ? "off" : $"{s.NoiseLevel} of {SidPlaybackSettings.MaxNoiseLevel}",
             (s, d) => s with { NoiseLevel = Math.Clamp(s.NoiseLevel + d, SidPlaybackSettings.MinNoiseLevel, SidPlaybackSettings.MaxNoiseLevel) },
@@ -143,7 +129,7 @@ internal static class ConfigOptions
         // A model and whether it is forced are two options, and one thing to say.
         const string DefaultPrefix = "Default ", ForcePrefix = "Force ";
         var parts = new List<string>();
-        foreach (ConfigOption option in All.Where(option => option.Value(settings) != option.Value(other)))
+        foreach (ConfigOption option in All.Where(option => option.Differs(settings, other)))
         {
             string model = option.Label.StartsWith(DefaultPrefix, StringComparison.Ordinal) ? option.Label[DefaultPrefix.Length..]
                 : option.Label.StartsWith(ForcePrefix, StringComparison.Ordinal) ? option.Label[ForcePrefix.Length..] : string.Empty;
@@ -198,6 +184,13 @@ internal static class ConfigOptions
     }
 
     private static string FormatOptionalAddress(ushort address) => address == 0 ? "auto / from tune" : $"${address:X4}";
-    private static string FormatUnit(double value) => $"{value:0.00}";
+    private static ConfigOption Unit(string label, Func<SidPlaybackSettings, double> read,
+        Func<SidPlaybackSettings, double, SidPlaybackSettings> write) =>
+        new(label, s => FormatUnit(read(s)), (s, d) => write(s, StepUnit(read(s), d)), OptionScope.ReSidFp, read);
+
+    // Keep the familiar grid labels. Hand-edited profiles can lie between
+    // steps, so show the exact value there, including in the comparison.
+    private static string FormatUnit(double value) => Math.Round(value, 2) == value
+        ? $"{value:0.00}" : value.ToString("R", System.Globalization.CultureInfo.CurrentCulture);
     private static string OnOff(bool enabled) => enabled ? "on" : "off";
 }

@@ -139,6 +139,79 @@ internal static class ConfigChecks
             return AppConfigStore.Normalize(config).HvscRootFolder is null;
         }, "a null root stays null");
 
+        r.Check("two players merge independent changes, including individual emulation settings", () =>
+        {
+            string dir = Directory.CreateDirectory(Path.Combine(env.Scratch, "shared-settings")).FullName;
+            string file = Path.Combine(dir, "settings.json");
+            string first = Path.Combine(dir, "first.sid"), second = Path.Combine(dir, "second.sid");
+            File.WriteAllBytes(first, Fixtures.SilentPsid());
+            File.WriteAllBytes(second, Fixtures.SilentPsid());
+            foreach (bool reverse in new[] { false, true })
+            {
+                File.WriteAllText(file, """{"volume":1,"other":"keep","playback":{"DigiBoost":false,"extra":42}}""");
+                var a = AppConfigStore.LoadFrom(file).Config;
+                var b = AppConfigStore.LoadFrom(file).Config;
+                a.AutoAdvance = false;
+                a.PlayOrder = PlayOrders.ShuffleFolder;
+                a.LastSidFile = first;
+                a.LastSubtune = 2;
+                a.Playback.DigiBoost = true;
+                b.Volume = 0.75f;
+                b.Playback.DacLeakage = 0.375;
+                AppConfigStore.SaveTo(file, reverse ? b : a);
+                AppConfigStore.SaveTo(file, reverse ? a : b);
+                a.WindowWidth = 1100;
+                AppConfigStore.SaveTo(file, a);
+                var saved = AppConfigStore.LoadFrom(file).Config;
+                if (saved.AutoAdvance || saved.PlayOrder != PlayOrders.ShuffleFolder || saved.WindowWidth != 1100
+                    || saved.Volume != 0.75f || !saved.Playback.DigiBoost || saved.Playback.DacLeakage != 0.375
+                    || saved.LastSidFile != first || saved.LastSubtune != 2 || !File.ReadAllText(file).Contains("keep")
+                    || !File.ReadAllText(file).Contains("extra"))
+                    return false;
+                b.LastSidFile = second;
+                b.LastSubtune = 2;
+                b.Volume = 0.5f;
+                AppConfigStore.SaveTo(file, b);
+                a.LastSubtune = 1;
+                a.Volume = 0.9f;
+                AppConfigStore.SaveTo(file, a);
+                saved = AppConfigStore.LoadFrom(file).Config;
+                if (saved.LastSidFile != first || saved.LastSubtune != 1 || saved.Volume != 0.9f)
+                    return false;
+            }
+            return true;
+        }, "both save orders keep other changes, the latest edit wins and a subtune never attaches to the other player's file");
+
+        r.Check("a later damaged settings file is protected even after a successful load", () =>
+        {
+            string file = Path.Combine(env.Scratch, "late-damage.json");
+            File.WriteAllText(file, "{}");
+            var config = AppConfigStore.LoadFrom(file).Config;
+            config.Volume = 0.5f;
+            foreach (string invalid in new[] { "{broken", "null", """{"Volume":"invalid"}""" })
+            {
+                File.WriteAllText(file, invalid);
+                try { AppConfigStore.SaveTo(file, config); return false; }
+                catch (IOException) { }
+                if (File.ReadAllText(file) != invalid || File.Exists(file + ".bad"))
+                    return false;
+            }
+            File.WriteAllText(file, """{"AutoAdvance":false}""");
+            AppConfigStore.SaveTo(file, config);
+            return AppConfigStore.LoadFrom(file).Config is { Volume: 0.5f, AutoAdvance: false };
+        }, "failed saves leave the file alone and the local changes can be saved after a repair");
+
+        r.Check("concurrent saves to the same settings file retain both edits", () =>
+        {
+            string file = Path.Combine(env.Scratch, "simultaneous-settings.json");
+            var a = AppConfigStore.LoadFrom(file).Config;
+            var b = AppConfigStore.LoadFrom(file).Config;
+            a.WindowHeight = 760;
+            b.Volume = 0.625f;
+            Parallel.Invoke(() => AppConfigStore.SaveTo(file, a), () => AppConfigStore.SaveTo(file, b));
+            return AppConfigStore.LoadFrom(file).Config is { Volume: 0.625f, WindowHeight: 760 };
+        }, "the first two saves share a lock even when there was no file at startup");
+
         r.Check("a corrupt settings.json is moved aside rather than overwritten", () =>
         {
             // A blanket catch used to make a malformed file look like "no config yet", and

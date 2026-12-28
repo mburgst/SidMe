@@ -33,6 +33,8 @@ internal sealed record TuneMeasurement
 
     public required long InitCycles { get; init; }
     public required bool InitReturns { get; init; }
+    public required bool InitJammed { get; init; }
+    public required bool Jammed { get; init; }
 
     public required IReadOnlyList<(int First, int Last)> ZeroPage { get; init; }
 
@@ -63,12 +65,13 @@ internal sealed record TuneMeasurement
         var rows = new List<(string, string)>
         {
             ("Raster time", MostCycles == 0
-                ? "none seen: the tune plays from its main program"
+                ? (Jammed ? "none observed before the processor stopped" : "no call or interrupt observed")
                 : Say($"{AverageLines:0.0} lines on average, {MostLines:0.0} at most, {(IsCalled ? "for a call" : "in a frame")} ({AverageCycles:N0} and {MostCycles:N0} cycles, {CyclesPerFrame / CyclesPerLine} lines are a frame)")),
-            ("Processor", Say($"{Load * 100:0.0} % of its time{(InitReturns || IsCalled ? string.Empty : " for the interrupts; the main program goes on beside them")}")),
+            ("Processor", InitJammed ? "stopped during init" : Say($"{Load * 100:0.0} % of its time{(InitReturns || IsCalled ? string.Empty : " for the interrupts")}")),
             ("Play calls", (IsCalled ? Say($"{CallsPerSecond:0.0} a second{PerFrame()}") : Say($"its own interrupts, {CallsPerSecond:0.0} a second"))
                 + (NmisPerSecond >= 1 ? Say($", and {NmisPerSecond:N0} NMIs a second") : string.Empty)),
-            ("Init", InitReturns ? Say($"{InitCycles:N0} cycles, {InitCycles / (double)CyclesPerFrame:0.0} frames") : "does not return; the main program goes on in it"),
+            ("Init", InitJammed ? "processor stopped on a jam instruction"
+                : InitReturns ? Say($"{InitCycles:N0} cycles, {InitCycles / (double)CyclesPerFrame:0.0} frames") : "did not return within the measurement window"),
             ("Zero page", ZeroPage.Count == 0 ? "not used" : Ranges(ZeroPage)),
             ("Writes outside", Written.Count == 0 ? "nothing, apart from zero page, stack and chips" : Ranges(Written)),
             ("Stack", Say($"{StackBytes} bytes at most")),
@@ -115,16 +118,27 @@ internal sealed class SidUse(int address)
     public int Base => address;
     public long Writes { get; private set; }
     public long VolumeWrites { get; private set; }
+    public long InitWrites { get; private set; }
+    private long _initVolumeWrites;
     public IReadOnlyCollection<int> Voices => _voices;
     public IReadOnlyCollection<int> Filtered => _filtered;
+
+    public void EndInit()
+    {
+        InitWrites = Writes;
+        _initVolumeWrites = VolumeWrites;
+    }
 
     public void Write(int register, byte value)
     {
         Writes++;
         switch (register)
         {
-            case 4 or 11 or 18 when (value & 1) != 0 && (value & 0xF0) != 0:
-                _voices.Add(register / 7 + 1);
+            case 4 or 11 or 18 when (value & 0xF0) != 0:
+                // A waveform can change during release, with the gate low.
+                // Record the selection without claiming a new note started.
+                if ((value & 1) != 0)
+                    _voices.Add(register / 7 + 1);
                 _waves |= value >> 4;
                 break;
             case 0x17 or 0x18:
@@ -163,10 +177,15 @@ internal sealed class SidUse(int address)
             parts.Add(string.Join(", ", Waves.Where((_, i) => (_waves >> i & 1) != 0)));
         parts.Add(_filtered.Count == 0 ? "no filter"
             : $"filter on {string.Join(", ", _filtered)} ({string.Join(", ", new[] { "low", "band", "high" }.Where((_, i) => (_modes >> i & 1) != 0))} pass)");
-        parts.Add(string.Create(CultureInfo.InvariantCulture, $"{Writes / seconds:N0} register writes a second"));
+        if (InitWrites > 0)
+            parts.Add($"{InitWrites} writes during init");
+        long running = Writes - InitWrites;
+        parts.Add(running == 0 ? "no further writes"
+            : string.Create(CultureInfo.InvariantCulture, $"{running / seconds:N0} register writes a second"));
         // More often than any fade or multispeed player changes it.
-        if (VolumeWrites / seconds > 1000)
-            parts.Add(string.Create(CultureInfo.InvariantCulture, $"samples through the volume, {VolumeWrites / seconds:N0} a second"));
+        double volumeRate = (VolumeWrites - _initVolumeWrites) / seconds;
+        if (volumeRate > 1000)
+            parts.Add(string.Create(CultureInfo.InvariantCulture, $"samples through the volume, {volumeRate:N0} a second"));
         return string.Join("; ", parts);
     }
 }

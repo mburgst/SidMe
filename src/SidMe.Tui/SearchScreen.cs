@@ -1,3 +1,4 @@
+using System.Globalization;
 using SidMe.App;
 using SidMe.Hvsc;
 using SidMe.Text;
@@ -59,16 +60,55 @@ internal static class SearchScreen
     internal static Results Search(UserLibrary library, string query)
     {
         var filter = new WordFilter(query);
-        List<FileBrowser.Entry> Listed(IReadOnlyList<LibraryTune> tunes, string mark) =>
-            [.. tunes.Select(tune => new FileBrowser.Entry(FileBrowser.EntryKind.Sid, $"{mark} {tune.Title} - {tune.Author}  {tune.Path}", tune.Path))
-                .Where(entry => filter.Matches(entry.Text))];
+        IReadOnlyList<LibraryTune> favourites = library.Favourites, recent = library.Recent;
+        var entries = new List<FileBrowser.Entry>(filter.IsEmpty ? favourites.Count + recent.Count : 0);
 
-        List<FileBrowser.Entry> favourites = Listed(library.Favourites, "*");
-        List<FileBrowser.Entry> recent = Listed(library.Recent, " ");
-        List<FileBrowser.Entry> entries = [.. favourites, .. recent];
+        void List(IReadOnlyList<LibraryTune> tunes, string mark)
+        {
+            foreach (LibraryTune tune in tunes)
+            {
+                if (!filter.IsEmpty && !filter.MatchesFields(tune.Title, tune.Author, tune.Path, mark, "-"))
+                    continue;
+                entries.Add(new FileBrowser.Entry(FileBrowser.EntryKind.Sid, $"{mark} {tune.Title} - {tune.Author}  {tune.Path}", tune.Path));
+            }
+        }
+
+        List(favourites, "*");
+        int stars = entries.Count;
+        List(recent, " ");
+        int played = entries.Count - stars;
         if (entries.Count == 0)
             entries.Add(Nothing(filter.IsEmpty ? "<nothing yet: V marks a favourite>" : "<no tune matches>"));
-        return new(entries, $"{favourites.Count} favourites (*), then {recent.Count} played last");
+        return new(entries, $"{stars} favourites (*), then {played} played last");
+    }
+
+    /// <summary>Console input can split one character over two consecutive keystrokes.</summary>
+    internal struct TextInput
+    {
+        private char _high;
+        public readonly bool Pending => _high != 0;
+
+        public string Append(string text, char key)
+        {
+            char high = _high;
+            _high = char.IsHighSurrogate(key) ? key : default;
+            if (Pending)
+                return text;
+            if (char.IsLowSurrogate(key))
+                return high == 0 ? text : $"{text}{high}{key}";
+            return text + key;
+        }
+
+        public string Backspace(string text)
+        {
+            if (Pending || text.Length == 0)
+            {
+                _high = default;
+                return text;
+            }
+            int last = StringInfo.ParseCombiningCharacters(text)[^1];
+            return text[..last];
+        }
     }
 
     private static FileBrowser.Entry Nothing(string text) => new(FileBrowser.EntryKind.Notice, text, string.Empty);
@@ -91,6 +131,7 @@ internal static class SearchScreen
             AllowClear: false);
 
         string query = string.Empty;
+        var typing = new TextInput();
         int version = generation();
         var (entries, count, refresh) = source(query);
         DateTime listed = DateTime.UtcNow;
@@ -155,9 +196,9 @@ internal static class SearchScreen
                         return entries[selected].Path;
                     continue;
                 case ConsoleKey.Backspace:
-                    if (query.Length > 0)
+                    if (query.Length > 0 || typing.Pending)
                     {
-                        query = query[..^1];
+                        query = typing.Backspace(query);
                         Update();
                     }
                     continue;
@@ -165,7 +206,10 @@ internal static class SearchScreen
 
             if (!char.IsControl(info.KeyChar))
             {
-                query += info.KeyChar;
+                string next = typing.Append(query, info.KeyChar);
+                if (next == query)
+                    continue;
+                query = next;
                 Update();
             }
         }
