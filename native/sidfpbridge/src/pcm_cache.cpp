@@ -186,7 +186,7 @@ namespace sidfp::detail
         {
             std::lock_guard<std::mutex> guard(mutex_);
             // A second change before the first was heard keeps what is playing.
-            if (!playOn || !playPrevious_ || caughtUp())
+            if (!playOn || !usingPrevious())
             {
                 older.swap(previous_);
                 if (playOn)
@@ -230,6 +230,7 @@ namespace sidfp::detail
             previous.swap(samples_);
             steps_.clear();
             gain_.store(1.0f, std::memory_order_release);
+            lastGain_ = 1.0f;
             cursor_ = 0;
             targetSamples_ = 0;
             targetMs_ = 0;
@@ -244,7 +245,7 @@ namespace sidfp::detail
     {
         std::lock_guard<std::mutex> guard(mutex_);
         const bool rendering = rendering_.load(std::memory_order_acquire);
-        target.enabled = !samples_.empty() || rendering ? 1 : 0;
+        target.enabled = !active().empty() || rendering ? 1 : 0;
         target.rendering = rendering ? 1 : 0;
         target.complete = complete_.load(std::memory_order_acquire) ? 1 : 0;
         target.playingFromCache = playback_.load(std::memory_order_acquire) ? 1 : 0;
@@ -262,23 +263,19 @@ namespace sidfp::detail
     bool PcmCache::hasSamples() const
     {
         std::lock_guard<std::mutex> guard(mutex_);
-        return !samples_.empty();
+        return !active().empty();
     }
 
     bool PcmCache::seekMs(uint32_t positionMs)
     {
         std::lock_guard<std::mutex> guard(mutex_);
-        if (samples_.empty())
+        // A voice change may have replaced samples_ just before this seek.
+        // The previous buffer still plays, even before the first new chunk.
+        const uint64_t rendered = std::max(samples_.size(), playPrevious_ ? previous_.size() : 0);
+        if (rendered == 0)
             return false;
 
-        const uint64_t channels = static_cast<uint64_t>(format_.channels);
-        uint64_t requested = format_.msToSamples(positionMs);
-        requested -= requested % channels;
-        const uint64_t rendered = static_cast<uint64_t>(std::max(samples_.size(), playPrevious_ ? previous_.size() : 0));
-        if (requested > rendered)
-            requested = rendered - (rendered % channels);
-
-        cursor_ = requested;
+        cursor_ = std::min(format_.msToSamples(positionMs), rendered);
         return true;
     }
 
@@ -293,7 +290,7 @@ namespace sidfp::detail
         std::lock_guard<std::mutex> guard(mutex_);
         // The same test fill() uses to end the stream: nothing more is coming.
         const bool finished = complete_.load(std::memory_order_acquire) || !rendering_.load(std::memory_order_acquire);
-        if (samples_.empty() || cursor_ < active().size() || !finished)
+        if (active().empty() || cursor_ < active().size() || !finished)
             return false;
 
         cursor_ = 0;
@@ -316,7 +313,7 @@ namespace sidfp::detail
             return true;
         }
 
-        if (samples_.empty())
+        if (active().empty())
             return false;
 
         playback_.store(true, std::memory_order_release);
@@ -334,6 +331,7 @@ namespace sidfp::detail
         sample -= sample % channels;
         playPrevious_ = false;
         cursor_ = std::min(sample, rendered - (rendered % channels));
+        lastGain_ = gain();   // the source switch itself already has a crossfade
         playback_.store(true, std::memory_order_release);
         return true;
     }
@@ -343,16 +341,15 @@ namespace sidfp::detail
         std::lock_guard<std::mutex> guard(mutex_);
         // The same "nothing more is coming" test fill() and rewindIfFinished() use.
         const bool finished = complete_.load(std::memory_order_acquire) || !rendering_.load(std::memory_order_acquire);
-        return Extent{ static_cast<uint64_t>(samples_.size()), targetSamples_, !finished };
+        return Extent{ static_cast<uint64_t>(samples_.size()), targetSamples_, !finished, steps_.size() };
     }
 
     size_t PcmCache::fill(int16_t* out, size_t requestedSamples, float volume,
                           std::atomic<bool>& playing, std::atomic<bool>& endOfStream)
     {
         size_t written = 0;
-        volume *= gain();
-
         std::lock_guard<std::mutex> guard(mutex_);
+        const float targetGain = gain();
         const std::vector<int16_t>& source_samples = active();
         while (written < requestedSamples)
         {
@@ -377,8 +374,25 @@ namespace sidfp::detail
                 static_cast<uint64_t>(requestedSamples - written)));
 
             const int16_t* source = source_samples.data() + static_cast<size_t>(cursor_);
-            for (size_t i = 0; i < available; i++)
-                out[written + i] = scaleSample(source[i], volume);
+            if (lastGain_ == targetGain)
+            {
+                const float level = volume * targetGain;
+                for (size_t i = 0; i < available; i++)
+                    out[written + i] = scaleSample(source[i], level);
+            }
+            else
+            {
+                // A late loudness measurement arrived. Ramp over one device
+                // block, with the same gain for both channels of a frame.
+                const size_t channels = static_cast<size_t>(format_.channels);
+                const float step = (targetGain - lastGain_) / static_cast<float>(available);
+                for (size_t i = 0; i < available; i++)
+                {
+                    const float level = lastGain_ + step * static_cast<float>(i - i % channels);
+                    out[written + i] = scaleSample(source[i], volume * level);
+                }
+                lastGain_ = targetGain;
+            }
 
             cursor_ += available;
             written += available;
@@ -566,7 +580,7 @@ namespace sidfp::detail
             const size_t toAppend = static_cast<size_t>(std::min<uint64_t>(remaining, chunk.size()));
             samples_.insert(samples_.end(), chunk.begin(), chunk.begin() + toAppend);
             steps_.insert(steps_.end(), steps.begin(), steps.end());
-            if (!previous_.empty() && (!playPrevious_ || caughtUp()))
+            if (!previous_.empty() && (!playPrevious_ || samples_.size() >= previous_.size()))
             {
                 heard.swap(previous_);
                 playPrevious_ = false;

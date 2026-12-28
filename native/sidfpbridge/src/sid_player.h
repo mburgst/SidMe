@@ -108,6 +108,10 @@ namespace sidfp::detail
         /// by the caller.
         void performSwitch();
 
+        /// A comparison switched before the first measurable passage. Called
+        /// by the render thread with mutex_ held, never in the audio callback.
+        void matchPendingGain();
+
         /// Drops both renders and the comparison. After stopDevice().
         void clearCaches();
 
@@ -200,6 +204,8 @@ namespace sidfp::detail
         // The render with the other settings of a comparison.
         PcmCache other_;
         bool comparing_ = false;   // guarded by mutex_
+        bool gainPending_ = false;
+        size_t lastGainSteps_ = 0;
 
         std::atomic<uint64_t> callbackCount_{0};
         std::atomic<uint32_t> deviceRestarts_{0};

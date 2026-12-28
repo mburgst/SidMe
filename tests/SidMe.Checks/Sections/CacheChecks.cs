@@ -44,6 +44,62 @@ internal static class CacheChecks
             }
         }, "the render reports complete, the WAV is written, and cache playback engages");
 
+        r.Check("fractional stereo frames at 44.1 kHz are rounded down in the cache and WAV", () =>
+        {
+            string tune = Path.Combine(env.Scratch, "alignment.sid");
+            string wav = Path.Combine(env.Scratch, "alignment.wav");
+            File.WriteAllBytes(tune, Fixtures.AudiblePsid());
+            using var player = new SidPlayer(env.Roms, sampleRate: 44_100, stereo: true);
+            player.LoadSidFile(tune);
+            player.StartCacheRender(TimeSpan.FromMilliseconds(1005), wav);
+            AudioCacheInfo info = Fixtures.WaitWhileRendering(player, TimeSpan.FromSeconds(60));
+            const int frames = 44_100 * 1005 / 1000;
+            using var reader = new BinaryReader(File.OpenRead(wav));
+            reader.BaseStream.Position = 32;
+            ushort align = reader.ReadUInt16();
+            reader.BaseStream.Position = 40;
+            uint bytes = reader.ReadUInt32();
+            Console.WriteLine($"          {info.RenderedSamples} samples, {bytes} bytes, {align} bytes per frame");
+            return info.Complete && info.LastResult == 0 && info.RenderedSamples == frames * 2
+                && info.TotalSamples == info.RenderedSamples && align == 4 && bytes == frames * align
+                && reader.BaseStream.Length == 44 + bytes;
+        }, "44,320 complete frames, 177,280 data bytes, no dangling channel");
+
+        r.Check("two players can export to the same WAV without sharing a temporary file", () =>
+        {
+            string folder = Directory.CreateDirectory(Path.Combine(env.Scratch, "parallel-wav")).FullName;
+            string wav = Path.Combine(folder, "shared.wav");
+            string oldPart = wav + ".part";
+            File.WriteAllText(oldPart, "another writer");
+            using var first = new SidPlayer(env.Roms);
+            using var second = new SidPlayer(env.Roms);
+            TimeSpan length = TimeSpan.FromSeconds(2);
+            TimeSpan timeout = TimeSpan.FromSeconds(60);
+
+            byte[] Render(SidPlayer player, string name, byte[] tune)
+            {
+                string path = Path.Combine(folder, name);
+                File.WriteAllBytes(path + ".sid", tune);
+                player.LoadSidFile(path + ".sid");
+                player.StartCacheRender(length, path + ".wav");
+                if (Fixtures.WaitWhileRendering(player, timeout) is not { Complete: true, LastResult: 0 })
+                    throw new InvalidOperationException("The reference WAV did not render.");
+                return File.ReadAllBytes(path + ".wav");
+            }
+
+            byte[] a = Render(first, "one", Fixtures.AudiblePsid());
+            byte[] b = Render(second, "two", Fixtures.ThreeVoicePsid());
+            first.StartCacheRender(length, wav);
+            second.StartCacheRender(length, wav);
+            var one = Fixtures.WaitWhileRendering(first, timeout);
+            var two = Fixtures.WaitWhileRendering(second, timeout);
+            byte[] result = File.ReadAllBytes(wav);
+            return one.LastResult == 0 && two.LastResult == 0 && !a.AsSpan().SequenceEqual(b)
+                && (a.AsSpan().SequenceEqual(result) || b.AsSpan().SequenceEqual(result))
+                && Directory.EnumerateFiles(folder, "*.part").SequenceEqual([oldPart])
+                && File.ReadAllText(oldPart) == "another writer";
+        }, "one complete export at the destination, both writers done, the unrelated .part file untouched");
+
         r.Check("a WAV exports to a path containing non-ASCII characters", () =>
         {
             // The bridge takes the path as UTF-8, but a narrow std::ofstream goes through
@@ -205,7 +261,7 @@ internal static class CacheChecks
             AudioCacheInfo during = player.CacheInfo;
             AudioCacheInfo done = Fixtures.WaitWhileRendering(player, TimeSpan.FromSeconds(60));
             long expected = 44 + (long)ready.RenderedSamples * sizeof(short);
-            bool written = File.Exists(wav) && new FileInfo(wav).Length == expected && !File.Exists(wav + ".part");
+            bool written = File.Exists(wav) && new FileInfo(wav).Length == expected && !Directory.EnumerateFiles(env.Scratch, "*.part").Any();
 
             // A different length is a different cache, so that one is rendered.
             player.StartCacheRender(TimeSpan.FromSeconds(3), Path.Combine(env.Scratch, "other.wav"));
@@ -274,7 +330,7 @@ internal static class CacheChecks
                     continue;   // the export won the race and replaced the file; try again
 
                 return File.ReadAllText(wav) == "an earlier export"
-                    && !File.Exists(wav + ".part")
+                    && !Directory.EnumerateFiles(env.Scratch, "*.part").Any()
                     && after.Complete && string.IsNullOrEmpty(after.WavPath);
             }
 
@@ -347,7 +403,13 @@ internal static class CacheChecks
         r.Check("muting is heard soon in live playback, and in cache playback without a break", () =>
         {
             string tune = Path.Combine(env.Scratch, "voices-live.sid");
-            File.WriteAllBytes(tune, Fixtures.ThreeVoicePsid());
+            // PSID v5, 40 seconds per song: enough for the seek to 5 s plus
+            // the full 30 s timeout, without a three-minute default render.
+            byte[] voices = Fixtures.ThreeVoicePsid();
+            voices[5] = 5;
+            voices[0x76] = 0x04;
+            byte[] timed = [.. voices, 0x00, 0x40, 0, 0, 0x00, 0x40, 0, 0];
+            File.WriteAllBytes(tune, timed);
             using var session = new PlayerSession(new SidPlayer(env.Roms), new AppConfiguration { AutoAdvance = false }, env.Roms);
             session.LoadTune(tune);
             SidPlayer player = session.Player;
@@ -367,7 +429,8 @@ internal static class CacheChecks
             session.SetVoices(all);
             double second = Until(silent: false);
 
-            Fixtures.WaitWhileRendering(player, TimeSpan.FromSeconds(60));
+            if (!Fixtures.WaitWhileRendering(player, TimeSpan.FromSeconds(60)).Complete)
+                return false;
             session.Seek(TimeSpan.FromSeconds(5) - player.CurrentTime);
             TimeSpan before = player.CurrentTime;
             // Two changes at once: the second must not cut off what plays.

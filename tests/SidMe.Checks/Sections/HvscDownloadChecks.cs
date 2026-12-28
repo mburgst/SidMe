@@ -118,6 +118,70 @@ internal static class HvscDownloadChecks
                 && HvscRelease.Installed(root) == 86;
         }, "Same untouched, Changed and New written, Gone gone with its folder, Edited and Mine kept, respelt.sid now Respelt.sid");
 
+        r.Check("an update restores a same-size local change and indexes the bytes it installed", () =>
+        {
+            string root = Path.Combine(folder, "repair", "C64Music");
+            byte[] original = Fixtures.SilentPsid(1);
+            "Original"u8.CopyTo(original.AsSpan(0x16));
+            byte[] edited = [.. original];
+            "Modified"u8.CopyTo(edited.AsSpan(0x16));
+            const string path = "MUSICIANS/A/Same.sid";
+            byte[] database = SongLengths(("A/Same.sid", original));
+            Put(root, path, edited);
+            Put(root, "DOCUMENTS/HVSC.txt", "Release 85"u8.ToArray());
+            Put(root, "DOCUMENTS/Songlengths.md5", database);
+            var installer = new HvscInstaller(root);
+            HvscInstaller.Result result = installer.Install(file =>
+            {
+                file("C64Music/" + path, original);
+                file("C64Music/DOCUMENTS/HVSC.txt", "Release 86"u8);
+                file("C64Music/DOCUMENTS/Songlengths.md5", database);
+            }, default, expectedVersion: 86);
+            return result is { Written: 2, Removed: 0 }
+                && File.ReadAllBytes(Path.Combine(root, path)).SequenceEqual(original)
+                && installer.Headers["/" + path].Title == "Original";
+        }, "the unchanged catalogue does not mask an edit on disk");
+
+        r.Check("a bad catalogue or release is refused before a single collection file is written or removed", () =>
+        {
+            string root = Path.Combine(folder, "rejected", "C64Music");
+            byte[] old = Fixtures.SilentPsid(1), replacement = Fixtures.SilentPsid(2);
+            byte[] before = SongLengths(("A/Keep.sid", old), ("A/Change.sid", old), ("A/Gone.sid", old));
+            Put(root, "MUSICIANS/A/Keep.sid", old);
+            Put(root, "MUSICIANS/A/Change.sid", old);
+            Put(root, "MUSICIANS/A/Gone.sid", old);
+            Put(root, "DOCUMENTS/HVSC.txt", "Release 85"u8.ToArray());
+            Put(root, "DOCUMENTS/Songlengths.md5", before);
+            byte[] valid = SongLengths(("A/Keep.sid", old), ("A/Change.sid", replacement), ("B/New.sid", replacement));
+
+            bool Unchanged(byte[] catalogue, string release = "Release 86", bool duplicate = false)
+            {
+                bool refused = Refuses(() => new HvscInstaller(root).Install(file =>
+                {
+                    // A change and an addition before the decoder delivers the documents.
+                    file("C64Music/MUSICIANS/A/Change.sid", replacement);
+                    file("C64Music/MUSICIANS/B/New.sid", replacement);
+                    file("C64Music/MUSICIANS/A/Keep.sid", old);
+                    if (duplicate)
+                        file("C64Music/MUSICIANS/A/Keep.sid", old);
+                    file("C64Music/DOCUMENTS/HVSC.txt", Encoding.Latin1.GetBytes(release));
+                    file("C64Music/DOCUMENTS/Songlengths.md5", catalogue);
+                }, default, expectedVersion: 86));
+                return refused && HvscRelease.Installed(root) == 85
+                    && File.ReadAllBytes(Path.Combine(root, "DOCUMENTS/Songlengths.md5")).SequenceEqual(before)
+                    && !Directory.Exists(Path.Combine(root, "MUSICIANS/B"))
+                    && new[] { "Keep.sid", "Change.sid", "Gone.sid" }.All(name =>
+                        File.ReadAllBytes(Path.Combine(root, "MUSICIANS/A", name)).SequenceEqual(old));
+            }
+
+            return Unchanged([]) && Unchanged(SongLengths())
+                && Unchanged(SongLengths(("A/Change.sid", replacement), ("B/New.sid", replacement)))
+                && Unchanged(SongLengths(("A/Keep.sid", old), ("A/Change.sid", old), ("B/New.sid", replacement)))
+                && Unchanged(SongLengths(("A/Keep.sid", old), ("A/Change.sid", replacement), ("B/Other.sid", replacement)))
+                && Unchanged([.. valid, .. "; /MUSICIANS/A/Truncated.sid"u8])
+                && Unchanged(valid, duplicate: true) && Unchanged(valid, "Release 87") && Unchanged(valid, "unknown");
+        }, "empty, missing, mismatched, truncated and duplicate entries or wrong release leave all old files alone");
+
         r.Check("an update cut short still counts as the old release", () =>
         {
             string root = Path.Combine(folder, "cut", "C64Music");
@@ -135,7 +199,7 @@ internal static class HvscDownloadChecks
             }
             catch (OperationCanceledException)
             {
-                return HvscRelease.Installed(root) == 85;
+                return HvscRelease.Installed(root) == 85 && !File.Exists(Path.Combine(root, "MUSICIANS/A/New.sid"));
             }
         }, "OperationCanceledException, and HVSC.txt says 85, so the next update completes it");
 
@@ -144,8 +208,53 @@ internal static class HvscDownloadChecks
             string root = Path.Combine(folder, "strange", "C64Music");
             return Refuses(() => new HvscInstaller(root).Install(file => file("C64Music/../../escaped.sid", [1]), default))
                 && Refuses(() => new HvscInstaller(root).Install(file => file("C64Music/MUSICIANS/A.sid", [1]), default))
-                && !File.Exists(Path.Combine(folder, "escaped.sid"));
+                && !File.Exists(Path.Combine(folder, "escaped.sid")) && !Directory.Exists(root);
         }, "InvalidDataException for both, nothing written outside");
+
+        r.Check("an update never follows a linked folder to replace or remove a tune", () =>
+        {
+            var links = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "MUSICIANS/A", "MUSICIANS/B/File.sid" };
+            HvscInstaller.RejectLinkedTargets(["MUSICIANS/AB/File.sid"], links);
+            if (!Refuses(() => HvscInstaller.RejectLinkedTargets(["MUSICIANS/a/Nested/File.sid"], links))
+                || !Refuses(() => HvscInstaller.RejectLinkedTargets(["MUSICIANS/B/File.sid"], links)))
+                return false;
+
+            string root = Path.Combine(folder, "links", "C64Music");
+            string outside = Path.Combine(folder, "elsewhere");
+            string link = Path.Combine(root, "MUSICIANS", "A");
+            Directory.CreateDirectory(Path.GetDirectoryName(link)!);
+            byte[] original = Fixtures.SilentPsid(), replacement = Fixtures.SilentPsid(1);
+            Put(outside, "File.sid", original);
+            Put(root, "DOCUMENTS/HVSC.txt", "Release 85"u8.ToArray());
+            Put(root, "DOCUMENTS/Songlengths.md5", SongLengths(("A/File.sid", original)));
+            try
+            {
+                Directory.CreateSymbolicLink(link, outside);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+            {
+                Console.WriteLine("          folder links unavailable here, checked the link decisions only");
+                return true;
+            }
+
+            try
+            {
+                bool Rejected(string path) => Refuses(() => new HvscInstaller(root).Install(file =>
+                {
+                    file("C64Music/DOCUMENTS/HVSC.txt", "Release 86"u8);
+                    file("C64Music/DOCUMENTS/Songlengths.md5", SongLengths((path, replacement)));
+                    file("C64Music/MUSICIANS/" + path, replacement);
+                }, default));
+                return Rejected("A/File.sid") && Rejected("B/Other.sid")
+                    && File.ReadAllBytes(Path.Combine(outside, "File.sid")).SequenceEqual(original)
+                    && !Directory.Exists(Path.Combine(root, "MUSICIANS", "B"))
+                    && HvscRelease.Installed(root) == 85;
+            }
+            finally
+            {
+                Directory.Delete(link);
+            }
+        }, "linked files and folders are refused before changing the collection");
 
         r.Check("only a sound answer of the HVSC site is taken", () =>
             HvscRelease.Parse(Answer) is { Version: 86, Archive.AbsolutePath: "/HVSC_86-all-of-them.7z" }
@@ -181,16 +290,21 @@ internal static class HvscDownloadChecks
             broken.UpdateHvsc(folder);
             string failure = Await(broken);
             using var slow = Session(env, new Site(null));
+            string tune = Path.Combine(folder, "cancel.sid");
+            File.WriteAllBytes(tune, Fixtures.SilentPsid());
+            slow.Reopen(tune, 1);
             slow.UpdateHvsc(folder);
             bool running = slow.UpdateHvsc(folder).Contains("is running", StringComparison.Ordinal);
-            slow.CancelRender();
+            bool rendering = slow.Player.CacheInfo.Rendering;
+            string action = slow.CancelRender();
+            bool keptRender = rendering && action.Contains("HVSC download", StringComparison.Ordinal) && slow.Player.CacheInfo.Rendering;
             string cancelled = Await(slow);
             Console.WriteLine($"          {failure} / {cancelled}");
-            return running && failure.StartsWith("The HVSC download failed", StringComparison.Ordinal)
+            return running && keptRender && failure.StartsWith("The HVSC download failed", StringComparison.Ordinal)
                 && cancelled.StartsWith("HVSC download cancelled", StringComparison.Ordinal)
                 && slow.NeedsHvscFolder
                 && Directory.GetFiles(AppConfigStore.ConfigDirectory, "hvsc-download*").Length == 0;
-        }, "an error for the first, a plain message after X for the second");
+        }, "an error for the first, X cancels the second and leaves the automatic cache render running");
     }
 
     private static PlayerSession Session(TestEnv env, Site site) =>

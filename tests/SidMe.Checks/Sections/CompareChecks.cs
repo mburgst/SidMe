@@ -97,6 +97,50 @@ internal static class CompareChecks
                 && !player.CompareInfo.Active && player.IsPlaying && player.CacheInfo.PlayingFromCache;
         }, "six changes within 60 ms of the clock, the difference in loudness within 3 dB of that in level, and A plays on after the end");
 
+        r.Check("B selected before a common loudness measurement is attenuated as soon as A arrives", () =>
+        {
+            string tune = Path.Combine(env.Scratch, "compare-early.sid");
+            File.WriteAllBytes(tune, Fixtures.PulseSawPsid());
+            using var player = new SidPlayer(env.Roms);
+            player.ApplySettings(player.Settings with { ForceSidModel = true, DefaultSidModel = 0, PowerOnDelay = 1000, NoiseLevel = 0 });
+            player.LoadSidFile(tune);
+            TimeSpan length = TimeSpan.FromSeconds(3);
+
+            // Start A later so the change happens before the first common
+            // 400 ms block on every machine, independent of render speed.
+            player.StartCompare(player.Settings with { StrongPulseSaw = true }, length);
+            if (!WaitFor(() => player.CompareInfo.Complete) || !player.SelectCompared(true)
+                || player.CompareInfo.DifferenceDb is not null)
+                return false;
+
+            int Peak()
+            {
+                player.SeekCache(TimeSpan.FromMilliseconds(500));
+                player.Play();
+                if (!WaitFor(() => player.CurrentTime > TimeSpan.FromMilliseconds(800)))
+                    throw new InvalidOperationException("The device did not play B.");
+                int peak = 0;
+                for (int i = 0; i < 20; i++)
+                {
+                    peak = Math.Max(peak, player.AudioDebug.OutputPeak);
+                    Thread.Sleep(5);
+                }
+                player.Pause();
+                return peak;
+            }
+
+            int original = Peak();
+            player.StartCacheRender(length, null);
+            if (!Fixtures.WaitWhileRendering(player, TimeSpan.FromSeconds(60)).Complete)
+                return false;
+            int matched = Peak();
+            CompareInfo info = player.CompareInfo;
+            double attenuation = 20 * Math.Log10((double)original / matched);
+            Console.WriteLine($"          B peak {original} before A, {matched} after, {attenuation:0.0} dB down, measured {info.DifferenceDb:0.0} dB");
+            return info.HeardOther && info.DifferenceDb is float db && db > 3 && matched > 0
+                && attenuation > 3 && Math.Abs(attenuation - db) < 3;
+        }, "B stays selected and the actual output level falls without another switch");
+
         r.Check("E compares with the other SID chip, changes over, and Y keeps B", () =>
         {
             string tune = Path.Combine(env.Scratch, "compare-session.sid");
@@ -134,7 +178,9 @@ internal static class CompareChecks
         r.Check("another tune ends the comparison, E starts it again with the same settings, and X ends it", () =>
         {
             string tune = Path.Combine(env.Scratch, "compare-next.sid");
-            File.WriteAllBytes(tune, Fixtures.FilteredPsid());
+            // Exercise X with a complete A as well as the separate in-flight
+            // case. The first song has a known 7.5 s length.
+            File.WriteAllBytes(tune, Fixtures.PsidV5WithSongLengths());
             using var session = new PlayerSession(new SidPlayer(env.Roms), new AppConfiguration { AutoAdvance = false }, env.Roms);
             session.LoadTune(tune);
             session.CompareWith(session.Player.Settings with { Filter6581Curve = 0.9 });
@@ -142,9 +188,12 @@ internal static class CompareChecks
             bool ended = session.Compared is null;
             session.ToggleCompare();
             bool again = session.Compared is { Filter6581Curve: 0.9 };
-            Fixtures.WaitWhileRendering(session.Player, TimeSpan.FromSeconds(120));
+            if (!Fixtures.WaitWhileRendering(session.Player, TimeSpan.FromSeconds(60)).Complete)
+                return false;
             string x = session.CancelRender();
-            return ended && again && x.StartsWith("Comparison ended", StringComparison.Ordinal) && session.Compared is null;
+            session.Poll();
+            return ended && again && x.StartsWith("Comparison ended", StringComparison.Ordinal)
+                && session.Compared is null && !session.IsComparePending && session.Player.CacheInfo.LastResult == 0;
         }, "no comparison after the load, filter curve 0.9 again with E, and none after X");
     }
 

@@ -186,19 +186,25 @@ internal sealed partial class PlayerSession
         return failure is null ? "Rendering the PCM cache again." : $"PCM cache not started: {failure}";
     }
 
+    /// <summary>X ends a comparison first, then a download, then an export or the automatic render.</summary>
     public string CancelRender()
+    {
+        if (Compared is not null)
+            return EndCompare();
+        if (!HvscDownload.Running)
+            return CancelCacheRender();
+
+        HvscDownload.Cancel();
+        return "Cancelling the HVSC download.";
+    }
+
+    /// <summary>The cache button always acts on the render, even during a comparison.</summary>
+    public string CancelCacheRender()
     {
         // The bridge cancels only the worker and leaves the playback source alone,
         // so a key press with nothing running changes nothing and says so.
         if (!Player.CacheInfo.Rendering)
-        {
-            if (Compared is not null)
-                return EndCompare();
-            if (!HvscDownload.Running)
-                return "No PCM cache render is running.";
-            HvscDownload.Cancel();
-            return "Cancelling the HVSC download.";
-        }
+            return "No PCM cache render is running.";
 
         RenderChanged();
         Player.CancelCacheRender();
@@ -216,20 +222,23 @@ internal sealed partial class PlayerSession
         // Offset from where the user is actually listening. cache.Position only
         // advances while playing FROM the cache, so during live playback it sits at
         // zero and every seek jumped back to the start of the tune.
-        TimeSpan requested = Player.CurrentTime + delta;
+        TimeSpan current = Player.CurrentTime;
+        TimeSpan requested = current + delta;
         if (requested < TimeSpan.Zero)
             requested = TimeSpan.Zero;
 
         if (RestartIdlePrerender(cache, requested) is string restarted)
             return restarted + " Seeking works once it has rendered that far.";
 
-        // Enabled goes true the moment rendering starts, but the cache is empty
-        // until the first samples land and seeking into it then fails.
-        if (cache.RenderedSamples == 0)
-            return "Still rendering. Try again in a moment.";
-
-        if (cache.Rendered > TimeSpan.Zero && requested > cache.Rendered)
-            requested = cache.Rendered;
+        // Render progress describes A's new samples only. B may be playing, or
+        // the previous voice mix may still be available while A catches up.
+        // The bridge knows which buffer is heard and how far it can seek.
+        if (!cache.PlayingFromCache)
+        {
+            if (cache.RenderedSamples == 0 || (delta > TimeSpan.Zero && cache.Rendered <= current))
+                return cache.Rendering ? "Still rendering. Try again in a moment."
+                    : $"The PCM cache ends at {TimeFormat.ClockTenths(cache.Rendered)}. Staying live.";
+        }
 
         // Positioned before switching, so the first buffer comes from the target.
         // No Play() afterwards. A running device switches to the cache by itself,
@@ -237,8 +246,9 @@ internal sealed partial class PlayerSession
         // end of the song started it over from 0:00. Landing there now ends the
         // stream as playing through to it would, and auto-advance takes over.
         Player.SeekCache(requested);
+        TimeSpan reached = Player.CacheInfo.Position;
         Player.SetCachePlayback(true);
 
-        return $"Seeked PCM cache to {TimeFormat.ClockTenths(requested)}.";
+        return $"Seeked PCM cache to {TimeFormat.ClockTenths(reached)}.";
     }
 }

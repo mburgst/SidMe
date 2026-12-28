@@ -129,7 +129,7 @@ internal sealed class PlayerApp : IDialogHost
                 VoiceScreen.Show(_session, this);
                 return _session.Voices.Describe();
             }, "U", "mute voices or play one alone"),
-            new([ConsoleKey.X], NeedsTune: false, Modal: false, _ => _session.CancelRender(), "X", "cancel a running cache render, WAV export or HVSC download"),
+            new([ConsoleKey.X], NeedsTune: false, Modal: false, _ => _session.CancelRender(), "X", "end A/B, otherwise cancel HVSC download, WAV export or cache render"),
             new([ConsoleKey.I], NeedsTune: true, Modal: true, _ =>
             {
                 TextDialog.Show("HVSC songlength / STIL information", _session.Hvsc.DescribeFor(_session.Player.CurrentInfo), this);
@@ -319,7 +319,7 @@ internal sealed class PlayerApp : IDialogHost
 
     private void Quit()
     {
-        _session.SaveVolume();
+        _session.SavePendingSettings();
         _quit = true;
     }
 

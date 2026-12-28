@@ -65,12 +65,10 @@ internal sealed class HvscDownload(Func<HttpClient>? client = null) : IDisposabl
                 : $"{name}: downloading, {done >> 20} MB", cancel).ConfigureAwait(false);
 
             _note = $"{name}: unpacking";
-            // The documents come first and are few; the tunes are one block, whose
-            // unpacking is over when the first of them arrives.
             var installer = new HvscInstaller(target);
-            HvscInstaller.Result result = installer.Install(archive, (read, files) => _note = files < 1000
-                ? $"{name}: unpacking, {read.ToString("P0", CultureInfo.CurrentCulture)}"
-                : $"{name}: comparing and writing, {files:N0} files", cancel);
+            HvscInstaller.Result result = installer.Install(archive, latest.Version,
+                read => _note = $"{name}: unpacking, {read.ToString("P0", CultureInfo.CurrentCulture)}",
+                files => _note = $"{name}: comparing and writing, {files:N0} files", cancel);
 
             _note = $"{name}: preparing the search";
             if (HvscCollection.ConfiguredDatabases(target).SongLengthsPath is string songLengths)

@@ -15,7 +15,7 @@ internal static class SearchScreen
     /// <summary>The list for <paramref name="query"/> in a collection.</summary>
     internal static (List<FileBrowser.Entry> Entries, string Count) Search(HvscSearch search, string query)
     {
-        (List<FoundTune> shown, int total) = search.Find(query, MaxShown);
+        var (shown, total, note, _) = search.Find(query, MaxShown);
         bool technical = TechnicalTerm.AnyIn(query);
         List<FileBrowser.Entry> entries = shown
             .Select(tune => new FileBrowser.Entry(FileBrowser.EntryKind.Sid,
@@ -30,7 +30,6 @@ internal static class SearchScreen
             : total == 1 ? "1 tune matches" : $"{total:N0} tunes match";
         if (string.IsNullOrWhiteSpace(query))
             count = $"also {TechnicalTerm.Help}";
-        string note = search.NoteOn(query);
         return (entries, note.Length == 0 ? count : $"{count} ({note})");
     }
 

@@ -125,19 +125,28 @@ public sealed class SidPlayer : IDisposable
         if (!File.Exists(path))
             throw new FileNotFoundException("SID file was not found.", path);
 
+        byte[] data = ReadSidFile(path);
+        int result = SidFpNative.sidfp_load_memory(_handle, data, data.Length, subtune);
+        RefreshAfter(result);
+    }
+
+    /// <summary>One bounded read for playback, the index and metadata, using the same handle for size and content.</summary>
+    internal static byte[] ReadSidFile(string path)
+    {
         // Reject by length before reading. libsidplayfp caps a tune at 65662 bytes,
         // so a mis-named large file was read whole and copied again natively only to
         // be refused; a 500 MB one took the process past a gigabyte.
-        long length = new FileInfo(path).Length;
+        using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, bufferSize: 0);
+        long length = file.Length;
         if (length > MaxSidFileBytes)
         {
             throw new InvalidDataException(
                 $"\"{Path.GetFileName(path)}\" is {length:N0} bytes. A SID tune is at most {MaxSidFileBytes:N0}.");
         }
 
-        byte[] data = File.ReadAllBytes(path);
-        int result = SidFpNative.sidfp_load_memory(_handle, data, data.Length, subtune);
-        RefreshAfter(result);
+        byte[] data = new byte[(int)length];
+        file.ReadExactly(data);
+        return data;
     }
 
     /// <summary>

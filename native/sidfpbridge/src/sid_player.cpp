@@ -22,6 +22,12 @@ namespace sidfp::detail
 {
     namespace
     {
+        // Only ever down: raising the quieter side could clip it.
+        float attenuation(double db)
+        {
+            return db <= 0.0 ? 1.0f : static_cast<float>(std::pow(10.0, -db / 20.0));
+        }
+
         /// subtune <= 0 means the tune's start song. Rejects rather than letting
         /// SidTune::selectSong clamp: that silently replaces an out-of-range
         /// request with the start song and returns it, never 0, so a check on its
@@ -437,7 +443,9 @@ namespace sidfp::detail
             targetMs = MaxCacheRenderMs;
 
         job.targetMs = targetMs;
-        job.totalSamples = (static_cast<uint64_t>(targetMs) * static_cast<uint64_t>(format_.sampleRate) * static_cast<uint64_t>(format_.channels)) / 1000ull;
+        // Fractional frames (e.g. 1005 ms at 44.1 kHz) must never leave a
+        // single channel's sample dangling at the end of a stereo WAV.
+        job.totalSamples = format_.msToSamples(targetMs);
         return job.totalSamples != 0;
     }
 
@@ -624,6 +632,9 @@ namespace sidfp::detail
         if (!other_.start(std::move(job)))
             return fail("Could not start the PCM cache render thread.", -85);
 
+        // A voice change restarts both renders without another selectCompared.
+        gainPending_ = comparing_ && heardCache() != nullptr;
+        lastGainSteps_ = 0;
         comparing_ = true;
         lastError_.clear();
         return 0;
@@ -639,12 +650,38 @@ namespace sidfp::detail
         if (other == other_.playbackActive())
             return 0;
 
-        // Only ever down: raising the quieter one could clip it.
         double db = 0.0;
         const bool measured = other_.louderThan(cache_, db);
-        const auto attenuation = [](double by) { return by <= 0.0 ? 1.0f : static_cast<float>(std::pow(10.0, -by / 20.0)); };
-        return switchTo(other ? other_ : cache_, measured ? attenuation(-db) : 1.0f, measured ? attenuation(db) : 1.0f,
+        const int result = switchTo(other ? other_ : cache_, attenuation(-db), attenuation(db),
             true, format_.msToSamples(250), other ? "The render with the other settings" : "The PCM cache");
+        if (result == 0)
+        {
+            gainPending_ = !measured;
+            lastGainSteps_ = 0;
+        }
+        return result;
+    }
+
+    void SidFpPlayer::matchPendingGain()
+    {
+        // Switching needs 250 ms in hand, measuring needs at least 400 ms
+        // above the silence gate. Retry only after both meters have more data.
+        const auto a = cache_.extent();
+        const auto b = other_.extent();
+        const size_t steps = std::min(a.loudnessSteps, b.loudnessSteps);
+        if (steps == lastGainSteps_)
+            return;
+
+        lastGainSteps_ = steps;
+        double db = 0.0;
+        if (other_.louderThan(cache_, db))
+        {
+            cache_.setGain(attenuation(-db));
+            other_.setGain(attenuation(db));
+            gainPending_ = false;
+        }
+        else if (!a.growing && !b.growing)
+            gainPending_ = false;
     }
 
     int SidFpPlayer::endCompare()
@@ -960,6 +997,9 @@ namespace sidfp::detail
             {
                 {
                     std::lock_guard<std::recursive_mutex> guard(mutex_);
+
+                    if (comparing_ && gainPending_)
+                        matchPendingGain();
 
                     // Re-checked under the lock: every mutation path clears
                     // playing_ before taking this mutex, so once it holds it this

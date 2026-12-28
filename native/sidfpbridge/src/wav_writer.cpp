@@ -5,10 +5,31 @@
 #include <fstream>
 #include <system_error>
 
+#ifdef _WIN32
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
+
 namespace sidfp::detail
 {
     namespace
     {
+        // The window and terminal can export the same tune at once. A shared
+        // .part file let either writer truncate, rename or discard the other's
+        // output. Keep the name short, including for a long destination name.
+        std::filesystem::path partialPath(const std::filesystem::path& target)
+        {
+#ifdef _WIN32
+            const auto pid = _getpid();
+#else
+            const auto pid = getpid();
+#endif
+            static std::atomic<uint64_t> next{0};
+            const auto number = next.fetch_add(1, std::memory_order_relaxed);
+            return target.parent_path() / (".sidme-" + std::to_string(pid) + "-" + std::to_string(number) + ".part");
+        }
+
         void writeLE16(std::ofstream& stream, uint16_t value)
         {
             char bytes[2]
@@ -70,8 +91,7 @@ namespace sidfp::detail
         // settings change say, destroyed the earlier good file the moment the new
         // export failed or was cancelled.
         const std::filesystem::path target = std::filesystem::u8path(path);
-        std::filesystem::path partial = target;
-        partial += ".part";
+        const std::filesystem::path partial = partialPath(target);
 
         std::ofstream stream(partial, std::ios::binary | std::ios::trunc);
         if (!stream)

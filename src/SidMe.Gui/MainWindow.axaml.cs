@@ -22,6 +22,7 @@ internal sealed partial class MainWindow : Window
     private readonly StartRequest _start = new StartRequest.Nothing();
     /// <summary>Where the data sheet stands among the detail pages; it is measured while it is open.</summary>
     private const int SheetPage = 2;
+    private const int SettingsPage = 3;
 
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(100) };
     private readonly Shortcut[] _shortcuts = [];
@@ -49,11 +50,17 @@ internal sealed partial class MainWindow : Window
             new("A", "auto-advance on / off", [Key.A], _ => player.ToggleAutoAdvance()),
             new("Z", "next play order", [Key.Z], _ => player.CyclePlayOrder()),
             new("M", "play from the live emulation or the PCM cache", [Key.M], _ => player.ToggleSource()),
-            new("E", "compare two settings (A/B): start, then change over at the same position", [Key.E], _ => player.ToggleCompare()),
+            new("E", "compare A/B, using the draft on the Emulation tab", [Key.E], _ =>
+            {
+                if (DetailTabs.SelectedIndex == SettingsPage)
+                    player.Settings.Compare();
+                else
+                    player.ToggleCompare();
+            }),
             new("Y", "keep the settings of B", [Key.Y], _ => player.KeepCompared()),
             new("U", "every voice on again; the buttons mute them", [Key.U], _ => player.AllVoices()),
             new("K", "write the song to a WAV file", [Key.K], _ => player.ExportWav()),
-            new("X", "cancel a running cache render, WAV export or HVSC download; end a comparison", [Key.X], _ => player.CancelRender()),
+            new("X", "end A/B, otherwise cancel HVSC download, WAV export or cache render", [Key.X], _ => player.CancelRender()),
             new("B / O", "choose a folder of tunes", [Key.B, Key.O], _ => OnOpenFolder(null, new RoutedEventArgs())),
             new("G", "browse files / browse HVSC", [Key.G], _ => { LibraryTabs.SelectedIndex = 0; ShowView(!player.Library.IsHvsc); }),
             new("J", "show the playing tune in the browser", [Key.J], _ => ShowPlaying()),
@@ -65,7 +72,7 @@ internal sealed partial class MainWindow : Window
             new("D", "download the HVSC, or update the collection", [Key.D], _ => OnUpdateHvsc(null, new RoutedEventArgs())),
             new("I", "the tune's HVSC song lengths and STIL text", [Key.I], _ => DetailTabs.SelectedIndex = 1),
             new("W", "data sheet for programmers: raster time, zero page, memory written, SID use", [Key.W], _ => DetailTabs.SelectedIndex = SheetPage),
-            new("C", "emulation settings", [Key.C], _ => DetailTabs.SelectedIndex = 3),
+            new("C", "emulation settings", [Key.C], _ => DetailTabs.SelectedIndex = SettingsPage),
             new("L", "messages", [Key.L], _ => DetailTabs.SelectedIndex = 4),
             new("F1", "these keys", [Key.F1], _ => DetailTabs.SelectedIndex = 5),
             new("Enter", "in a list: play the tune or open the folder", [], _ => { }),
@@ -487,7 +494,7 @@ internal sealed partial class MainWindow : Window
     private void OnPreviousSubtune(object? sender, RoutedEventArgs e) => _player.PreviousSubtune();
     private void OnToggleSource(object? sender, RoutedEventArgs e) => _player.ToggleSource();
     private void OnExportWav(object? sender, RoutedEventArgs e) => _player.ExportWav();
-    private void OnCancelRender(object? sender, RoutedEventArgs e) => _player.CancelRender();
+    private void OnCancelRender(object? sender, RoutedEventArgs e) => _player.CancelCacheRender();
     private void OnSettingsApply(object? sender, RoutedEventArgs e) => _player.Settings.Apply();
     private void OnToggleCompare(object? sender, RoutedEventArgs e) => _player.ToggleCompare();
     private void OnKeepCompared(object? sender, RoutedEventArgs e) => _player.KeepCompared();
@@ -518,7 +525,7 @@ internal sealed partial class MainWindow : Window
 
         _timer.Stop();
         SaveSize();
-        _player.Session.SaveVolume();
+        _player.Session.SavePendingSettings();
     }
 
     private void OnKeepRunning(object? sender, RoutedEventArgs e) => QuitQuestion.IsVisible = false;

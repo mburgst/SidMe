@@ -31,7 +31,7 @@ installed. The packages are not signed: Windows asks once ("More info", "Run
 anyway"), and on macOS the unpacked folder has to be released first:
 
 ```bash
-xattr -dr com.apple.quarantine SidMe-osx-*
+xattr -dr com.apple.quarantine SidMe-*-osx-*/
 ```
 
 Files and folders can be dropped on either player; several become a playlist.
@@ -163,11 +163,14 @@ U          voices: mute them or play one alone (in the window: all on again)
 M          toggle playback source between live emulation and the PCM cache
 ←/→        seek 5 s within the PCM cache, rendering it again if it was cancelled
 ↑/↓        seek 30 s within the PCM cache
-X          cancel a running cache render, WAV export or HVSC download
+X          end A/B first, otherwise cancel an HVSC download, then a WAV export or cache render
 I          HVSC info screen (STIL text, song lengths) for the loaded tune
 H          pick the HVSC root folder
 D          download the HVSC, or update the collection to the current release
 C          configuration screen for libsidplayfp/libresidfp options
+E          compare settings A/B, or hear the draft on the Emulation page
+Y          keep B during a comparison
+W          measured data sheet for the current song
 R          re-probe local roms folder
 L          message log: everything the status line has shown
 F1 or ?    help: every key, and where the settings and WAVs are kept
@@ -214,12 +217,19 @@ neither here.
 `D`, or Update in the window's HVSC view, asks the HVSC's own site for the current
 release and downloads it, about 80 MB; SidMe uses the network at no other time.
 Without a collection it asks for a folder and puts `C64Music` there, about 500 MB.
-An existing collection is updated in place: only files that changed are written,
-and tunes the HVSC has dropped are removed. Files you added, and tunes you
-changed that the HVSC has dropped, stay. A tune of yours under the name of one of
-the HVSC's becomes the HVSC's. A download that is cancelled or breaks off leaves
-the collection usable, and the next one completes it. Unpacking takes about 450 MB
-of memory for a while.
+Before updating an existing collection, SidMe checks the announced release
+number and matches every SID path and checksum in the archive against the new
+Songlengths.md5. A mismatch stops the update before any collection files change.
+Use the collection's actual location for updates. Linked targets are refused.
+Unpacking needs about 450 MB of memory and a similar amount of temporary disk
+space in addition to the download and the installed collection.
+
+An update replaces files that differ from the new release, including local edits
+of the same size. Keep your own versions under separate names. Files you added
+and tunes you changed that the HVSC has dropped stay. Only unmodified tunes
+listed in the previous release and absent from the new one are removed.
+The release marker is written last. If applying an update is interrupted, run it
+again to finish. The graphical player's Cancel buttons each stop their own task.
 
 The search takes any words in any order: `hubbard 1985-1986`, `turrican 2` (which
 also finds "Turrican II"), `stil:jarre`. `title:`, `author:` and `stil:` look in
@@ -227,6 +237,9 @@ that field alone, `year:1987` and a range at the year; words with one typing err
 are found when nothing else matches. The first search of a collection reads
 every tune in the background, which can take some minutes. Until then file and
 folder names are searched. After a download there is nothing left to read.
+The first search after upgrading from 1.5.0 rebuilds the index once to correct
+v5 sizes and SID counts. A missing or unreadable file is retried when the index
+is next opened.
 
 Technical words ask about the file, alone or beside others:
 
@@ -252,7 +265,8 @@ Compare on the settings page hears the settings being edited there as B. The
 louder of the two is turned down to the other, so that the ear judges the sound
 and not the volume, and the status names the difference. `Y` keeps B, `X` ends the
 comparison. B has to be rendered up to the position first, which takes a moment
-late in a song.
+late in a song. If a switch happens before the first loudness reading, the
+volume is matched once both sides have enough signal.
 
 `W` shows the data sheet of the song. It comes from running its code on a small
 6510 of SidMe's own, without sound, for the length of the song, or about a minute
@@ -453,8 +467,8 @@ never the file itself:
 
 ## NuGet
 
-The core and the terminal player have no packages; everything they need is in the
-base class library. The graphical player uses Avalonia 12 (`Avalonia`,
+The core uses `Tmds.DBus.Protocol` for Linux media keys. The terminal player
+adds no other packages. The graphical player uses Avalonia 12 (`Avalonia`,
 `Avalonia.Desktop`, `Avalonia.Themes.Fluent`, `Avalonia.Fonts.Inter`), and the
 checks `Avalonia.Headless`.
 

@@ -779,11 +779,11 @@ internal sealed partial class PlayerSession : IDisposable
     public string SoloVoice(Voice voice) => SetVoices(Voices.Solo(voice));
     public string AllVoices() => SetVoices(Voices with { Muted = 0 });
 
-    /// <summary>Writes the volume if it changed since the last save; for quitting.</summary>
-    public void SaveVolume()
+    /// <summary>Flushes pending changes, including a subtune picked just before quitting.</summary>
+    public string? SavePendingSettings()
     {
-        if (_savedVolume != Volume || _browserMoved)
-            TrySaveConfig();
+        _settingsChangedUtc = null;
+        return _savedVolume != Volume || _savedSubtune != Config.LastSubtune || _browserMoved ? TrySaveConfig() : null;
     }
 
     /// <summary>How long +/- must rest before a volume change is written.</summary>
@@ -801,8 +801,7 @@ internal sealed partial class PlayerSession : IDisposable
         if (_settingsChangedUtc is not DateTime changed || DateTime.UtcNow - changed < SettleDelay)
             return null;
 
-        _settingsChangedUtc = null;
-        return _savedVolume != Volume || _savedSubtune != Config.LastSubtune || _browserMoved ? TrySaveConfig() : null;
+        return SavePendingSettings();
     }
 
     /// <summary>The browser shows another folder or view: kept like the volume, once it has rested.</summary>

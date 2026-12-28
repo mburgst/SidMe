@@ -52,6 +52,66 @@ public sealed record SidHeader(string Magic, int Version, int DataOffset, uint S
             hasPages ? file[0x79] : (byte)0);
     }
 
+    /// <summary>Chip addresses in the order used by libsidplayfp. Empty for an impossible v5 layout.</summary>
+    internal ReadOnlySpan<ushort> SidBases(ReadOnlySpan<byte> file, ushort flags)
+    {
+        static bool Valid(byte value) => (value & 1) == 0 && value is (>= 0x42 and < 0x80) or >= 0xE0;
+        static ushort Address(byte value) => (ushort)(0xD000 | value << 4);
+
+        if (Version < 3)
+            return [0xD400];
+
+        byte a = file[0x7A], b = file[0x7B];
+        if (Version != 5)
+        {
+            bool second = Valid(a), third = Version >= 4 && b != a && Valid(b);
+            if (second && third)
+                return new ushort[] { 0xD400, Address(a), Address(b) };
+            if (second || third)
+                return new ushort[] { 0xD400, Address(second ? a : b) };
+            return [0xD400];
+        }
+
+        // V5 uses the first byte for count and spacing and the second for an
+        // optional starting address. Spacing alternates from that start.
+        int count = a & 15, layout = a >> 4;
+        if (count < 2)
+            return [0xD400];
+        if (layout > 6)
+            return [];
+        (int first, int next) = layout switch
+        {
+            0 => (0x20, 0x20),
+            1 => (0x40, 0x40),
+            2 => (0x80, 0x80),
+            3 => (0x100, 0x100),
+            4 => (0x20, 0x60),
+            5 => (0x20, 0xE0),
+            _ => (0x100, 0x300),
+        };
+        bool customStart = Valid(b);
+        var addresses = new ushort[count];
+        addresses[0] = 0xD400;
+        for (int i = 1; i < count; i++)
+        {
+            int address;
+            if (i == 1 && customStart)
+                address = Address(b);
+            else
+            {
+                address = addresses[i - 1] + first;
+                (first, next) = (next, first);
+                if (address is >= 0xD800 and < 0xDE00)
+                    address += 0x600;
+            }
+            const ushort fmOpl = 1 << 11;
+            if (address > 0xDFE0 || (address >= 0xDF00 && (flags & fmOpl) != 0))
+                return [];
+            addresses[i] = (ushort)address;
+        }
+        return addresses;
+    }
+
     /// <summary>What the file says about the memory around the tune.</summary>
     public string DescribeFree() =>
         Version < 2 ? "not stated (version 1 file)"

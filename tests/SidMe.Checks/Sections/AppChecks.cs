@@ -79,8 +79,7 @@ internal static class AppChecks
 
         r.Check("a settings save that cannot replace settings.json leaves no temporary file behind", () =>
         {
-            // The temporary name is per process, so no later save reuses it: one left
-            // by a move that failed stayed for good, one more for every session.
+            // No later save reuses a temporary that a failed move left behind.
             string dir = Directory.CreateTempSubdirectory("sidfp-save-").FullName;
             string? previous = Environment.GetEnvironmentVariable(AppConfigStore.ConfigDirectoryVariable);
             Environment.SetEnvironmentVariable(AppConfigStore.ConfigDirectoryVariable, dir);
@@ -106,6 +105,19 @@ internal static class AppChecks
                 try { Directory.Delete(dir, recursive: true); } catch (IOException) { }
             }
         }, "the save throws, and the folder holds no *.tmp file");
+
+        r.Check("overlapping saves in one process keep separate temporary files", () =>
+        {
+            string path = Path.Combine(env.Scratch, "overlap", "index.bin");
+            AtomicFile.Write(path, stream =>
+            {
+                stream.WriteByte(1);
+                AtomicFile.Write(path, other => other.WriteByte(2));
+                stream.WriteByte(3);
+            });
+            return File.ReadAllBytes(path).AsSpan().SequenceEqual(new byte[] { 1, 3 })
+                && !Directory.EnumerateFiles(Path.GetDirectoryName(path)!, "*.tmp").Any();
+        }, "the last completed write is intact and no temporary file remains");
 
         r.Check("dialog text wraps at spaces, splits words longer than a line, and expands tabs", () =>
         {
@@ -281,6 +293,17 @@ internal static class AppChecks
                 && noEntries.Count == 1 && noEntries[0].Kind == FileBrowser.EntryKind.Notice && noCount.StartsWith("0 tunes match (");
         }, "\"DELTA hubbard\" finds Delta.sid; name matches come before folder matches; the count is capped; a changed database is read again");
 
+        r.Check("a path-only answer still requests a refresh if indexing finishes before display", () =>
+        {
+            (string root, _) = Fixtures.ShortTuneCollection(env.Scratch, "search-refresh", ["One.sid"], 1, "0:10");
+            using var search = new HvscSearch(root, Path.Combine(root, "DOCUMENTS", "Songlengths.md5"), null);
+            var first = search.Find("load:$1000", 10);
+            search.Prepare().GetAwaiter().GetResult();
+            var final = search.Find("load:$1000", 10);
+            return first.Refresh && first.Total == 0 && first.Note.Contains("reading titles", StringComparison.Ordinal)
+                && !final.Refresh && final.Total == 1 && final.Note.Length == 0;
+        }, "the first result still carries its own progress, and the second uses the technical index");
+
         r.Check("the full search finds title, author, year and STIL text, Roman numbers and a typing error, and comes back from its cache", () =>
         {
             static byte[] Tune(string title, string author, string released)
@@ -351,6 +374,29 @@ internal static class AppChecks
             bool aside = four.Favourites.Count == 0 && File.Exists(file + ".bad") && four.ToggleFavourite(a);
             return added && shared && removed && aside;
         }, "both marked and both heard, the latest first; one unmarked; the damaged file renamed to .bad");
+
+        r.Check("two players can change their shared library at once without losing entries", () =>
+        {
+            string path = Path.Combine(env.Scratch, "shared", "library.json");
+            using var start = new Barrier(2);
+            void Add(string prefix)
+            {
+                var library = new UserLibrary(path);
+                if (!start.SignalAndWait(TimeSpan.FromSeconds(10)))
+                    throw new TimeoutException("The other library writer did not start.");
+                for (int i = 0; i < 5; i++)
+                {
+                    var item = new LibraryTune($"{prefix}-{i}.sid", prefix, "");
+                    library.ToggleFavourite(item);
+                    library.Played(item);
+                }
+            }
+            Task.WaitAll(Task.Factory.StartNew(() => Add("GUI"), TaskCreationOptions.LongRunning),
+                Task.Factory.StartNew(() => Add("TUI"), TaskCreationOptions.LongRunning));
+            var saved = new UserLibrary(path);
+            return saved.Favourites.Distinct().Count() == 10 && saved.Recent.Distinct().Count() == 10
+                && saved.Favourites.All(saved.Recent.Contains);
+        }, "all ten favourites and all ten recent tunes are present");
 
         r.Check("the music routine is recognised by signature, in the list's order, and the built-in list is there", () =>
         {

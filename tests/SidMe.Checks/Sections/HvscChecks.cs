@@ -180,6 +180,36 @@ internal static class HvscChecks
             return m.SongLengths is not null && m.SongLengthError is null;
         }, "song lengths matched through the tune's own MD5, no database error recorded");
 
+        r.Check("a missing or oversized file is retried when the saved search index opens again", () =>
+        {
+            (string root, string[] tunes) = Fixtures.ShortTuneCollection(fixture, "recover",
+                ["Good.sid", "Missing.sid", "Large.sid"], songs: 1, length: "0:30", _ => Fixtures.SilentPsid(1));
+            string database = Path.Combine(root, "DOCUMENTS", "Songlengths.md5");
+            string cache = Path.Combine(root, "index.bin");
+            TuneIndex Load() => TuneIndex.Load(root, database, null, null, CancellationToken.None, cache);
+            File.Delete(tunes[1]);
+            using (var large = new FileStream(tunes[2], FileMode.Open, FileAccess.Write))
+                large.SetLength((1 << 20) + 1);
+            TuneIndex first = Load();
+            bool missing = first.Find("load:$1000", 10).Total == 1
+                && first.Find("missing", 10).Shown is [{ ReadFailed: true }]
+                && first.Find("large", 10).Shown is [{ ReadFailed: true }];
+
+            // Hold the catalogue fixed. The successful entry remains cached, so
+            // even removing that file cannot hide a full rebuild from this test.
+            File.Delete(tunes[0]);
+            byte[] repaired = Fixtures.SilentPsid(1);
+            "Recovered"u8.CopyTo(repaired.AsSpan(0x16));
+            File.WriteAllBytes(tunes[1], repaired);
+            File.WriteAllBytes(tunes[2], repaired);
+            TuneIndex second = Load();
+            File.Delete(tunes[1]);
+            File.Delete(tunes[2]);
+            TuneIndex third = Load();
+            return missing && second.Find("load:$1000", 10).Total == 3 && second.Find("title:recovered", 10).Total == 2
+                && third.Find("load:$1000", 10).Total == 3 && third.Find("title:recovered", 10).Total == 2;
+        }, "only the failed reads are retried, and the repaired index survives another restart");
+
         try { Directory.Delete(fixture, recursive: true); } catch { /* best effort */ }
     }
 

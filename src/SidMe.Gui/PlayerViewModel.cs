@@ -90,6 +90,7 @@ internal sealed class PlayerViewModel : ViewModel
     public void ToggleSource() => Run(Session.ToggleCacheSource, needsTune: true);
     public void ExportWav() => Run(Session.ExportWav, needsTune: true);
     public void CancelRender() => Run(Session.CancelRender);
+    public void CancelCacheRender() => Run(Session.CancelCacheRender);
     public void ToggleAutoAdvance() => Run(Session.ToggleAutoAdvance);
     public void CyclePlayOrder() => Run(Session.CyclePlayOrder);
     public void ToggleVoice(Voice voice) => Run(() => Session.ToggleVoice(voice), needsTune: true);

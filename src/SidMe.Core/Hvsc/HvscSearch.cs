@@ -11,23 +11,14 @@ internal sealed class HvscSearch(string root, string songLengthsPath, string? st
     private Task? _loading;
     private volatile TuneIndex? _index;
     private double _progress;
-    private string? _failure;
+    private volatile string? _failure;
 
     public string Root => root;
 
-    /// <summary>Whether titles, authors, years and STIL are searched, not only paths.</summary>
-    public bool IsComplete => _index is not null;
-
     public int Count => _index?.Count ?? HvscDatabaseIndex.GetPathList(songLengthsPath).Count;
 
-    public bool Failed => _failure is not null;
-
-    /// <summary>What a list adds to its count: how far the reading is, and what an unfinished word is missing.</summary>
-    public string NoteOn(string query) => string.Join("; ", new[] { TechnicalTerm.NoteOn(query), Progress }.Where(text => text.Length > 0));
-
-    private string Progress => IsComplete ? string.Empty
-        : _failure is not null ? $"names only: {_failure}"
-        : $"names only so far, reading titles: {_progress:P0}";
+    /// <summary>Refresh belongs to the result. The index may finish before the UI displays it.</summary>
+    internal readonly record struct Result(List<FoundTune> Shown, int Total, string Note, bool Refresh);
 
     /// <summary>Starts reading the index, once.</summary>
     public Task Prepare() => _loading ??= Task.Run(() =>
@@ -45,13 +36,20 @@ internal sealed class HvscSearch(string root, string songLengthsPath, string? st
         }
     });
 
-    public (List<FoundTune> Shown, int Total) Find(string query, int max)
+    public Result Find(string query, int max)
     {
+        string note = TechnicalTerm.NoteOn(query);
         if (_index is TuneIndex index)
-            return index.Find(query, max);
+        {
+            var matches = index.Find(query, max);
+            return new Result(matches.Shown, matches.Total, note, Refresh: false);
+        }
 
         (List<string> paths, int total) = HvscDatabaseIndex.GetPathList(songLengthsPath).Find(query, max);
-        return ([.. paths.Select(path => new FoundTune(path, string.Empty, string.Empty, string.Empty))], total);
+        string? failure = _failure;
+        string progress = failure is null ? $"names only so far, reading titles: {_progress:P0}" : $"names only: {failure}";
+        return new Result([.. paths.Select(path => new FoundTune(path, string.Empty, string.Empty, string.Empty))],
+            total, note.Length == 0 ? progress : $"{note}; {progress}", Refresh: failure is null);
     }
 
     /// <summary>Stops a reading still going on.</summary>

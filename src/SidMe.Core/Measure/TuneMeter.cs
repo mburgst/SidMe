@@ -18,7 +18,8 @@ internal static class TuneMeter
     /// <param name="onFrame">Is handed the machine before init and at the start of each call or frame; for checks.</param>
     public static TuneMeasurement Measure(ReadOnlySpan<byte> file, int song, TimeSpan length, CancellationToken cancel = default, Action<Machine>? onFrame = null)
     {
-        if (TuneFacts.Parse(file) is not TuneFacts facts || SidHeader.Parse(file) is not SidHeader header)
+        if (SidHeader.Parse(file) is not SidHeader header ||
+            TuneFacts.Parse(file, header, out ReadOnlySpan<byte> data, out ReadOnlySpan<ushort> sidBases) is not TuneFacts facts)
             throw new NotSupportedException("Only PSID and RSID files can be measured.");
         if (facts.IsBasic)
             throw new NotSupportedException("A BASIC tune needs the C64's BASIC, which the measurement does without.");
@@ -28,11 +29,11 @@ internal static class TuneMeter
         bool timed = (header.Speed >> Math.Clamp(song - 1, 0, 31) & 1) != 0;
         double clock = TuneMeasurement.Clock(ntsc);
         var machine = new Machine(ntsc);
-        machine.Load(facts.Load, file[^facts.Size..]);
+        machine.Load(facts.Load, data);
 
-        List<SidUse> sids = [new(0xD400)];
-        foreach (byte place in facts.Sids > 1 ? file.Slice(0x7A, facts.Sids - 1) : [])
-            sids.Add(new SidUse(0xD000 | place << 4));
+        var sids = new List<SidUse>(sidBases.Length);
+        foreach (ushort address in sidBases)
+            sids.Add(new SidUse(address));
         var undeclared = new SortedSet<int>();
         machine.OnIoWrite = (address, value) =>
         {

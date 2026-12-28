@@ -60,9 +60,9 @@ internal sealed class MusicRoutines
         byte[] file;
         try
         {
-            file = File.ReadAllBytes(path);
+            file = SidPlayer.ReadSidFile(path);
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException)
         {
             return null;
         }

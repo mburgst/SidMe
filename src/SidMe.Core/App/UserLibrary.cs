@@ -9,8 +9,8 @@ public sealed record LibraryTune(string Path, string Title, string Author);
 
 /// <summary>
 /// The favourites and the tunes played last, in library.json beside the settings.
-/// Every change reads the file again first, so two players running at once add to
-/// each other's lists instead of replacing them.
+/// A separate lock file covers the read, change and replacement, so the GUI and
+/// terminal cannot both start from the same old list and lose an edit.
 /// </summary>
 internal sealed partial class UserLibrary(string? path = null)
 {
@@ -96,24 +96,44 @@ internal sealed partial class UserLibrary(string? path = null)
 
     private void Change(Action<Lists> change)
     {
-        Lists lists = Read();
+        using var guard = LockLibrary();
+        Lists lists = Read(locked: true);
         change(lists);
         AtomicFile.WriteText(_path, JsonSerializer.Serialize(lists, LibraryJson.Default.Lists));
         _lists = lists;
         Version++;
     }
 
+    private FileStream LockLibrary()
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
+        // Keep the lock file in place. Deleting it would allow a second lock
+        // on a new file while the first one was still held on Unix.
+        for (int attempt = 0; ; attempt++)
+        {
+            try
+            {
+                return new FileStream(_path + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (IOException) when (attempt < 50)
+            {
+                Thread.Sleep(10);
+            }
+        }
+    }
+
     /// <summary>
     /// The lists on disk. A damaged file is moved aside, not written over. One that
     /// cannot be read throws, which keeps a change from replacing it.
     /// </summary>
-    private Lists Read()
+    private Lists Read(bool locked = false)
     {
         try
         {
             if (!File.Exists(_path))
                 return new Lists();
-            Lists? lists = JsonSerializer.Deserialize(File.ReadAllText(_path), LibraryJson.Default.Lists);
+            using var stream = new FileStream(_path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            Lists? lists = JsonSerializer.Deserialize(stream, LibraryJson.Default.Lists);
             if (lists is { Favourites: not null, Recent: not null })
             {
                 lists.Favourites.RemoveAll(tune => tune?.Path is null);
@@ -125,6 +145,12 @@ internal sealed partial class UserLibrary(string? path = null)
         {
         }
 
+        if (!locked)
+        {
+            // A writer may have repaired the file while we were reading it.
+            using var guard = LockLibrary();
+            return Read(locked: true);
+        }
         File.Move(_path, _path + ".bad", overwrite: true);
         return new Lists();
     }

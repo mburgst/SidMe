@@ -110,6 +110,33 @@ internal static class MeasureChecks
                 && m.AverageCycles is > 100 and < 200 && m.Written.SequenceEqual([(0x314, 0x315)]);
         }, "98.5 interrupts a second from a timer of 10,000 cycles, VIC and CIA 1 written, only the vector at $0314 outside");
 
+        r.Check("the default raster interrupt runs on both PAL and NTSC when a PSID has no play address", () =>
+        {
+            byte[] tune = Fixtures.SilentPsid();
+            tune[0x0C] = tune[0x0D] = 0;
+            byte[] code =
+            [
+                0xA9, 0x0B, 0x8D, 0x14, 0x03, 0xA9, 0x10, 0x8D, 0x15, 0x03, 0x60, // vector to $100B, RTS
+                0xA9, 0x11, 0x8D, 0x04, 0xD4,                                      // start voice 1
+                0x0E, 0x19, 0xD0, 0x4C, 0x31, 0xEA,                                // ASL $D019, JMP $EA31
+            ];
+            code.CopyTo(tune, 0x7C);
+            tune[0x77] = 4;
+            TuneMeasurement pal = TuneMeter.Measure(tune, 1, TimeSpan.FromSeconds(2));
+            tune[0x77] = 8;
+            TuneMeasurement ntsc = TuneMeter.Measure(tune, 1, TimeSpan.FromSeconds(2));
+            // An explicitly programmed line 311 is still unreachable on NTSC.
+            TuneMeasurement off = TuneMeter.Measure(tune, 1, TimeSpan.FromSeconds(2), onFrame: machine =>
+            {
+                machine.Write(0xD011, 0x9B);
+                machine.Write(0xD012, 0x37);
+            });
+            Console.WriteLine($"          PAL {pal.CallsPerSecond:0.00}, NTSC {ntsc.CallsPerSecond:0.00}, line 311 on NTSC {off.CallsPerSecond:0.00}");
+            return Math.Abs(pal.CallsPerSecond - 50.12) < 0.1 && Math.Abs(ntsc.CallsPerSecond - 59.83) < 0.1
+                && pal.MostCycles > 0 && ntsc.MostCycles > 0 && pal.Sids[0].Writes > 0 && ntsc.Sids[0].Writes > 0
+                && off.CallsPerSecond == 0 && off.Sids[0].Writes == 0;
+        }, "one call per frame with SID writes on both standards until the tune chooses an unreachable line");
+
         r.Check("the technical words of the search find by address, size, chip, clock, free memory and routine", () =>
         {
             static byte[] Tune(ushort load, int size, byte flags, byte freeStart = 0, byte freePages = 0)
@@ -167,6 +194,72 @@ internal static class MeasureChecks
 
         if (!r.Section("Data sheet in the player", Needs.Player))
             return;
+
+        r.Check("the search and data sheet load the same v5 program as libsidplayfp with either form of load address", () =>
+        {
+            using var player = new SidPlayer(env.Roms);
+            byte[] direct = Fixtures.PsidV5WithSongLengths();
+            byte[] embedded = [.. direct[..0x7C], 0x00, 0x10, .. direct[0x7C..]];
+            embedded[8] = embedded[9] = 0;
+            foreach (byte[] tune in new[] { direct, embedded })
+            {
+                string path = Path.Combine(env.Scratch, $"sheet-v5-{tune.Length}.sid");
+                File.WriteAllBytes(path, tune);
+                player.LoadSidFile(path);
+                SidTuneInfo info = player.CurrentInfo;
+                TuneMeasurement sheet = TuneMeter.Measure(tune, 1, TimeSpan.FromSeconds(1));
+                if (TuneFacts.Parse(tune) is not TuneFacts facts || info.C64DataLength != 64 || facts.Size != info.C64DataLength
+                    || facts.Load != info.LoadAddress || facts.End != 0x103F || !TechnicalTerm.Parse("size:64")!.Matches!(facts)
+                    || !TechnicalTerm.Parse("free:$1040-$1047")!.Matches!(facts)
+                    || sheet is not { DataBytes: 64, InitCycles: 6, AverageCycles: 6, InitReturns: true })
+                    return false;
+            }
+            // No flag means all bytes are data. A claimed table must fit after the address.
+            byte[] plain = [.. direct];
+            plain[0x76] = 0;
+            return TuneFacts.Parse(plain)?.Size == 72 && TuneFacts.Parse(direct.AsSpan(0, 0x7C + 7)) is null
+                && TuneFacts.Parse(embedded.AsSpan(0, 0x7C + 2 + 8)) is null;
+        }, "64 bytes at $1000, both RTS instructions still execute in six cycles, no table bytes counted as code");
+
+        r.Check("v5 chip counts and base addresses agree with libsidplayfp and writes reach every declared chip", () =>
+        {
+            using var player = new SidPlayer(env.Roms);
+            (byte Layout, byte Start, ushort[] Bases)[] cases =
+            [
+                (0x03, 0, [0xD400, 0xD420, 0xD440]),
+                (0x42, 0x50, [0xD400, 0xD500]),
+                (0x43, 0, [0xD400, 0xD420, 0xD480]),
+                (0x43, 0x7E, [0xD400, 0xD7E0, 0xDE00]),
+            ];
+            foreach ((byte layout, byte start, ushort[] bases) in cases)
+            {
+                byte[] tune = Fixtures.Psid(1, 1, 0x1000, payload: 32, version: 5);
+                (tune[0x7A], tune[0x7B]) = (layout, start);
+                tune[0x7C] = 0x60;   // init returns
+                int p = 0x7F;
+                tune[p++] = 0xA9;
+                tune[p++] = 0x11;
+                foreach (ushort address in bases)
+                {
+                    tune[p++] = 0x8D;
+                    BinaryPrimitives.WriteUInt16LittleEndian(tune.AsSpan(p), (ushort)(address + 4));
+                    p += 2;
+                }
+                tune[p] = 0x60;
+
+                string path = Path.Combine(env.Scratch, $"sheet-v5-{layout}-{start}.sid");
+                File.WriteAllBytes(path, tune);
+                player.LoadSidFile(path);
+                SidTuneInfo info = player.CurrentInfo;
+                ushort[] native = [info.SidBase1, info.SidBase2, info.SidBase3];
+                TuneMeasurement sheet = TuneMeter.Measure(tune, 1, TimeSpan.FromSeconds(1));
+                if (TuneFacts.Parse(tune)?.Sids != info.SidChips || info.SidChips != bases.Length
+                    || !native.Take(info.SidChips).SequenceEqual(bases) || !sheet.Sids.Select(sid => (ushort)sid.Base).SequenceEqual(bases)
+                    || sheet.Sids.Any(sid => sid.Writes == 0) || sheet.Deviations.Count != 0)
+                    return false;
+            }
+            return true;
+        }, "regular and alternating spacing, an explicit second SID and a step across the colour RAM and CIA area");
 
         r.Check("the player's data sheet is measured in the background for the song being played", () =>
         {

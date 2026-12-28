@@ -27,7 +27,7 @@ internal sealed class Machine : IBus
     private readonly byte[] _io = new byte[0x1000];
     private readonly Cia _cia1 = new(), _cia2 = new();
     private readonly int _cyclesPerLine, _lines;
-    private int _rasterCompare = 0x137, _rasterMask, _rasterPending;
+    private int _rasterCompare, _rasterMask, _rasterPending;
     private int _nmisSeen;
     private int _uncounted, _untilTimer;
     private int _line, _lineCycle;
@@ -41,6 +41,9 @@ internal sealed class Machine : IBus
     {
         Cpu = new Cpu6510(this);
         (_cyclesPerLine, _lines) = ntsc ? (65, 263) : (63, 312);
+        // The default VBI interrupt is on the last line. A tune can still program
+        // any line of its own via $D011/$D012, including one outside the frame.
+        _rasterCompare = _lines - 1;
 
         // RTS wherever a tune calls that is not one of the few below.
         Array.Fill(_kernal, (byte)0x60);

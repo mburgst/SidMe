@@ -4,7 +4,7 @@ namespace SidMe;
 
 /// <summary>
 /// Replaces a file in one step, so an interrupted write never leaves half of one. The
-/// temporary file is named after the process: two players may save at once.
+/// temporary file belongs to this write, even when two index builds overlap.
 /// </summary>
 internal static class AtomicFile
 {
@@ -14,10 +14,11 @@ internal static class AtomicFile
     public static void Write(string path, Action<Stream> write)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        string temporary = $"{path}.{Environment.ProcessId}.tmp";
+        string temporary = Path.Combine(Path.GetDirectoryName(path)!, Path.GetRandomFileName() + ".tmp");
+        var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None);
         try
         {
-            using (FileStream stream = File.Create(temporary))
+            using (stream)
                 write(stream);
             File.Move(temporary, path, overwrite: true);
         }

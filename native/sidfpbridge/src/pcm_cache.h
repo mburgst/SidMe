@@ -100,6 +100,7 @@ namespace sidfp::detail
             uint64_t samples;
             uint64_t target;
             bool growing;
+            size_t loudnessSteps;
         };
         Extent extent() const;
 
@@ -144,8 +145,11 @@ namespace sidfp::detail
         bool sameButVoices(const CacheRenderJob& job) const;
         /// Whether the new render may take over from previous_. Caller holds mutex_.
         bool caughtUp() const;
-        /// The samples the cursor runs in. Caller holds mutex_.
-        const std::vector<int16_t>& active() const { return playPrevious_ && !caughtUp() ? previous_ : samples_; }
+        /// A forward seek can put the cursor ahead of the new render again.
+        /// Keep the previous samples available until all of their range is
+        /// covered. Caller holds mutex_.
+        bool usingPrevious() const { return playPrevious_ && previous_.size() > samples_.size() && !caughtUp(); }
+        const std::vector<int16_t>& active() const { return usingPrevious() ? previous_ : samples_; }
         bool startExport(CacheRenderJob job);
         bool spawn(void (PcmCache::*body)(CacheRenderJob), CacheRenderJob job);
 
@@ -184,6 +188,7 @@ namespace sidfp::detail
         char error_[256]{};
 
         std::atomic<float> gain_{1.0f};
+        float lastGain_ = 1.0f;   // gain at the end of the last block, guarded by mutex_
         std::atomic<bool> playback_{false};
         std::atomic<bool> rendering_{false};
         std::atomic<bool> complete_{false};

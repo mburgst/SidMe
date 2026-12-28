@@ -37,9 +37,9 @@ internal sealed partial class PlayerSession
     {
         try
         {
-            return TuneMeter.Measure(File.ReadAllBytes(file), song, length, cancel).Rows();
+            return TuneMeter.Measure(SidPlayer.ReadSidFile(file), song, length, cancel).Rows();
         }
-        catch (Exception ex) when (ex is NotSupportedException or IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is NotSupportedException or IOException or UnauthorizedAccessException or InvalidDataException)
         {
             return [("Not measured", ex.Message)];
         }

@@ -90,14 +90,20 @@ internal sealed partial record HvscRelease(int Version, Uri Archive)
         try
         {
             using var reader = new StreamReader(Path.Combine(root, "DOCUMENTS", "HVSC.txt"), SidCharset.HvscDocuments);
-            for (int i = 0; i < 20 && reader.ReadLine() is string line; i++)
-            {
-                if (ReleaseLine().Match(line) is { Success: true } match)
-                    return int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture);
-            }
+            return ReadVersion(reader);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
         {
+            return null;
+        }
+    }
+
+    internal static int? ReadVersion(TextReader reader)
+    {
+        for (int i = 0; i < 20 && reader.ReadLine() is string line; i++)
+        {
+            if (ReleaseLine().Match(line) is { Success: true } match)
+                return int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture);
         }
         return null;
     }

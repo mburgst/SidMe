@@ -130,7 +130,7 @@
                   <Panel Grid.Column="1">
                     <Button Content="Update" Click="OnUpdateHvsc" IsVisible="{Binding !Library.IsDownloading}"
                             ToolTip.Tip="Bring the collection up to the current release (D)" />
-                    <Button Content="Cancel" Click="OnCancelHvsc" IsVisible="{Binding Library.IsDownloading}" ToolTip.Tip="Stop the download (X)" />
+                    <Button Content="Cancel" Click="OnCancelHvsc" IsVisible="{Binding Library.IsDownloading}" ToolTip.Tip="Stop the download" />
                   </Panel>
                 </Grid>
                 <Grid Grid.Row="2" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="6">
@@ -270,7 +270,7 @@
                 <Button Content="{Binding Compare}" Click="OnToggleCompare" Focusable="False" IsEnabled="{Binding HasTune}"
                         ToolTip.Tip="Hear the tune with other emulation settings, B, and change over at the same position (E). It starts with the other SID chip; the Emulation tab sets anything else." />
                 <Button Content="Save as WAV" Click="OnExportWav" Focusable="False" ToolTip.Tip="Write this song to a WAV file (K)" />
-                <Button Content="Cancel rendering" Click="OnCancelRender" IsVisible="{Binding IsRendering}" Focusable="False" ToolTip.Tip="X" />
+                <Button Content="Cancel rendering" Click="OnCancelRender" IsVisible="{Binding IsRendering}" Focusable="False" ToolTip.Tip="Stop the PCM render or WAV export" />
               </WrapPanel>
 
               <DockPanel IsVisible="{Binding IsComparing}">

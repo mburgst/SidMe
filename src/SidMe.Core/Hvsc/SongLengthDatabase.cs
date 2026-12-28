@@ -120,10 +120,10 @@ public static class SongLengthDatabase
     {
         try
         {
-            byte[] hash = MD5.HashData(File.ReadAllBytes(path));
+            byte[] hash = MD5.HashData(SidPlayer.ReadSidFile(path));
             return Convert.ToHexString(hash).ToLowerInvariant();
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException or PlatformNotSupportedException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException or PlatformNotSupportedException or InvalidDataException)
         {
             return null;
         }

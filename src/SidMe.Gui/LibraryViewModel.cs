@@ -352,7 +352,7 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
 
         try
         {
-            (List<FoundTune> shown, int total) = await Task.Run(() => hvsc.Find(query, MaxHits));
+            var (shown, total, note, refresh) = await Task.Run(() => hvsc.Find(query, MaxHits));
             if (search != _search)
                 return;
 
@@ -364,14 +364,13 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
                 return new LibraryEntry(tune.Title.Length > 0 ? tune.Title : tune.Path[(slash + 1)..], player.Session.HvscFilePath(tune.Path), isFolder: false,
                     technical && tune.Facts is not null ? tune.Facts.Describe() : tune.Credits.Length > 0 ? tune.Credits : folder);
             })];
-            string note = hvsc.NoteOn(query);
             Hits = (total > shown.Count ? $"{shown.Count} of {total:N0} tunes" : $"{total:N0} {(total == 1 ? "tune" : "tunes")}")
                 + (note.Length == 0 ? "" : $", {note}");
             Mark();
 
             // The first search of a collection answers from the names; ask again
             // while the titles are being read, and once more when they are there.
-            if (!hvsc.IsComplete && !hvsc.Failed)
+            if (refresh)
                 DispatcherTimer.RunOnce(() => { if (search == _search) _ = SearchAsync(); }, TimeSpan.FromSeconds(1));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)

@@ -11,6 +11,9 @@ namespace SidMe.Hvsc;
 /// <summary>A tune the search found: its HVSC path, what its header says, and its facts once the whole file was read.</summary>
 internal sealed record FoundTune(string Path, string Title, string Author, string Released, TuneFacts? Facts = null)
 {
+    /// <summary>A missing or locked file gets another chance the next time this index opens.</summary>
+    public bool ReadFailed { get; init; }
+
     /// <summary>"Rob Hubbard, 1985 Elite", empty when the header is not known.</summary>
     public string Credits => string.Join(", ", new[] { Author, Released }.Where(text => text.Length > 0));
 }
@@ -22,7 +25,8 @@ internal sealed record FoundTune(string Path, string Title, string Author, strin
 /// </summary>
 internal sealed class TuneIndex
 {
-    private const int FormatVersion = 2;
+    // v3 records failed reads and excludes v5 length tables from the tune's data.
+    private const int FormatVersion = 3;
     internal const int HeaderLength = 0x76;
     private const int BlockSize = 5000;
 
@@ -239,8 +243,20 @@ internal sealed class TuneIndex
         cacheFile ??= CacheFile;
         string stamp = Stamp(root, songLengthsPath);
 
-        FoundTune[] tunes = ReadCache(cacheFile, stamp) ?? [];
         HvscPathList paths = HvscDatabaseIndex.GetPathList(songLengthsPath);
+        FoundTune[] tunes = ReadCache(cacheFile, stamp, paths.Count) ?? [];
+        bool recovered = false;
+        for (int i = 0; i < tunes.Length; i++)
+        {
+            if (!tunes[i].ReadFailed)
+                continue;
+            cancel.ThrowIfCancellationRequested();
+            tunes[i] = ReadTune(paths[i], HvscCollection.FilePath(root, paths[i]));
+            recovered |= !tunes[i].ReadFailed;
+        }
+        if (recovered && tunes.Length == paths.Count)
+            WriteCache(cacheFile, stamp, tunes);
+
         while (tunes.Length < paths.Count)
         {
             // Files not read lately come at a few hundred a second where a virus
@@ -300,11 +316,11 @@ internal sealed class TuneIndex
     {
         try
         {
-            return ParseTune(path, File.ReadAllBytes(fileName));
+            return ParseTune(path, SidPlayer.ReadSidFile(fileName));
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or InvalidDataException)
         {
-            return new FoundTune(path, string.Empty, string.Empty, string.Empty);
+            return new FoundTune(path, string.Empty, string.Empty, string.Empty) { ReadFailed = true };
         }
     }
 
@@ -369,17 +385,20 @@ internal sealed class TuneIndex
         return entries;
     }
 
-    private static FoundTune[]? ReadCache(string file, string stamp)
+    private static FoundTune[]? ReadCache(string file, string stamp, int maxCount)
     {
         try
         {
             using var reader = new BinaryReader(new BufferedStream(File.OpenRead(file), 1 << 16));
             if (reader.ReadString() != stamp)
                 return null;
-            var tunes = new FoundTune[reader.ReadInt32()];
+            int count = reader.ReadInt32();
+            if (count < 0 || count > maxCount)
+                return null;
+            var tunes = new FoundTune[count];
             for (int i = 0; i < tunes.Length; i++)
                 tunes[i] = new FoundTune(reader.ReadString(), reader.ReadString(), reader.ReadString(), reader.ReadString(),
-                    reader.ReadBoolean() ? TuneFacts.Read(reader) : null);
+                    reader.ReadBoolean() ? TuneFacts.Read(reader) : null) { ReadFailed = reader.ReadBoolean() };
             return tunes;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FormatException or OverflowException or ArgumentException)
@@ -405,6 +424,7 @@ internal sealed class TuneIndex
                     writer.Write(tune.Released);
                     writer.Write(tune.Facts is not null);
                     tune.Facts?.Write(writer);
+                    writer.Write(tune.ReadFailed);
                 }
             });
         }

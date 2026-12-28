@@ -81,6 +81,22 @@ internal static class GuiChecks
             return opened && subtune && paused && next && advance;
         }, "A.sid playing and marked in its folder; N, Space, PgDn and A each did their part");
 
+        Check("E on the Emulation tab compares the draft and X ends it while A renders", () =>
+        {
+            (PlayerViewModel player, MainWindow window) = Open(new StartRequest.PlayFile(tunes[0], 0));
+            using PlayerSession session = player.Session;
+            Press(window, PhysicalKey.C);
+            var original = session.Player.Settings;
+            var draft = original with { Filter6581Curve = 0.9 };
+            player.Settings.Edited = draft;
+            Press(window, PhysicalKey.E);
+            bool comparing = session.Compared == draft && session.Player.Settings == original && session.Player.CacheInfo.Rendering;
+            Press(window, PhysicalKey.X);
+            bool ended = session.Compared is null && session.Player.CacheInfo.Rendering && player.Settings.Edited == draft;
+            window.Close();
+            return comparing && ended;
+        }, "B uses the uncommitted filter curve, A and the draft both survive X");
+
         Check("letters typed in the filter stay text, and the filter narrows the folder", () =>
         {
             (PlayerViewModel player, MainWindow window) = Open(new StartRequest.BrowseFolder(Path.GetDirectoryName(tunes[0])!));

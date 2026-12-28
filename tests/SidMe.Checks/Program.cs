@@ -109,6 +109,7 @@ ConfigChecks.Run(runner, env);
 LifetimeChecks.Run(runner, env);
 AppChecks.RunAppLogic(runner, env);
 AppChecks.RunPlayerSession(runner, env);
+PlaybackTransitionChecks.Run(runner, env);
 MalformedInputChecks.Run(runner, env);
 PlaybackChecks.Run(runner, env);
 CacheChecks.Run(runner, env);
