@@ -183,11 +183,19 @@ on where you left off; `--no-resume` skips that for one start, and
 plays at once and a folder opens in the browser, which also makes both players
 work with "Open with" and as a file association.
 
+If the settings file cannot be parsed, SidMe tries to preserve it as
+`settings.json.bad`. If that file already exists or the move fails, the
+player uses defaults and leaves the settings untouched for this session.
+Keep a copy of both files before repairing the configuration and restarting.
+
 The browser has two views, and each remembers its folder: Files shows any folder
 of the computer, HVSC the collection from its root down. `G` changes over. Both
 list a tune's title, author and year. In a folder inside the collection the
 song length and a mark for a STIL entry come with them, in either view.
 Going up lands on the folder just left, and the tune playing is marked.
+In a playlist each file gets the length and STIL information from its own
+folder. The player remembers the byte ranges for each folder in the length
+database, so browsing another folder only reads the relevant entries.
 
 In the terminal's browser Enter plays a tune and closes the browser, Space plays
 it and stays, and `V` marks it as a favourite. `/` filters the folder by file
@@ -199,6 +207,10 @@ clears the filter. The path above the list can be typed. A right click on a tune
 offers favourites, its place in the browser, the system's file manager and its
 path. A click on the song number lists all songs with their lengths. The window
 keeps its size and the width of the list.
+For PSID v5 the list also shows embedded times for songs you have yet to
+select. A known HVSC time takes precedence. The data sheet and song lookup
+use the SID data loaded by the player. If you edit a tune on disk, open it
+again to hear and inspect the new version.
 
 `U` in the terminal, or the buttons 1, 2, 3 and Digi under the transport in the
 window, mute a voice; Digi is the samples played through the volume register.
@@ -210,7 +222,13 @@ The previous mix plays until the new one catches up. You can still seek within
 the previous range after several changes. Playback may wait at the requested
 position while the new mix renders. The next tune starts with all voices.
 If you remove a SID whose voice was playing solo, the remaining SID voices
-become audible again. A WAV written with voices muted says so in its name.
+become audible again. In this case the A/B preview plays at its own level
+because the two sides no longer use the same voices.
+A WAV written with voices muted says so in its name.
+Voice controls cover up to 15 SIDs in v5 files. A long list of voices in
+a WAV name is abbreviated to the chip count and a hexadecimal mute mask.
+If you cancel a mix change before the new mix reaches the cursor, playback
+pauses there. Press Space to finish rendering up to that position and resume.
 
 The media keys pause, stop and step through the files, also while another window
 has the focus, and the system's media panel shows title and author. On Windows
@@ -307,6 +325,9 @@ folder shuffled (every tune once before any repeats), or all of HVSC shuffled. I
 the shuffle orders `PgUp` goes back through the tunes heard, skipping missing
 or unreadable files. A tune you select manually counts towards the current
 folder or playlist round.
+Choosing another favourite in the same list keeps the current shuffle round.
+A rejected drop leaves the previous playlist and its position intact.
+The window and terminal pick up favourites saved by the other player.
 
 Messages appear on the status line above the key hints. A window of 21 rows or
 more gives the status two lines, so a long message wraps instead of being cut off.
@@ -333,6 +354,8 @@ suffixes within 255 UTF-8 bytes.
 Put the C64 ROMs into `roms/` in the project folder. The build copies them beside
 every executable, and the `roms` folder beside the executable is the only place
 the player looks. The folder is not under version control.
+The terminal command `R` compares the files with the ROMs used at startup.
+If they have changed, restart the player to use the new contents.
 
 Recommended VICE filenames:
 
@@ -355,6 +378,10 @@ libsidplayfp's emulation of one.
 Do not redistribute Commodore ROMs unless you have the rights to do so.
 
 ## Building
+
+SidMe 1.5.4 requires bridge ABI 15. Rebuild the native bridge before the
+.NET projects so the application and its voice controls use the same ABI.
+The native build scripts also run the WAV cancellation check via CTest.
 
 Everywhere: the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0),
 git, cmake, ninja, a C++ compiler, pkg-config, the autotools and `xa65`, which

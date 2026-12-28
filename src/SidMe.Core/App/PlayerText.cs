@@ -19,11 +19,13 @@ internal static class PlayerText
         // The subtune was shown nowhere an 80x24 window reaches, while N, P and
         // auto-advance kept changing it.
         + (hasTune && info.Songs > 1 ? $" song {info.CurrentSong}/{info.Songs}" : string.Empty)
-        + (hasTune && voices.Muted != 0 ? $", {char.ToLowerInvariant(voices.Describe()[0])}{voices.Describe()[1..^1]}" : string.Empty)
+        + (hasTune && voices.Muted != 0 ? VoiceStatus(voices.Describe()) : string.Empty)
         + (!autoAdvance ? ", auto-advance off"
             : hasTune && !hasLength ? ", auto-advance on (no song length, plays on)"
             : ", auto-advance on")
         + PlayOrders.StateSuffix(playOrder);
+
+    private static string VoiceStatus(string note) => $", {char.ToLowerInvariant(note[0])}{note[1..^1]}";
 
     /// <summary>
     /// The file name, then its folder. The full path came first and was clipped at
@@ -68,7 +70,8 @@ internal static class PlayerText
         ("Compatibility", info.Compatibility),
         ("SID chips", info.SidChips == 0 ? "-" : $"{info.SidChips} declared, {info.InstalledSids} installed"),
         ("SID model(s)", info.DescribeSidModels()),
-        ("SID base(s)", $"{HexSidBase(info.SidBase1)}, {HexSidBase(info.SidBase2)}, {HexSidBase(info.SidBase3)}"),
+        ("SID base(s)", $"{HexSidBase(info.SidBase1)}, {HexSidBase(info.SidBase2)}, {HexSidBase(info.SidBase3)}"
+            + string.Concat(info.AdditionalSids.Select(chip => ", " + HexSidBase(chip.Address)))),
         ("Data length", info.DataFileLength == 0 ? "-" : $"file {info.DataFileLength:N0} bytes, in memory {info.C64DataLength:N0} bytes"),
         ("MD5", info.Md5),
         .. routine is { About.Length: > 0 } ? [("About routine", routine.About.ReplaceLineEndings("  "))] : Array.Empty<(string, string)>(),

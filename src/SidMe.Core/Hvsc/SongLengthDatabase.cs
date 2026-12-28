@@ -41,10 +41,14 @@ public static class SongLengthDatabase
     /// HVSC tunes tried, but hashing a file of at most 64 KB costs nothing next to
     /// the scan, so neither is trusted alone.
     /// </summary>
-    public static SongLengthInfo? Lookup(string databasePath, string sidFilePath, SidTuneInfo tuneInfo)
+    public static SongLengthInfo? Lookup(string databasePath, string sidFilePath, SidTuneInfo tuneInfo) =>
+        Lookup(databasePath, sidFilePath, tuneInfo, null);
+
+    internal static SongLengthInfo? Lookup(string databasePath, string sidFilePath, SidTuneInfo tuneInfo,
+        ReadOnlyMemory<byte>? loadedData)
     {
         HashSet<string> wanted = new(StringComparer.OrdinalIgnoreCase);
-        if (TryComputeFullFileMd5(sidFilePath) is string fileMd5)
+        if (TryComputeFullFileMd5(sidFilePath, loadedData) is string fileMd5)
             wanted.Add(fileMd5);
         if (IsMd5(tuneInfo.Md5))
             wanted.Add(tuneInfo.Md5);
@@ -130,12 +134,12 @@ public static class SongLengthDatabase
     /// from libsidplayfp still matches then. A failure here used to be reported as
     /// the database being unreadable, or, for the FIPS case, broke every load.
     /// </summary>
-    private static string? TryComputeFullFileMd5(string path)
+    private static string? TryComputeFullFileMd5(string path, ReadOnlyMemory<byte>? loadedData)
     {
         try
         {
-            byte[] hash = MD5.HashData(SidPlayer.ReadSidFile(path));
-            return Convert.ToHexString(hash).ToLowerInvariant();
+            ReadOnlyMemory<byte> data = loadedData ?? SidPlayer.ReadSidFile(path);
+            return Convert.ToHexStringLower(MD5.HashData(data.Span));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException or PlatformNotSupportedException or InvalidDataException)
         {

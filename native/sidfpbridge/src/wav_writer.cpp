@@ -162,6 +162,15 @@ namespace sidfp::detail
             return false;
         }
 
+        // A cancel during the final write, flush or close still wins. Once
+        // rename succeeds the export has committed and must report success.
+        if (cancel != nullptr && cancel->load(std::memory_order_acquire))
+        {
+            discard(stream, partial);
+            error = "WAV export cancelled.";
+            return false;
+        }
+
         // Replaces an existing file: libstdc++ uses MoveFileExW with
         // MOVEFILE_REPLACE_EXISTING on Windows, and rename(2) replaces atomically
         // elsewhere. A target held open by another program makes this fail, and

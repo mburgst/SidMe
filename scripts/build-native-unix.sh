@@ -32,6 +32,7 @@ fi
 # SIDFP_WERROR=ON turns compiler warnings into errors, as the CI build does.
 cmake -S "$ROOT_DIR/native/sidfpbridge" -B "$BUILD_DIR" -G Ninja -DCMAKE_BUILD_TYPE=Release -DSIDFP_WERROR="${SIDFP_WERROR:-OFF}"
 cmake --build "$BUILD_DIR" --config Release
+ctest --test-dir "$BUILD_DIR" -C Release --output-on-failure
 
 case "$(uname -s)" in
   Darwin) LIB_EXT=dylib; OUT_DIR="$ROOT_DIR/native/out/macos" ;;

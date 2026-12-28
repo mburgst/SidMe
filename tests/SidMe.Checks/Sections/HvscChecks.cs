@@ -180,6 +180,201 @@ internal static class HvscChecks
             return m.SongLengths is not null && m.SongLengthError is null;
         }, "song lengths matched through the tune's own MD5, no database error recorded");
 
+        r.Check("a playlist gets each title's own folder, collection, STIL flag and start-song length", () =>
+        {
+            string root = Path.Combine(fixture, "mixed"), docs = Path.Combine(root, "DOCUMENTS");
+            Directory.CreateDirectory(docs);
+            string Write(string folder, int songs, int start)
+            {
+                string dir = Directory.CreateDirectory(Path.Combine(root, folder)).FullName;
+                string file = Path.Combine(dir, "Demo.sid");
+                File.WriteAllBytes(file, Fixtures.SilentPsid(songs, start));
+                return file;
+            }
+            string a = Write("A", 2, 1), b = Write("B", 2, 2), c = Write("C", 2, 2);
+            string bad = Write("D", 1, 1);
+            byte[] sid = File.ReadAllBytes(bad);
+            sid[14] = sid[15] = 255;
+            File.WriteAllBytes(bad, sid);
+            File.WriteAllText(Path.Combine(docs, "Songlengths.md5"),
+                "[Database]\n; /A/Demo.sid\na=0:03 0:04\n; /B/Demo.sid\nb=0:16 0:30\n; /C/Demo.sid\nc=0:01\n");
+            File.WriteAllText(Path.Combine(docs, "STIL.txt"), "/A/Demo.sid\nCOMMENT: entry\n");
+            TuneDetails[] Read(params string[] files) =>
+                [.. FolderDetails.Read(files, mainRoot, default).SelectMany(batch => batch)];
+            var entries = Read(a, b, mainTune, c, bad, a);
+            return entries[0].Length == TimeSpan.FromSeconds(3) && entries[0].HasStil
+                && entries[1].Length == TimeSpan.FromSeconds(30) && !entries[1].HasStil
+                && entries[2].Length == TimeSpan.FromSeconds(83) && entries[2].HasStil
+                && entries[3].Length is null && entries[4].Songs == 256
+                && entries[5].Length == entries[0].Length
+                && Read(b, a).Select(t => t.Length).SequenceEqual([entries[1].Length, entries[0].Length]);
+        }, "same-name files and different databases remain separate in both orders, and an absent second duration stays unknown");
+
+        r.Check("folder lookup handles separated runs, CR, LF, CRLF, accents, case and changes", () =>
+        {
+            string database = Path.Combine(fixture, "runs.md5");
+            const string text = "[Database]\r\n; /Ä/One.sid\r1=0:01\r\n  ;   /B/Skip.sid \n2=0:02\n"
+                + "; /ä/Two.sid \r\n3=0:03\n; /Ä/Nested/Skip.sid\n4=0:04\n; /Ä/Three.sid\r5=0:05";
+            File.WriteAllText(database, text, SidCharset.HvscDocuments);
+            var expected = HvscDatabaseIndex.SongLengthsIn(File.ReadAllBytes(database))
+                .Where(e => e.Path.StartsWith("/Ä/", StringComparison.OrdinalIgnoreCase) && e.Path.LastIndexOf('/') == 2);
+            var got = HvscDatabaseIndex.SongLengthsIn(database, "/ä/");
+            if (got.Count != 3 || !got.SequenceEqual(expected) || HvscDatabaseIndex.SongLengthsIn(database, "/absent/").Count != 0)
+                return false;
+
+            File.AppendAllText(database, "\n; /Ä/Four.sid\n6=0:06\n", SidCharset.HvscDocuments);
+            var updated = HvscDatabaseIndex.SongLengthsIn(database, "/Ä/");
+            return updated.Count == 4 && updated[^1].Line == "6=0:06";
+        }, "repeated sections include only direct children in database order and the offsets refresh after a change");
+
+        r.Check("a folder lookup reads a small slice after warm-up and can cancel before accessing the file", () =>
+        {
+            string database = Path.Combine(fixture, "large-folder.md5");
+            try
+            {
+                _ = HvscDatabaseIndex.SongLengthsIn(database, "/small/", new CancellationToken(true));
+                return false;
+            }
+            catch (OperationCanceledException) { }
+            try
+            {
+                _ = FolderDetails.Read([mainTune], mainRoot, new CancellationToken(true)).First();
+                return false;
+            }
+            catch (OperationCanceledException) { }
+
+            using (var file = new StreamWriter(database, false, SidCharset.HvscDocuments))
+            {
+                file.WriteLine("[Database]\n; /Small/First.sid\n00000000000000000000000000000001=1:00");
+                for (int i = 0; i < 10_000; i++)
+                    file.WriteLine($"; /Big/{i}.sid\n00000000000000000000000000000002=2:00");
+            }
+            var expected = HvscDatabaseIndex.SongLengthsIn(database, "/small/");
+            long start = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 5; i++)
+                if (!expected.SequenceEqual(HvscDatabaseIndex.SongLengthsIn(database, "/small/")))
+                    return false;
+            long bytes = GC.GetAllocatedBytesForCurrentThread() - start;
+            Console.WriteLine($"          five folder lookups: {bytes:N0} bytes");
+            return expected.Count == 1 && bytes < 256 * 1024;
+        }, "an already cancelled operation needs no database, and five warm calls allocate less than half the file size");
+
+        r.Check("an explicit rebuild refreshes paths even when the database stamp is unchanged", () =>
+        {
+            string dir = Directory.CreateDirectory(Path.Combine(fixture, "same-stamp")).FullName;
+            string db = Path.Combine(dir, "Songlengths.md5"), cache = Path.Combine(dir, "index.bin");
+            string stil = Path.Combine(dir, "STIL.txt");
+            void Write(char symbol)
+            {
+                File.WriteAllBytes(Path.Combine(dir, $"{symbol}.sid"), Fixtures.SilentPsid());
+                File.WriteAllText(db, $"[Database]\n; /{symbol}.sid\n{new string(symbol, 32)}=0:10\n");
+                File.WriteAllText(stil, $"/{symbol}.sid\nCOMMENT: test\n");
+            }
+            Write('A');
+            DateTime oldDb = File.GetLastWriteTimeUtc(db), oldStil = File.GetLastWriteTimeUtc(stil);
+            string PathAt(bool force) =>
+                TuneIndex.Load(dir, db, stil, null, default, cache, force).Find("", 1).Shown.Single().Path;
+            if (PathAt(false) != "/A.sid" || !HvscDatabaseIndex.HasStilEntry(stil, "/A.sid")
+                || HvscDatabaseIndex.FindSongLengthLine(db, [new string('a', 32)]) is null)
+                return false;
+            Write('B');
+            File.SetLastWriteTimeUtc(db, oldDb);
+            File.SetLastWriteTimeUtc(stil, oldStil);
+            if (PathAt(true) != "/B.sid" || !HvscDatabaseIndex.HasStilEntry(stil, "/B.sid")
+                || HvscDatabaseIndex.HasStilEntry(stil, "/A.sid")
+                || HvscDatabaseIndex.FindSongLengthLine(db, [new string('b', 32)])?.HvscPath != "/B.sid"
+                || HvscDatabaseIndex.FindSongLengthLine(db, [new string('a', 32)]) is not null)
+                return false;
+            Write('C');
+            File.SetLastWriteTimeUtc(db, oldDb);
+            HvscDatabaseIndex.Invalidate();
+            return !HvscDatabaseIndex.PathListIsBuilt(db) && PathAt(false) == "/C.sid";
+        }, "manual rebuild reads the current catalogue and invalidating the collection releases all three caches");
+
+        r.Check("switching database paths evicts old indexes and preserves an active reader", () =>
+        {
+            string[] databases = [.. Enumerable.Range(0, 4).Select(i => Path.Combine(fixture, $"bounded-{i}.md5"))];
+            for (int i = 0; i < databases.Length; i++)
+                File.WriteAllText(databases[i], $"; /{i}.sid\n");
+            var first = HvscDatabaseIndex.GetPathList(databases[0]);
+            foreach (string db in databases.Skip(1))
+                _ = HvscDatabaseIndex.GetPathList(db);
+            return !HvscDatabaseIndex.PathListIsBuilt(databases[0]) && !HvscDatabaseIndex.PathListIsBuilt(databases[1])
+                && HvscDatabaseIndex.PathListIsBuilt(databases[2]) && HvscDatabaseIndex.PathListIsBuilt(databases[3])
+                && first[0] == "/0.sid";
+        }, "only the two most recent databases stay cached, and an earlier caller can finish its work");
+
+        r.Check("STIL search and the detail view use exact or unambiguous case-insensitive paths", () =>
+        {
+            string dir = Directory.CreateDirectory(Path.Combine(fixture, "case-stil")).FullName;
+            string db = Path.Combine(dir, "Songlengths.md5"), cache = Path.Combine(dir, "index.bin");
+            string stil = Path.Combine(dir, "STIL.txt");
+            File.WriteAllBytes(Path.Combine(dir, "Demo.sid"), Fixtures.SilentPsid());
+            File.WriteAllText(db, "; /Demo.sid\n");
+            int Search(string text) => TuneIndex.Load(dir, db, stil, null, default, cache).Find("stil:" + text, 1).Total;
+            File.WriteAllText(stil, "/demo.sid\nCOMMENT: Zircon\n");
+            if (Search("zircon") != 1 || Search("zirconx") != 0 || !HvscDatabaseIndex.HasStilEntry(stil, "/Demo.sid"))
+                return false;
+            File.AppendAllText(stil, "/Demo.sid\nCOMMENT: Quartz\n");
+            return Search("zircon") == 0 && Search("quartz") == 1
+                && HvscDatabaseIndex.FindStilEntry(stil, "/Demo.sid").Contains("COMMENT: Quartz")
+                && HvscDatabaseIndex.FindStilEntry(stil, "/demo.sid").Contains("COMMENT: Zircon")
+                && !HvscDatabaseIndex.HasStilEntry(stil, "/DEMO.sid");
+        }, "a unique case change still matches and distinct entries keep their own text");
+
+        r.Check("the technical flag and the first incomplete term belong to the same search", () =>
+        {
+            string db = Path.Combine(mainRoot, "DOCUMENTS", "Songlengths.md5");
+            const string query = "size:< load:$1000 format:unknown";
+            using var search = new HvscSearch(mainRoot, db, null);
+            var pending = search.Find(query, 5);
+            var index = TuneIndex.Load(mainRoot, db, null, null, default, Path.Combine(fixture, "notes.bin"));
+            var result = index.Find(query, 5, out string note, out bool technical);
+            _ = index.Find("size:<", 5, out string incomplete, out bool hasFacts);
+            return pending.Technical && pending.Refresh && pending.Note.StartsWith(note, StringComparison.Ordinal)
+                && result.Total == 1 && technical && note.StartsWith("size:", StringComparison.Ordinal)
+                && !hasFacts && incomplete == note;
+        }, "both path-only and full results describe the valid filter while retaining the hint for the first unfinished one");
+
+        r.Check("an index checkpoint is reusable and larger catalogues avoid repeated full rewrites", () =>
+        {
+            var (root, files) = Fixtures.ShortTuneCollection(fixture, "checkpoint", ["First.sid", "Second.sid"], 1, "0:20");
+            string db = Path.Combine(root, "DOCUMENTS", "Songlengths.md5"), cache = Path.Combine(root, "index.bin");
+            string path = HvscDatabaseIndex.GetPathList(db)[0];
+            var cached = TuneIndex.ParseTune(path, File.ReadAllBytes(files[0])) with { Title = "Checkpoint" };
+            TuneIndex.Save(root, db, new Dictionary<string, FoundTune> { [path] = cached }, cache);
+            File.Delete(files[0]);
+            var tunes = TuneIndex.Load(root, db, null, null, default, cache).Find("", 2).Shown;
+            if (tunes.Count != 2 || tunes[0].Title != "Checkpoint" || tunes[1].ReadFailed)
+                return false;
+
+            int ready = 0, records = 0;
+            const int count = 61_722;
+            while (ready < count)
+            {
+                int next = TuneIndex.NextCheckpoint(ready, count);
+                if (next <= ready || next - ready > 25_000 || next > count)
+                    return false;
+                records += next;
+                ready = next;
+            }
+            return TuneIndex.NextCheckpoint(0, count) == 5000 && records < 3 * count;
+        }, "resume an existing prefix even after its source is removed, with less than three catalogues written at HVSC scale");
+
+        r.Check("folder labels are reused while scrolling and adapt to the displayed file name", () =>
+        {
+            var details = new TuneDetails("Test Title", "Author", "1987", 3, TimeSpan.FromSeconds(15), true);
+            if (details.Credits("Test_Title.sid") != "Author, 1987"
+                || details.Credits("Other.sid") != "Test Title  ·  Author, 1987"
+                || details.Facts != "0:15  3 songs  STIL")
+                return false;
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            int length = 0;
+            for (int i = 0; i < 500; i++)
+                length += details.Credits("Other.sid").Length + details.Facts.Length;
+            return length > 0 && GC.GetAllocatedBytesForCurrentThread() - before < 4096;
+        }, "five hundred repeated calls reuse the prepared credits and facts");
+
         r.Check("a missing, empty, truncated or oversized file is retried when the saved search index opens again", () =>
         {
             (string root, string[] tunes) = Fixtures.ShortTuneCollection(fixture, "recover",

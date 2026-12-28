@@ -118,6 +118,10 @@ public sealed class SidPlayer : IDisposable
     /// <remarks>A copy each time: callers change it in place before applying it.</remarks>
     public SidPlaybackSettings Settings { get { EnsureAlive(); return (_settings ??= GetSettings()) with { }; } }
 
+    // Keep the exact, bounded input of the successful load. A collection
+    // update can replace its file while the engine is still playing it.
+    internal ReadOnlyMemory<byte> LoadedData { get; private set; }
+
     public void LoadSidFile(string path, int subtune = 0)
     {
         EnsureAlive();
@@ -128,6 +132,8 @@ public sealed class SidPlayer : IDisposable
         byte[] data = ReadSidFile(path);
         int result = SidFpNative.sidfp_load_memory(_handle, data, data.Length, subtune);
         RefreshAfter(result);
+        if (HasTune)
+            LoadedData = data;
     }
 
     /// <summary>One bounded read for playback, the index and metadata, using the same handle for size and content.</summary>
@@ -172,6 +178,8 @@ public sealed class SidPlayer : IDisposable
             {
                 _currentInfo = SidTuneInfo.Empty;
             }
+            if (!HasTune)
+                LoadedData = default;
         }
     }
 
@@ -225,10 +233,15 @@ public sealed class SidPlayer : IDisposable
         ? 180_000u
         : (uint)Math.Clamp(length.TotalMilliseconds, 1, uint.MaxValue);
 
-    public void CancelCacheRender()
+    public void CancelCacheRender() => CancelAndCheckForPause();
+
+    /// <summary>True when the cancelled mix had not yet reached the playback cursor.</summary>
+    internal bool CancelAndCheckForPause()
     {
         EnsureAlive();
-        ThrowIfNativeError(SidFpNative.sidfp_cache_cancel(_handle));
+        int result = SidFpNative.sidfp_cache_cancel(_handle);
+        ThrowIfNativeError(result);
+        return result == 1;
     }
 
     public void SetCachePlayback(bool enabled)
@@ -291,10 +304,13 @@ public sealed class SidPlayer : IDisposable
     /// Mutes voices: four bits for each chip, voices 1 to 3 and the volume samples,
     /// the first chip's lowest. A load turns all of them on again.
     /// </summary>
-    public void SetMutedVoices(uint mask)
+    public void SetMutedVoices(uint mask) => SetMutedVoices((ulong)mask);
+
+    /// <summary>Four bits per chip for up to fifteen PSID v5 chips.</summary>
+    public void SetMutedVoices(ulong mask)
     {
         EnsureAlive();
-        ThrowIfNativeError(SidFpNative.sidfp_set_muted_voices(_handle, mask));
+        ThrowIfNativeError(SidFpNative.sidfp_set_muted_voices64(_handle, mask));
     }
 
     public void SeekCache(TimeSpan position)
@@ -326,7 +342,21 @@ public sealed class SidPlayer : IDisposable
     private void RefreshInfo()
     {
         ThrowIfNativeError(SidFpNative.sidfp_get_tune_info(_handle, out NativeTuneInfo nativeInfo));
-        _currentInfo = nativeInfo.Valid == 0 ? SidTuneInfo.Empty : nativeInfo.ToManaged();
+        SidTuneInfo info = nativeInfo.Valid == 0 ? SidTuneInfo.Empty : nativeInfo.ToManaged();
+        if (info.InstalledSids > 3)
+        {
+            // ABI 15 keeps the original three fields in the tune info struct.
+            static string Model(int number) => number switch { 6581 => "6581", 8580 => "8580", -1 => "ANY", _ => "UNKNOWN" };
+            var extra = new SidChipInfo[info.InstalledSids - 3];
+            for (int i = 0; i < extra.Length; i++)
+            {
+                ThrowIfNativeError(SidFpNative.sidfp_get_chip_info(_handle, (uint)(i + 3),
+                    out ushort address, out int requested, out int effective));
+                extra[i] = new SidChipInfo(address, Model(requested), Model(effective));
+            }
+            info = info with { AdditionalSids = Array.AsReadOnly(extra) };
+        }
+        _currentInfo = info;
     }
 
     private void ThrowIfNativeError(int result)
@@ -360,6 +390,7 @@ public sealed class SidPlayer : IDisposable
     public void Dispose()
     {
         _disposed = true;
+        LoadedData = default;
         _handle.Dispose();
     }
 }

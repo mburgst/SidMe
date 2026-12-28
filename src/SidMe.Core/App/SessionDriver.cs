@@ -120,25 +120,13 @@ internal sealed class SessionDriver(PlayerSession session, StatusLine status) : 
     }
 
     /// <summary>
-    /// After a command has set the status. Whatever it did to playback was asked
-    /// for, so <paramref name="syncPlayback"/> keeps it from being reported as a
-    /// stop that happened by itself.
+    /// Only explicit transport actions update playback state in the session.
+    /// A volume or library command can arrive after a natural end, before Poll.
     /// </summary>
-    public void CommandDone(long renderGeneration, bool syncPlayback = true)
+    public void CommandDone(long renderGeneration)
     {
         _commandResultFresh = true;
         Rebaseline(renderGeneration);
-        if (!syncPlayback)
-            return;
-
-        try
-        {
-            session.SyncPlaybackState();
-        }
-        catch (Exception)
-        {
-            // Read again on the next poll.
-        }
     }
 
     /// <summary>

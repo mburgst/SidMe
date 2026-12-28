@@ -15,7 +15,11 @@ public sealed record HvscTuneMetadata(
 {
     public static HvscTuneMetadata Empty { get; } = new(null, null, null, null);
 
-    public static HvscTuneMetadata Load(string sidFilePath, SidTuneInfo tuneInfo, string? hvscRootFolder)
+    public static HvscTuneMetadata Load(string sidFilePath, SidTuneInfo tuneInfo, string? hvscRootFolder) =>
+        Load(sidFilePath, tuneInfo, hvscRootFolder, null);
+
+    internal static HvscTuneMetadata Load(string sidFilePath, SidTuneInfo tuneInfo, string? hvscRootFolder,
+        ReadOnlyMemory<byte>? loadedData)
     {
         HvscCollection collection;
         try
@@ -33,7 +37,7 @@ public sealed record HvscTuneMetadata(
         {
             try
             {
-                songLengths = SongLengthDatabase.Lookup(songLengthsPath, sidFilePath, tuneInfo);
+                songLengths = SongLengthDatabase.Lookup(songLengthsPath, sidFilePath, tuneInfo, loadedData);
             }
             catch (Exception ex)
             {

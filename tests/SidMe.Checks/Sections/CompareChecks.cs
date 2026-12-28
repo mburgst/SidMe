@@ -164,6 +164,49 @@ internal static class CompareChecks
                 && attenuation > 3 && Math.Abs(attenuation - db) < 3;
         }, "B stays selected and the actual output level falls without another switch");
 
+        r.Check("B and Keep B agree when the new settings remove a solo chip", () =>
+        {
+            var (root, files) = Fixtures.ShortTuneCollection(env.Scratch, "compare-solo", ["A.sid"], 2, "0:03",
+                _ => Fixtures.ThreeVoicePsid());
+            foreach (bool solo in new[] { true, false })
+            {
+                using var session = new PlayerSession(new SidPlayer(env.Roms),
+                    new AppConfiguration { AutoAdvance = false, HvscRootFolder = root }, env.Roms);
+                var player = session.Player;
+                session.Reopen(files[0], 1);
+                SidPlaybackSettings single = player.Settings with { SecondSidAddress = 0, ThirdSidAddress = 0, NoiseLevel = 0 };
+                session.ApplySettings(single with { SecondSidAddress = 0xD420 });
+                if (solo)
+                    session.SoloVoice(new Voice(1, 0));
+                else
+                    session.SetVoices(new VoiceSet(2, 0xff));
+                VoiceSet before = session.Voices;
+                session.CompareWith(single);
+                if (!WaitFor(() => { session.Poll(); return player.CompareInfo is { Complete: true, HeardOther: true }; }))
+                    return false;
+                int Peak()
+                {
+                    player.Play();
+                    if (!WaitFor(() => player.CurrentTime.TotalSeconds >= 0.3))
+                        throw new InvalidOperationException("The device did not play the selected mix.");
+                    int peak = player.AudioDebug.OutputPeak;
+                    player.Pause();
+                    return peak;
+                }
+                int preview = Peak();
+                float? gain = player.CompareInfo.DifferenceDb;
+                if (session.Voices != before)
+                    return false;
+                session.KeepCompared();
+                int applied = Peak();
+                Console.WriteLine($"          solo={solo}, preview={preview}, after Y={applied}, difference={gain} dB");
+                if (session.Voices != before.WithChips(1) || (preview > 200) != solo || (applied > 200) != solo
+                    || (solo && gain is not null))
+                    return false;
+            }
+            return true;
+        }, "both release a vanished solo, leave a deliberate mute-all silent, and preserve A during the comparison");
+
         r.Check("E compares with the other SID chip, changes over, and Y keeps B", () =>
         {
             string tune = Path.Combine(env.Scratch, "compare-session.sid");

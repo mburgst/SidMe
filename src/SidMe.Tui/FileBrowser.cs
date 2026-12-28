@@ -129,6 +129,7 @@ public static class FileBrowser
         string? notice = null;
         // Typed with / while a filter is on, null otherwise.
         string? filter = null;
+        int filteredVersion = 0;
         int selected = HighlightIndex(all, highlight);
         int scroll = 0;
         bool centre = true;
@@ -161,13 +162,14 @@ public static class FileBrowser
             clear = true;
         }
 
-        void SetFilter(string? text)
+        void SetFilter(string? text, bool refresh = false)
         {
-            string? keep = text is null && entries.Count > 0 ? entries[selected].Path : null;
+            string? keep = text is null || refresh ? entries[selected].Path : null;
             filter = text;
+            filteredVersion = details.Version;
             entries = text is null ? all : Filter(all, text, details.For);
-            // Without the filter the list goes on where it was, not at the top.
-            selected = keep is { Length: > 0 } ? HighlightIndex(all, keep) : 0;
+            // Removing the filter or gaining matches keeps the chosen file.
+            selected = keep is { Length: > 0 } ? HighlightIndex(entries, keep) : 0;
             scroll = 0;
             centre = true;
         }
@@ -179,6 +181,8 @@ public static class FileBrowser
             // entry nobody could see.
             int pageRows = Math.Max(1, Console.WindowHeight - FirstEntryRow - 1);
             selected = Math.Clamp(selected, 0, entries.Count - 1);
+            if (filter is { Length: > 0 } && filteredVersion != details.Version)
+                SetFilter(filter, refresh: true);
             if (centre)
             {
                 scroll = Math.Max(0, selected - pageRows / 2);
@@ -336,16 +340,20 @@ public static class FileBrowser
     /// Reads the listed tunes' titles, authors and HVSC facts in the background;
     /// the rows show them as they come, with the next redraw.
     /// </summary>
-    private sealed class DetailsReader(PlayerSession? session) : IDisposable
+    internal sealed class DetailsReader(PlayerSession? session) : IDisposable
     {
         private CancellationTokenSource? _cancel;
         private ConcurrentDictionary<string, TuneDetails> _known = new();
+        private int _version;
 
+        public int Version => Volatile.Read(ref _version);
         public TuneDetails? For(string file) => _known.GetValueOrDefault(file);
 
         public void Start(string[] files)
         {
             _cancel?.Cancel();
+            _cancel?.Dispose();
+            _cancel = null;
             var known = _known = new();
             if (session is null || files.Length == 0)
                 return;
@@ -359,11 +367,17 @@ public static class FileBrowser
                 {
                     foreach (TuneDetails details in batch)
                         known[files[next++]] = details;
+                    Interlocked.Increment(ref _version);
                 }
             }, cancel);
         }
 
-        public void Dispose() => _cancel?.Cancel();
+        public void Dispose()
+        {
+            _cancel?.Cancel();
+            _cancel?.Dispose();
+            _cancel = null;
+        }
     }
 
     /// <summary>The width of the name column once a window has room for the details beside it.</summary>
@@ -379,6 +393,11 @@ public static class FileBrowser
         name += new string(' ', NameColumn - TextColumns.Width(name) + 2);
         string facts = details.Facts;
         int room = width - NameColumn - 2 - (facts.Length > 0 ? facts.Length + 2 : 0);
+        if (room <= 0)
+        {
+            int space = width - NameColumn - 2;
+            return name + (facts.Length > space ? facts[..(space - 1)] + "…" : facts.PadLeft(space));
+        }
         string all = details.Credits(line[(line.IndexOf(']') + 1)..].Trim());
         string credits = TextColumns.Width(all) > room ? TextColumns.Clip(all, room - 1) + "…" : all;
         return facts.Length == 0 ? name + credits

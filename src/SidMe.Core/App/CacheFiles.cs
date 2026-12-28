@@ -60,6 +60,10 @@ internal static class CacheFiles
         string heard = voices.Muted == 0 ? string.Empty
             : "_voices" + string.Concat(voices.Voices.Where(voice => !voices.IsMuted(voice))
                 .Select(voice => $"-{(voices.Chips > 1 ? $"{voice.Chip + 1}." : string.Empty)}{(voice.IsSamples ? "s" : voice.Number + 1)}"));
+        // A v5 excerpt can name 59 individual voices. Keep the short,
+        // readable forms, but encode a long list losslessly in hexadecimal.
+        if (heard.Length > 80)
+            heard = $"_muted-{voices.Chips}sid-{voices.Muted:x}";
         string suffix = $"_song{song}{tag}{heard}.wav";
 
         // A three-chip excerpt can have a 70-byte suffix. Leave room for it

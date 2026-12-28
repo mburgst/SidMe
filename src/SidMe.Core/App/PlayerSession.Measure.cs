@@ -28,18 +28,19 @@ internal sealed partial class PlayerSession
             DropSheet();
             var cancel = new CancellationTokenSource();
             CancellationToken token = cancel.Token;
-            _sheet = new Sheet(file, info.CurrentSong, length, Task.Run(() => Measure(file, info.CurrentSong, length, token), token), cancel);
+            ReadOnlyMemory<byte> data = Player.LoadedData;
+            _sheet = new Sheet(file, info.CurrentSong, length, Task.Run(() => Measure(data, info.CurrentSong, length, token), token), cancel);
         }
         return _sheet.Rows.IsCompletedSuccessfully ? _sheet.Rows.Result : Measuring;
     }
 
-    private static IReadOnlyList<(string Key, string Value)> Measure(string file, int song, TimeSpan length, CancellationToken cancel)
+    private static IReadOnlyList<(string Key, string Value)> Measure(ReadOnlyMemory<byte> data, int song, TimeSpan length, CancellationToken cancel)
     {
         try
         {
-            return TuneMeter.Measure(SidPlayer.ReadSidFile(file), song, length, cancel).Rows();
+            return TuneMeter.Measure(data.Span, song, length, cancel).Rows();
         }
-        catch (Exception ex) when (ex is NotSupportedException or IOException or UnauthorizedAccessException or InvalidDataException)
+        catch (Exception ex) when (ex is NotSupportedException or InvalidDataException)
         {
             return [("Not measured", ex.Message)];
         }

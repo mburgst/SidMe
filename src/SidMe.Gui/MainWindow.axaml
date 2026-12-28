@@ -245,18 +245,21 @@
                     <Button Content="All on" Click="OnAllVoices" Focusable="False" Padding="6,3" VerticalAlignment="Center"
                             IsVisible="{Binding AnyMuted}" ToolTip.Tip="Every voice again (U)" />
                   </Panel>
-                  <ItemsControl ItemsSource="{Binding Voices}" VerticalAlignment="Center">
-                    <ItemsControl.ItemsPanel>
-                      <ItemsPanelTemplate><WrapPanel ItemSpacing="4" LineSpacing="4" /></ItemsPanelTemplate>
-                    </ItemsControl.ItemsPanel>
-                    <ItemsControl.ItemTemplate>
-                      <DataTemplate DataType="gui:VoiceButton">
-                        <ToggleButton Content="{Binding Label}" IsChecked="{Binding IsOn, Mode=OneWay}" ToolTip.Tip="{Binding Tip}" Focusable="False"
-                                      MinWidth="36" Padding="8,3" HorizontalContentAlignment="Center" AutomationProperties.Name="{Binding Tip}"
-                                      Click="OnVoice" PointerPressed="OnVoicePressed" />
-                      </DataTemplate>
-                    </ItemsControl.ItemTemplate>
-                  </ItemsControl>
+                  <!-- Up to 60 controls on PSID v5. Keep the transport and settings reachable. -->
+                  <ScrollViewer MaxHeight="116" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto" Focusable="False">
+                    <ItemsControl ItemsSource="{Binding Voices}" VerticalAlignment="Center">
+                      <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate><WrapPanel ItemSpacing="4" LineSpacing="4" /></ItemsPanelTemplate>
+                      </ItemsControl.ItemsPanel>
+                      <ItemsControl.ItemTemplate>
+                        <DataTemplate DataType="gui:VoiceButton">
+                          <ToggleButton Content="{Binding Label}" IsChecked="{Binding IsOn, Mode=OneWay}" ToolTip.Tip="{Binding Tip}" Focusable="False"
+                                        MinWidth="36" Padding="8,3" HorizontalContentAlignment="Center" AutomationProperties.Name="{Binding Tip}"
+                                        Click="OnVoice" PointerPressed="OnVoicePressed" />
+                        </DataTemplate>
+                      </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                  </ScrollViewer>
                 </DockPanel>
               </DockPanel>
 

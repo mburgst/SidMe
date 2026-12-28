@@ -4,117 +4,159 @@ using SidMe.Text;
 namespace SidMe.Hvsc;
 
 /// <summary>What a folder listing says about a tune beside its file name.</summary>
-/// <param name="Length">The start song's length; null outside HVSC, or when HVSC has none.</param>
-/// <param name="HasStil">Whether STIL has an entry for the tune.</param>
-internal sealed record TuneDetails(string Title, string Author, string Released, int Songs, TimeSpan? Length, bool HasStil)
+internal sealed class TuneDetails(string title, string author, string released, int songs, TimeSpan? length, bool hasStil)
 {
-    /// <summary>
-    /// "Commando  ·  Rob Hubbard, 1985 Elite", empty for a file without a readable
-    /// header. Without the title when the file name shown beside it says the same.
-    /// </summary>
-    public string Credits(string fileName) => string.Join("  ·  ", new[]
-    {
-        Letters(Title) == Letters(Path.GetFileNameWithoutExtension(fileName)) ? string.Empty : Title,
-        string.Join(", ", new[] { Author, Released }.Where(text => text.Length > 0)),
-    }.Where(text => text.Length > 0));
+    public string Title { get; } = title;
+    public string Author { get; } = author;
+    public string Released { get; } = released;
+    public int Songs { get; } = songs;
+    public TimeSpan? Length { get; } = length;
+    public bool HasStil { get; } = hasStil;
 
-    private static string Letters(string text) => string.Concat(text.Where(char.IsLetterOrDigit)).ToUpperInvariant();
+    private sealed record Label(string FileName, string Text);
+    private Label? _credits;
+    private string? _facts;
+
+    /// <summary>Hide a title that repeats the name beside it. Cache only the most recent rendering of this row.</summary>
+    public string Credits(string fileName)
+    {
+        if (_credits is Label cached && cached.FileName == fileName)
+            return cached.Text;
+        string name = SameLetters(Title, Path.GetFileNameWithoutExtension(fileName.AsSpan())) ? string.Empty : Title;
+        string credits = Author.Length == 0 ? Released : Released.Length == 0 ? Author : $"{Author}, {Released}";
+        string text = name.Length == 0 ? credits : credits.Length == 0 ? name : $"{name}  ·  {credits}";
+        _credits = new Label(fileName, text);
+        return text;
+    }
+
+    private static bool SameLetters(ReadOnlySpan<char> left, ReadOnlySpan<char> right)
+    {
+        while (true)
+        {
+            while (!left.IsEmpty && !char.IsLetterOrDigit(left[0]))
+                left = left[1..];
+            while (!right.IsEmpty && !char.IsLetterOrDigit(right[0]))
+                right = right[1..];
+            if (left.IsEmpty || right.IsEmpty)
+                return left.IsEmpty && right.IsEmpty;
+            if (char.ToUpperInvariant(left[0]) != char.ToUpperInvariant(right[0]))
+                return false;
+            left = left[1..];
+            right = right[1..];
+        }
+    }
 
     /// <summary>"3:57  19 songs  STIL", whichever of them there is.</summary>
-    public string Facts => string.Join("  ", new[]
+    public string Facts => _facts ??= FormatFacts();
+
+    private string FormatFacts()
     {
-        Length is TimeSpan length ? TimeFormat.Length(length) : string.Empty,
-        Songs > 1 ? $"{Songs} songs" : string.Empty,
-        HasStil ? "STIL" : string.Empty,
-    }.Where(text => text.Length > 0));
+        string text = Length is TimeSpan time ? TimeFormat.Length(time) : string.Empty;
+        if (Songs > 1)
+            text = text.Length == 0 ? $"{Songs} songs" : $"{text}  {Songs} songs";
+        return HasStil ? text.Length == 0 ? "STIL" : text + "  STIL" : text;
+    }
 }
 
-/// <summary>
-/// The details of a folder's tunes: the headers of any folder, and what HVSC knows
-/// about them when the folder lies in a collection, however it was reached.
-/// </summary>
+/// <summary>Read the headers and HVSC annotations of a folder or a mixed playlist.</summary>
 internal static class FolderDetails
 {
     private const int BatchSize = 100;
+    private sealed record Metadata(string Folder, HvscPathMap<TimeSpan?[]>? Lengths, HvscPathMap<long>? Stil);
 
-    /// <summary>
-    /// Reads them in batches, in the order given, so a long folder fills from the
-    /// top. Slow on a network share: for a background thread. Throws only when cancelled.
-    /// </summary>
+    /// <summary>Resolve each directory once and deliver results in the caller's order.</summary>
     public static IEnumerable<IReadOnlyList<TuneDetails>> Read(IReadOnlyList<string> files, string? hvscRoot, CancellationToken cancel)
     {
-        if (files.Count == 0)
-            yield break;
-
-        (HvscCollection collection, string folder, Dictionary<string, (TimeSpan? First, TimeSpan?[] All)> lengths) = Collection(files[0], hvscRoot);
+        cancel.ThrowIfCancellationRequested();
+        var folders = new Dictionary<string, Metadata?>(StringComparer.Ordinal);
+        var options = new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = cancel };
         foreach (string[] batch in files.Chunk(BatchSize))
         {
+            var data = new Metadata?[batch.Length];
+            for (int i = 0; i < batch.Length; i++)
+            {
+                cancel.ThrowIfCancellationRequested();
+                string file = batch[i];
+                try
+                {
+                    string directory = Path.GetDirectoryName(file) ?? string.Empty;
+                    if (!folders.TryGetValue(directory, out data[i]) && File.Exists(file))
+                        data[i] = folders[directory] = Collection(file, hvscRoot, cancel);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+                {
+                    // This row may still have readable header fields.
+                }
+            }
+
             var details = new TuneDetails[batch.Length];
-            Parallel.For(0, batch.Length, new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = cancel }, i =>
-                details[i] = ReadOne(batch[i], folder, collection.StilPath, lengths));
+            Parallel.For(0, batch.Length, options, i => details[i] = ReadOne(batch[i], data[i]));
             yield return details;
         }
     }
 
-    private static TuneDetails ReadOne(string file, string folder, string? stilPath, Dictionary<string, (TimeSpan? First, TimeSpan?[] All)> lengths)
+    private static TuneDetails ReadOne(string file, Metadata? data)
     {
         byte[] header = new byte[TuneIndex.HeaderLength];
         FoundTune tune = TuneIndex.ReadHeader(file, file, header);
-        bool known = header.AsSpan(1).StartsWith("SID"u8);
-        int songs = known ? BinaryPrimitives.ReadUInt16BigEndian(header.AsSpan(0x0E)) : 0;
-        int start = known ? Math.Max(1, (int)BinaryPrimitives.ReadUInt16BigEndian(header.AsSpan(0x10))) : 1;
+        bool known = header.AsSpan().StartsWith("PSID"u8) || header.AsSpan().StartsWith("RSID"u8);
+        int songs = known ? Math.Clamp((int)BinaryPrimitives.ReadUInt16BigEndian(header.AsSpan(0x0E)), 1, 256) : 0;
+        int start = BinaryPrimitives.ReadUInt16BigEndian(header.AsSpan(0x10));
+        if (start < 1 || start > songs)
+            start = 1;
 
         TimeSpan? length = null;
         bool stil = false;
-        if (folder.Length > 0)
+        if (data is not null)
         {
-            string path = folder + Path.GetFileName(file);
-            if (lengths.TryGetValue(path, out (TimeSpan? First, TimeSpan?[] All) found))
-                length = start <= found.All.Length ? found.All[start - 1] : found.First;
-            stil = stilPath is not null && HasStil(stilPath, path);
+            string path = data.Folder + Path.GetFileName(file);
+            if (data.Lengths is { } lengths && lengths.TryGetValue(path, out var all) && start <= all.Length)
+                length = all[start - 1];
+            stil = data.Stil?.TryGetValue(path, out _) == true;
         }
         return new TuneDetails(tune.Title, tune.Author, tune.Released, songs, length, stil);
     }
 
-    private static bool HasStil(string stilPath, string path)
+    private static Metadata? Collection(string file, string? hvscRoot, CancellationToken cancel)
     {
-        try
-        {
-            return HvscDatabaseIndex.HasStilEntry(stilPath, path);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            return false;
-        }
-    }
+        HvscCollection collection = HvscCollection.Resolve(file, hvscRoot);
+        if (collection.RelativePath is not string relative)
+            return null;
 
-    /// <summary>The collection the folder is in, its HVSC path with a slash at the end, and its tunes' lengths.</summary>
-    private static (HvscCollection, string Folder, Dictionary<string, (TimeSpan? First, TimeSpan?[] All)>) Collection(string file, string? hvscRoot)
-    {
-        var none = new Dictionary<string, (TimeSpan? First, TimeSpan?[] All)>();
-        try
+        string folder = relative[..(relative.LastIndexOf('/') + 1)];
+        HvscPathMap<TimeSpan?[]>? lengths = null;
+        HvscPathMap<long>? stil = null;
+        if (collection.SongLengthsPath is string database)
         {
-            HvscCollection collection = HvscCollection.Resolve(file, hvscRoot);
-            if (collection.RelativePath is not string relative)
-                return (HvscCollection.None, string.Empty, none);
-
-            string folder = relative[..(relative.LastIndexOf('/') + 1)];
-            if (collection.SongLengthsPath is not string database)
-                return (collection, folder, none);
-
-            var lengths = new Dictionary<string, (TimeSpan? First, TimeSpan?[] All)>(StringComparer.OrdinalIgnoreCase);
-            foreach ((string path, string line) in HvscDatabaseIndex.SongLengthsIn(database, folder))
+            try
             {
-                TimeSpan?[] all = [.. SongLengthDatabase.ParseLengthList(line[(line.IndexOf('=') + 1)..].Trim())];
-                if (all.Length > 0)
-                    lengths.TryAdd(path, (all[0], all));
+                var entries = new Dictionary<string, TimeSpan?[]>(StringComparer.Ordinal);
+                foreach ((string path, string line) in HvscDatabaseIndex.SongLengthsIn(database, folder, cancel))
+                {
+                    cancel.ThrowIfCancellationRequested();
+                    int separator = line.IndexOf('=');
+                    if (separator >= 0)
+                        entries.TryAdd(path, [.. SongLengthDatabase.ParseLengthList(line[(separator + 1)..].Trim())]);
+                }
+                lengths = new HvscPathMap<TimeSpan?[]>(entries);
             }
-            return (collection, folder, lengths);
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // STIL and the headers are independent of the lengths.
+            }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+
+        if (collection.StilPath is string stilPath)
         {
-            // The headers alone, then.
-            return (HvscCollection.None, string.Empty, none);
+            try
+            {
+                stil = HvscDatabaseIndex.GetStilHeaders(stilPath, cancel);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // No STIL indicators for this folder.
+            }
         }
+        return new Metadata(folder, lengths, stil);
     }
 }

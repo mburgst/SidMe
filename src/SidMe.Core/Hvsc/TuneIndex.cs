@@ -42,6 +42,7 @@ internal sealed class TuneIndex
 
     private TuneIndex(FoundTune[] tunes, Dictionary<string, string> stil)
     {
+        var entries = new HvscPathMap<string>(stil);
         _tunes = tunes;
         _keys = new string[tunes.Length][];
         _years = new int[tunes.Length];
@@ -54,7 +55,7 @@ internal sealed class TuneIndex
                 Key($"{tune.Title} {Path.GetFileNameWithoutExtension(tune.Path[(slash + 1)..])}"),
                 Key(tune.Author),
                 Key($"{tune.Released} {tune.Path[..Math.Max(slash, 0)]}"),
-                stil.TryGetValue(tune.Path, out string? text) ? Key(text) : " ",
+                entries.TryGetValue(tune.Path, out string? text) ? Key(text) : " ",
             ];
             _years[i] = tune.Released.Length >= 4 && int.TryParse(tune.Released.AsSpan(0, 4), NumberStyles.None, CultureInfo.InvariantCulture, out int year) ? year : 0;
         });
@@ -77,8 +78,11 @@ internal sealed class TuneIndex
     /// alone, and a <see cref="TechnicalTerm"/> at the file. A Roman number finds its digit and the other way round. When nothing
     /// matches, words one typing error away count as well.
     /// </summary>
-    public (List<FoundTune> Shown, int Total) Find(string query, int max)
+    public (List<FoundTune> Shown, int Total) Find(string query, int max) => Find(query, max, out _, out _);
+
+    internal (List<FoundTune> Shown, int Total) Find(string query, int max, out string hint, out bool hasFacts)
     {
+        hint = string.Empty;
         List<Term> terms = [];
         List<Func<TuneFacts, bool>> facts = [];
         int from = 0, to = int.MaxValue;
@@ -88,6 +92,8 @@ internal sealed class TuneIndex
             {
                 if (technical.Matches is Func<TuneFacts, bool> matches)
                     facts.Add(matches);
+                else if (hint.Length == 0)
+                    hint = technical.Hint;
                 continue;
             }
 
@@ -105,6 +111,7 @@ internal sealed class TuneIndex
                 terms.Add(new Term(field, Spellings(part), []));
         }
 
+        hasFacts = facts.Count > 0;
         if (terms.Count == 0 && facts.Count == 0 && from == 0 && to == int.MaxValue)
             return ([.. _tunes.Take(max)], _tunes.Length);
 
@@ -114,6 +121,8 @@ internal sealed class TuneIndex
             bool retry = false;
             for (int i = 0; i < terms.Count; i++)
             {
+                if (terms[i].Field == Stil)
+                    continue;  // Fuzzy matches only apply to titles and authors.
                 string[] guesses = [.. Similar(terms[i].Texts[0])];
                 if (guesses.Length == 0)
                     continue;
@@ -296,10 +305,22 @@ internal sealed class TuneIndex
     {
         cancel.ThrowIfCancellationRequested();
         cacheFile ??= CacheFile;
-        string stamp = Stamp(root, songLengthsPath);
+        // Preparing the search can happen long after the explicit rescan,
+        // with lookups and edits in between. Refresh the metadata together.
+        if (rebuild)
+            HvscDatabaseIndex.Invalidate();
 
-        HvscPathList paths = HvscDatabaseIndex.GetPathList(songLengthsPath);
+        HvscPathList paths = HvscDatabaseIndex.GetPathList(songLengthsPath, cancel);
+        string stamp = Stamp(root, songLengthsPath);
         FoundTune[] tunes = rebuild ? [] : ReadCache(cacheFile, stamp, paths.Count, cancel) ?? [];
+        // A replaced catalogue can keep both its timestamp and its byte length.
+        // A checkpoint is reusable only for the same ordered prefix of paths.
+        for (int i = 0; i < tunes.Length; i++)
+            if (tunes[i].Path != paths[i])
+            {
+                tunes = [];
+                break;
+            }
         bool recovered = false;
         for (int i = 0; i < tunes.Length; i++)
         {
@@ -314,13 +335,15 @@ internal sealed class TuneIndex
         if (recovered && tunes.Length == paths.Count)
             WriteCache(cacheFile, stamp, tunes, cancel);
 
-        while (tunes.Length < paths.Count)
+        int ready = tunes.Length;
+        if (ready != paths.Count)
+            Array.Resize(ref tunes, paths.Count);
+        while (ready < paths.Count)
         {
-            // Files not read lately come at a few hundred a second where a virus
-            // scanner looks at each, minutes for all of HVSC. What is read is saved
-            // block by block, so a player closed meanwhile goes on from there.
-            tunes = [.. tunes, .. ReadHeaders(root, paths, tunes.Length, Math.Min(BlockSize, paths.Count - tunes.Length), progress, cancel)];
-            WriteCache(cacheFile, stamp, tunes, cancel);
+            int next = NextCheckpoint(ready, paths.Count);
+            ReadHeaders(root, paths, tunes, ready, next, progress, cancel);
+            ready = next;
+            WriteCache(cacheFile, stamp, new ArraySegment<FoundTune>(tunes, 0, ready), cancel);
         }
         cancel.ThrowIfCancellationRequested();
         var index = new TuneIndex(tunes, stilPath is null ? [] : ReadStil(stilPath, cancel));
@@ -350,25 +373,31 @@ internal sealed class TuneIndex
         while (tunes.Count < paths.Count && known.TryGetValue(paths[tunes.Count], out FoundTune? tune))
             tunes.Add(tune);
         if (tunes.Count > 0)
-            WriteCache(cacheFile ?? CacheFile, Stamp(root, songLengthsPath), [.. tunes]);
+            WriteCache(cacheFile ?? CacheFile, Stamp(root, songLengthsPath), tunes);
     }
 
-    private static FoundTune[] ReadHeaders(string root, HvscPathList paths, int first, int count, Action<double>? progress, CancellationToken cancel)
+    // The full prefix is saved atomically, so do it less often as it grows.
+    // Keep an early recovery point and cap the amount a restart has to reread.
+    internal static int NextCheckpoint(int ready, int count)
     {
-        var tunes = new FoundTune[count];
-        int done = 0;
+        int next = ready + Math.Min(count - ready, Math.Clamp(ready, BlockSize, BlockSize * 4));
+        return count - next < BlockSize && ready > 0 ? count : next;
+    }
+
+    private static void ReadHeaders(string root, HvscPathList paths, FoundTune[] tunes, int first, int end, Action<double>? progress, CancellationToken cancel)
+    {
+        int done = first;
 
         // The files are what takes the time, and the music must not wait for them.
         var options = new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = cancel };
-        Parallel.For(0, tunes.Length, options, i =>
+        Parallel.For(first, end, options, i =>
         {
-            string path = paths[first + i];
+            string path = paths[i];
             tunes[i] = ReadTune(path, HvscCollection.FilePath(root, path));
             int read = Interlocked.Increment(ref done);
             if (read % 100 == 0)
-                progress?.Invoke((double)(first + read) / paths.Count);
+                progress?.Invoke((double)read / paths.Count);
         });
-        return tunes;
     }
 
     /// <summary>Reads all of a file: the routine is recognised by the code.</summary>
@@ -476,7 +505,7 @@ internal sealed class TuneIndex
         }
     }
 
-    private static void WriteCache(string file, string stamp, FoundTune[] tunes, CancellationToken cancel = default)
+    private static void WriteCache(string file, string stamp, IReadOnlyList<FoundTune> tunes, CancellationToken cancel = default)
     {
         try
         {
@@ -484,7 +513,7 @@ internal sealed class TuneIndex
             {
                 using var writer = new BinaryWriter(new BufferedStream(stream, 1 << 16));
                 writer.Write(stamp);
-                writer.Write(tunes.Length);
+                writer.Write(tunes.Count);
                 foreach (FoundTune tune in tunes)
                 {
                     cancel.ThrowIfCancellationRequested();

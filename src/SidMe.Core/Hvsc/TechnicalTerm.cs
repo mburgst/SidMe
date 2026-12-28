@@ -15,14 +15,27 @@ internal sealed record TechnicalTerm(string Name, Func<TuneFacts, bool>? Matches
     /// <summary>The words there are, for help texts.</summary>
     public const string Help = "routine:goattracker  size:<4k  load:$1000  free:$c000-$cfff  chip:8580  clock:ntsc  sids:2  songs:>9  format:rsid  speed:cia";
 
-    /// <summary>Whether a query asks for any of this, so that the results had better show it.</summary>
-    public static bool AnyIn(string query) => Words(query).Any(word => Parse(word) is { Matches: not null });
-
     /// <summary>What a word typed so far is missing, empty when nothing is.</summary>
-    public static string NoteOn(string query) =>
-        Words(query).Select(Parse).FirstOrDefault(term => term is { Matches: null }) is TechnicalTerm open ? $"{open.Name}: takes {open.Expected}" : string.Empty;
+    public static string NoteOn(string query) => NoteOn(query, out _);
 
-    private static string[] Words(string query) => query.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+    public string Hint => $"{Name}: takes {Expected}";
+
+    // While only paths are available there is no TuneIndex to parse the query.
+    public static string NoteOn(string query, out bool technical)
+    {
+        string hint = string.Empty;
+        technical = false;
+        foreach (string word in query.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (Parse(word) is not TechnicalTerm term)
+                continue;
+            if (term.Matches is not null)
+                technical = true;
+            else if (hint.Length == 0)
+                hint = term.Hint;
+        }
+        return hint;
+    }
 
     /// <summary>The term a word stands for, null when it is one to look for in the texts.</summary>
     public static TechnicalTerm? Parse(string word)
@@ -47,7 +60,7 @@ internal sealed record TechnicalTerm(string Name, Func<TuneFacts, bool>? Matches
             case "songs":
                 return Number("songs", value, facts => facts.Songs, "a number such as 1 or >9");
             case "sids":
-                return Number("sids", value, facts => facts.Sids, "1, 2 or 3");
+                return Number("sids", value, facts => facts.Sids, "a number such as 1, 2 or >3");
             case "free":
                 Func<TuneFacts, bool>? free = Range(value) is (int first, int last) && first >= 0 && last < MemoryMap.Size
                     ? facts => facts.LeavesFree(first, last) : null;

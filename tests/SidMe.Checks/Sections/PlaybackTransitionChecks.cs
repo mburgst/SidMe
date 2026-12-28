@@ -25,6 +25,95 @@ internal static class PlaybackTransitionChecks
 
         static bool WaitFor(Func<bool> ready) => SpinWait.SpinUntil(ready, TimeSpan.FromSeconds(60));
 
+        r.Check("a refused settings backup protects both the original and an existing backup for this session", () =>
+        {
+            string dir = Directory.CreateDirectory(Path.Combine(env.Scratch, "refused-backup")).FullName;
+            string file = Path.Combine(dir, "settings.json");
+            string? before = Environment.GetEnvironmentVariable(AppConfigStore.ConfigDirectoryVariable);
+            Environment.SetEnvironmentVariable(AppConfigStore.ConfigDirectoryVariable, dir);
+            try
+            {
+                const string broken = "{ \"Volume\": 0.7, broken";
+                File.WriteAllText(file, broken);
+                File.WriteAllText(file + ".bad", "earlier backup");
+                var (session, status, _) = Startup.Open();
+                using (session)
+                {
+                    if (status?.Contains("could not be moved", StringComparison.Ordinal) != true
+                        || File.ReadAllText(file + ".bad") != "earlier backup")
+                        return false;
+                    File.Delete(file + ".bad");
+                    session.AdjustVolume(-1);
+                    session.Reopen(tune, 1);
+                    session.ToggleAutoAdvance();
+                    if (session.TrySaveConfig() is null || File.ReadAllText(file) != broken)
+                        return false;
+                }
+                Directory.CreateDirectory(file + ".bad");
+                if (AppConfigStore.Load().Result != AppConfigStore.ConfigLoadResult.BackupFailed)
+                    return false;
+                Directory.Delete(file + ".bad");
+                return AppConfigStore.Load().Result == AppConfigStore.ConfigLoadResult.Corrupt
+                    && !File.Exists(file) && File.ReadAllText(file + ".bad") == broken;
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable(AppConfigStore.ConfigDirectoryVariable, before);
+            }
+        }, "blocked backup, later saves and a successful recovery keep every original byte");
+
+        r.Check("auto-advance handles consecutive endings even when the next poll is late", () =>
+        {
+            var (root, files) = Fixtures.ShortTuneCollection(env.Scratch, "late-poll", ["A.sid"], 3, "0:00.250");
+            using var session = new PlayerSession(new SidPlayer(env.Roms),
+                new AppConfiguration { AutoAdvance = true, HvscRootFolder = root }, env.Roms);
+            session.LoadTune(files[0], 1);
+            for (int expected = 2; expected <= 3; expected++)
+            {
+                // No poll inside either song. A busy dialog can span a short sound effect.
+                if (!WaitFor(() => session.Player.CurrentTime.TotalMilliseconds >= 250))
+                    return false;
+                session.Poll();
+                if (session.Player.CurrentInfo.CurrentSong != expected)
+                    return false;
+            }
+            return true;
+        }, "each new subtune has its own end even if its first poll comes after it has ended");
+
+        r.Check("a volume command between the PCM end and the next poll preserves auto-advance", () =>
+        {
+            var (root, files) = Fixtures.ShortTuneCollection(env.Scratch, "volume-end", ["A.sid"], 2, "0:00.500");
+            using var session = new PlayerSession(new SidPlayer(env.Roms),
+                new AppConfiguration { AutoAdvance = true, HvscRootFolder = root }, env.Roms);
+            using var driver = new SessionDriver(session, new StatusLine());
+            session.Reopen(files[0], 1);
+            if (!WaitFor(() => session.Player.CacheInfo.Complete))
+                return false;
+            session.Seek(TimeSpan.FromMilliseconds(250));
+            driver.Run(session.TogglePlay);
+            if (!WaitFor(() => !session.Player.IsPlaying))
+                return false;
+            driver.Run(() => session.AdjustVolume(-1));
+            driver.WatchPlayback();
+            if (session.Player.CurrentInfo.CurrentSong != 2 || !session.Player.IsPlaying)
+                return false;
+            driver.Run(session.Stop);
+            driver.WatchPlayback();
+            return !session.Player.IsPlaying && driver.Status.Error is null;
+        }, "advance on a natural end, never after a deliberate stop");
+
+        r.Check("a ROM probe compares contents with the running engine on every request", () =>
+        {
+            var active = new RomSet(null, null, null, "startup");
+            using var session = new PlayerSession(new SidPlayer(active), new AppConfiguration(), active);
+            var found = new RomSet(new byte[8192], null, null, "new");
+            return session.ReprobeRoms(found).Contains("restart", StringComparison.Ordinal)
+                && session.ReprobeRoms(found).Contains("restart", StringComparison.Ordinal)
+                && session.ReprobeRoms(active).Contains("unchanged", StringComparison.Ordinal)
+                && !found.SameContents(found with { Kernal = [1, .. new byte[8191]] })
+                && found.SameContents(found with { Kernal = new byte[8192], SourceDirectory = "copy" });
+        }, "a second probe cannot imply that the emulator has loaded new ROMs");
+
         r.Check("quitting immediately after a subtune change saves the new selection", () =>
         {
             using (var session = Open())
@@ -179,6 +268,32 @@ internal static class PlaybackTransitionChecks
             return player.CacheInfo.PlayingFromCache && player.CurrentTime == TimeSpan.FromSeconds(2)
                 && File.Exists(wav) && new FileInfo(wav).Length == 44 + 6 * 48_000 * 4;
         }, "external tune from 2 to 12 seconds on A and B, then clamp to 2 only after exporting all 6 seconds");
+
+        r.Check("the comparison reuses its description until the settings change", () =>
+        {
+            using var session = Open();
+            session.ToggleCompare();
+            bool HearingB() => WaitFor(() => { session.Poll(); return session.Player.CompareInfo.HeardOther; });
+            if (!HearingB() || session.CompareNote is not string initial)
+                return false;
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 100; i++)
+                if (!ReferenceEquals(initial, session.CompareNote))
+                    return false;
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            var other = session.Player.Settings;
+            other.FilterEnabled = !other.FilterEnabled;
+            string started = session.CompareWith(other);
+            // Until A catches up, the previous B can still be heard. Wait
+            // for the replacement draft as well as the actual handover.
+            bool replaced = WaitFor(() =>
+            {
+                session.Poll();
+                return session.Compared?.FilterEnabled == other.FilterEnabled && session.Player.CompareInfo.HeardOther;
+            });
+            Console.WriteLine($"          {allocated} bytes, {initial} / {started} / {session.CompareNote}");
+            return allocated < 32_000 && replaced && session.CompareNote is string changed && changed != initial;
+        }, "100 status polls under 32 KB, a fresh label for the new B");
 
         r.Check("returning from B after cancelling A waits for the current position", () =>
         {

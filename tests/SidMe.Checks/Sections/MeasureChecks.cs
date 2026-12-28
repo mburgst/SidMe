@@ -443,6 +443,47 @@ internal static class MeasureChecks
             return true;
         }, "regular and alternating spacing, an explicit second SID and a step across the colour RAM and CIA area");
 
+        r.Check("the sheet and song length describe the loaded bytes until a successful reload", () =>
+        {
+            string file = Path.Combine(env.Scratch, "replaced-on-disk.sid");
+            byte[] original = Fixtures.ThreeVoicePsid();
+            File.WriteAllBytes(file, original);
+            var (root, files) = Fixtures.ShortTuneCollection(env.Scratch, "replacement-db", ["B.sid"], 2, "0:17");
+            using var session = new PlayerSession(new SidPlayer(env.Roms),
+                new AppConfiguration { AutoAdvance = false, HvscRootFolder = null }, env.Roms);
+            session.Reopen(file, 1);
+            session.CancelCacheRender();
+            File.Copy(files[0], file, overwrite: true);
+            try { session.LoadTune(file + ".missing"); }
+            catch (FileNotFoundException) { }
+            session.SetHvscRoot(root);
+            var expected = TuneMeter.Measure(original, 1, CacheFiles.DefaultTargetLength).Rows();
+            bool Ready() => SpinWait.SpinUntil(() => session.DataSheet().Count > 1, TimeSpan.FromSeconds(30));
+            if (session.CurrentSongLength is not null || !Ready() || !session.DataSheet().SequenceEqual(expected))
+                return false;
+            session.Reopen(file, 1);
+            session.CancelCacheRender();
+            File.Delete(file);
+            return session.CurrentSongLength == TimeSpan.FromSeconds(17) && Ready()
+                && session.DataSheet().SequenceEqual(TuneMeter.Measure(File.ReadAllBytes(files[0]), 1, TimeSpan.FromSeconds(17)).Rows());
+        }, "replacement, failed load, HVSC change, deliberate reload and deletion never mix the two files");
+
+        r.Check("the subtune picker knows all PSID v5 times before the first change", () =>
+        {
+            string file = Path.Combine(env.Scratch, "picker-times.sid");
+            File.WriteAllBytes(file, Fixtures.PsidV5WithSongLengths());
+            using var session = new PlayerSession(new SidPlayer(env.Roms),
+                new AppConfiguration { AutoAdvance = false, HvscRootFolder = null }, env.Roms);
+            session.Reopen(file, 1);
+            bool Correct() => session.LengthOf(1) == TimeSpan.FromMilliseconds(7500)
+                && session.LengthOf(2) == TimeSpan.FromSeconds(62)
+                && session.LengthOf(0) is null && session.LengthOf(3) is null;
+            if (!Correct())
+                return false;
+            session.SelectSubtune(2);
+            return Correct();
+        }, "both times agree with the bridge across the subtune change");
+
         r.Check("the player's data sheet is measured in the background for the song being played", () =>
         {
             string tune = Path.Combine(env.Scratch, "sheet.sid");

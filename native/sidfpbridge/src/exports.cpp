@@ -161,6 +161,11 @@ SIDFP_API int32_t sidfp_get_tune_info(SidFpHandle handle, SidFpTuneInfo* info)
     return callResult(handle, [&](SidFpPlayer& p) { return p.getTuneInfo(info); });
 }
 
+SIDFP_API int32_t sidfp_get_chip_info(SidFpHandle handle, uint32_t chip, uint16_t* base, int32_t* requested, int32_t* effective)
+{
+    return callResult(handle, [&](SidFpPlayer& p) { return p.getChipInfo(chip, base, requested, effective); });
+}
+
 SIDFP_API int32_t sidfp_play(SidFpHandle handle)
 {
     return callResult(handle, [](SidFpPlayer& p) { return p.play(); });
@@ -242,6 +247,11 @@ SIDFP_API int32_t sidfp_cache_take_over(SidFpHandle handle)
 }
 
 SIDFP_API int32_t sidfp_set_muted_voices(SidFpHandle handle, uint32_t mask)
+{
+    return callResult(handle, [&](SidFpPlayer& p) { return p.setMutedVoices(mask & 0xfffu); });
+}
+
+SIDFP_API int32_t sidfp_set_muted_voices64(SidFpHandle handle, uint64_t mask)
 {
     return callResult(handle, [&](SidFpPlayer& p) { return p.setMutedVoices(mask); });
 }

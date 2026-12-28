@@ -78,6 +78,25 @@ public sealed record SidHeader(string Magic, int Version, int DataOffset, uint S
         };
     }
 
+    /// <summary>PSID v5 stores one BCD MM:SS.0mmm entry per song at the end of the file.</summary>
+    internal TimeSpan? SongLength(ReadOnlySpan<byte> file, int song)
+    {
+        if (Version != 5 || (Flags & (1 << 10)) == 0 || file.Length < LengthV2)
+            return null;
+        int count = Math.Max(1, (int)BinaryPrimitives.ReadUInt16BigEndian(file[0x0E..]));
+        if (song < 1 || song > Math.Min(count, 256) || file.Length - DataOffset < count * 4)
+            return null;
+        var entry = file.Slice(file.Length - (count - song + 1) * 4, 4);
+        foreach (byte value in entry)
+            if (value >> 4 > 9 || (value & 15) > 9)
+                return null;
+        if (entry[1] >= 0x60 || entry[2] > 9)
+            return null;
+        static int DecimalPair(byte b) => (b >> 4) * 10 + (b & 15);
+        int ms = (DecimalPair(entry[0]) * 60 + DecimalPair(entry[1])) * 1000 + entry[2] * 100 + DecimalPair(entry[3]);
+        return ms == 0 ? null : TimeSpan.FromMilliseconds(ms);
+    }
+
     /// <summary>Chip addresses in the order used by libsidplayfp. Empty for an impossible v5 layout.</summary>
     internal ReadOnlySpan<ushort> SidBases(ReadOnlySpan<byte> file)
     {

@@ -82,11 +82,17 @@ target_link_libraries(sidfpbridge PRIVATE
 # CI turns warnings into errors so it stays that way; a local build only warns,
 # because a newer compiler on someone's machine should not stop them building.
 option(SIDFP_WERROR "Treat compiler warnings as errors" OFF)
+enable_testing()
+add_executable(wav_cancel_check ../../tests/native/wav_cancel.cpp src/wav_writer.cpp)
+target_include_directories(wav_cancel_check PRIVATE src)
+add_test(NAME wav_cancel_before_replace COMMAND wav_cancel_check)
+
 set(SIDFP_GCC_LIKE $<OR:$<CXX_COMPILER_ID:GNU>,$<CXX_COMPILER_ID:Clang>,$<CXX_COMPILER_ID:AppleClang>>)
 target_compile_options(sidfpbridge PRIVATE
     $<${SIDFP_GCC_LIKE}:-Wall -Wextra>
     $<$<AND:${SIDFP_GCC_LIKE},$<BOOL:${SIDFP_WERROR}>>:-Werror>
 )
+target_compile_options(wav_cancel_check PRIVATE $<TARGET_PROPERTY:sidfpbridge,COMPILE_OPTIONS>)
 
 # The bridge only opens a playback device and pushes int16 frames at it. Excluding
 # the decoders, encoders, resource manager, node graph and engine removes a large

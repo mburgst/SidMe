@@ -18,6 +18,7 @@ internal sealed class PlayQueue(AppConfiguration config)
     // The tunes loaded, newest last, for PgUp in the shuffle orders and to keep a
     // whole-collection shuffle from repeating itself soon.
     private readonly List<string> _history = [];
+    private readonly Dictionary<string, int> _positions = new(StringComparer.OrdinalIgnoreCase);
 
     // The rest of the folder's shuffled round, and the folder it is of.
     private List<string> _round = [];
@@ -35,7 +36,18 @@ internal sealed class PlayQueue(AppConfiguration config)
 
     public void SetPlaylist(IReadOnlyList<string> files)
     {
+        // Choosing another favourite from the same list consumes a draw
+        // in the existing round. Reordering the list starts a new round.
+        if (Playlist.SequenceEqual(files))
+            return;
         Playlist = files;
+        _positions.Clear();
+        for (int i = 0; i < files.Count; i++)
+        {
+            string full = Path.GetFullPath(files[i]);
+            if (!_positions.TryAdd(full, i))
+                _positions[full] = -1;   // both spellings exist, resolve exactly below
+        }
         _round = [];
         _lastDraw = null;
         _roundFolder = null;
@@ -44,7 +56,7 @@ internal sealed class PlayQueue(AppConfiguration config)
     /// <summary>Notes a tune that has been loaded.</summary>
     public void Loaded(string file, bool goingBack = false)
     {
-        if (Playlist.Count > 0 && Paths.IndexOf(Playlist, file) < 0)
+        if (Playlist.Count > 0 && PlaylistIndex(file) < 0)
             SetPlaylist([]);
 
         // A manual selection counts as a draw too. Check the last draw first so
@@ -64,7 +76,7 @@ internal sealed class PlayQueue(AppConfiguration config)
 
         if (goingBack)
             _history.RemoveAt(_history.Count - 1);
-        if (_history.Count > 0 && _history[^1] == file)
+        if (_history.Count > 0 && Paths.SameFile(_history[^1], file))
             return;
         _history.Add(file);
         if (_history.Count > HistoryLimit)
@@ -91,8 +103,7 @@ internal sealed class PlayQueue(AppConfiguration config)
     /// </summary>
     public string? Beside(string anchor, int delta)
     {
-        IReadOnlyList<string> files = Neighbours(anchor);
-        (int index, bool present) = Locate(files, anchor);
+        var (files, index, present) = Neighbours(anchor);
         if (files.Count == 0 || (files.Count == 1 && present))
             return null;
 
@@ -117,17 +128,16 @@ internal sealed class PlayQueue(AppConfiguration config)
 
     private IEnumerable<string> InFolder(string current, bool loop)
     {
-        IReadOnlyList<string> files = Neighbours(current);
-        (int index, bool present) = Locate(files, current);
+        var (files, index, present) = Neighbours(current);
         IEnumerable<string> rest = files.Skip(present ? index + 1 : index);
 
         // The tune itself last, so a folder of one loops as well.
         return loop ? rest.Concat(files.Take(present ? index + 1 : index)) : rest;
     }
 
-    // A playlist has one round wherever its files are. SetPlaylist starts it anew.
+    // A playlist has one round wherever its files are.
     private bool InRound(string file) => Playlist.Count > 0 ||
-        string.Equals(_roundFolder, Path.GetDirectoryName(Path.GetFullPath(file)), StringComparison.OrdinalIgnoreCase);
+        (_roundFolder is not null && Path.GetDirectoryName(Path.GetFullPath(file)) is string folder && Paths.SameFile(_roundFolder, folder));
 
     private IEnumerable<string> ShuffledFolder(string current)
     {
@@ -135,10 +145,10 @@ internal sealed class PlayQueue(AppConfiguration config)
         {
             if (_round.Count == 0 || !InRound(current))
             {
-                _round = new List<string>(Neighbours(current));
+                var (files, self, present) = Neighbours(current);
+                _round = new List<string>(files);
                 _roundFolder = Path.GetDirectoryName(Path.GetFullPath(current));
-                int self = Paths.IndexOf(_round, current);
-                if (self >= 0)
+                if (present)
                     _round.RemoveAt(self);
                 if (_round.Count == 0)
                     yield break;
@@ -171,35 +181,52 @@ internal sealed class PlayQueue(AppConfiguration config)
         }
     }
 
-    /// <summary>The playlist the file is in, or the tunes in its folder.</summary>
-    private IReadOnlyList<string> Neighbours(string file) =>
-        Paths.IndexOf(Playlist, file) >= 0 ? Playlist : FolderListing.TunesBeside(file);
+    private int PlaylistIndex(string file)
+    {
+        if (_positions.Count == 0)
+            return -1;
+        string full = Path.GetFullPath(file);
+        if (!_positions.TryGetValue(full, out int index))
+            return -1;
+        if (index < 0)
+            return Paths.IndexOf(Playlist, file);
+        return Paths.SameFile(Path.GetFullPath(Playlist[index]), full) ? index : -1;
+    }
 
     /// <summary>
     /// Where <paramref name="file"/> is in the listing, or, when it is not there any
     /// more (deleted or renamed while it played), where it would sort, with
     /// Present false.
     /// </summary>
-    private static (int Index, bool Present) Locate(IReadOnlyList<string> files, string file)
+    private (IReadOnlyList<string> Files, int Index, bool Present) Neighbours(string file)
     {
-        int index = Paths.IndexOf(files, file);
+        int index = PlaylistIndex(file);
         if (index >= 0)
-            return (index, true);
+            return (Playlist, index, true);
+
+        IReadOnlyList<string> files = FolderListing.TunesBeside(file);
+        index = Paths.IndexOf(files, file);
+        if (index >= 0)
+            return (files, index, true);
 
         string name = Path.GetFileName(file);
-        return (files.Count(f => StringComparer.OrdinalIgnoreCase.Compare(Path.GetFileName(f), name) < 0), false);
+        return (files, files.Count(f => StringComparer.OrdinalIgnoreCase.Compare(Path.GetFileName(f), name) < 0), false);
     }
 
     /// <summary>The tunes among files and folders dropped together, folders with all their subfolders.</summary>
-    public static List<string> Collect(IEnumerable<string> paths) =>
-        [.. paths.SelectMany(path => Directory.Exists(path) ? TunesBelow(path) : [path]).Distinct().Take(PlaylistLimit)];
+    public static List<string> Collect(IEnumerable<string> paths)
+    {
+        var files = paths.SelectMany(path => Directory.Exists(path) ? TunesBelow(path) : [path])
+            .Where(file => file.EndsWith(".sid", StringComparison.OrdinalIgnoreCase));
+        return [.. Paths.UniqueFiles(files).Take(PlaylistLimit)];
+    }
 
     private static IEnumerable<string> TunesBelow(string folder)
     {
         var options = new EnumerationOptions
         {
             MatchCasing = MatchCasing.CaseInsensitive,
-            AttributesToSkip = 0,
+            AttributesToSkip = FileAttributes.ReparsePoint,
             IgnoreInaccessible = true,
             RecurseSubdirectories = true,
         };

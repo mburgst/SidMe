@@ -33,47 +33,103 @@ internal static class HvscDatabaseIndex
     /// <param name="PathComment">Offset of the "; /HVSC/path.sid" comment before it, or -1.</param>
     private readonly record struct SongLengthEntry(long Line, long PathComment);
 
-    /// <summary>
-    /// What is made of a file's bytes, kept until the file's size or timestamp changes.
-    /// One is built at a time: a load that arrives while the background prewarm builds
-    /// an index waits for it instead of reading the file a second time.
-    /// </summary>
-    private sealed class PerFile<T>(Func<byte[], T> build) where T : class
-    {
-        private readonly Lock _gate = new();
-        private readonly Dictionary<string, (FileStamp Stamp, T Value)> _built = new(StringComparer.Ordinal);
+    private sealed record Cached<T>(string Path, FileStamp Stamp, T Value);
 
-        public T Get(string path)
+    /// <summary>
+    /// Keep the current database and one other (a second collection in a
+    /// playlist). A reader may safely finish using a value after eviction.
+    /// No file I/O under CacheGate, so a change of folder never waits on it.
+    /// </summary>
+    private sealed class PerFile<T>(Func<byte[], CancellationToken, T> build) where T : class
+    {
+        private Cached<T>? _current;
+        private Cached<T>? _other;
+
+        public T Get(string path, CancellationToken cancel = default, int? generation = null) =>
+            GetEntry(path, cancel, generation).Value;
+
+        public Cached<T> GetEntry(string path, CancellationToken cancel, int? generation = null)
         {
-            FileStamp stamp = FileStamp.Of(path);
-            if (Built(path, stamp) is T ready)
+            cancel.ThrowIfCancellationRequested();
+            int version = generation ?? Volatile.Read(ref _generation);
+            if (Built(path, FileStamp.Of(path)) is { } ready)
                 return ready;
 
             lock (BuildGate)
             {
-                if (Built(path, stamp) is T meanwhile)
+                cancel.ThrowIfCancellationRequested();
+                FileStamp stamp = FileStamp.Of(path);
+                if (Built(path, stamp) is { } meanwhile)
                     return meanwhile;
 
-                T value = build(File.ReadAllBytes(path));
-                lock (_gate)
-                    _built[path] = (stamp, value);
-                return value;
+                // If a file is replaced during the read, do not publish its
+                // offsets under the stamp of the previous version.
+                for (int attempt = 0; ; attempt++)
+                {
+                    cancel.ThrowIfCancellationRequested();
+                    byte[] data = File.ReadAllBytes(path);
+                    var entry = new Cached<T>(path, stamp, build(data, cancel));
+                    cancel.ThrowIfCancellationRequested();
+                    FileStamp after = FileStamp.Of(path);
+                    if (stamp != after || data.LongLength != after.Length)
+                    {
+                        if (attempt != 0)
+                            throw new IOException("The HVSC database changed while it was being indexed.");
+                        stamp = after;
+                        continue;
+                    }
+                    lock (CacheGate)
+                    {
+                        if (version == _generation)
+                        {
+                            if (_current?.Path != path)
+                                _other = _current;
+                            _current = entry;
+                        }
+                    }
+                    return entry;
+                }
             }
         }
 
         public bool IsBuilt(string path) => Built(path, FileStamp.Of(path)) is not null;
 
-        private T? Built(string path, FileStamp stamp)
+        public void Clear() => _current = _other = null;
+
+        private Cached<T>? Built(string path, FileStamp stamp)
         {
-            lock (_gate)
-                return _built.TryGetValue(path, out (FileStamp Stamp, T Value) found) && found.Stamp == stamp ? found.Value : null;
+            lock (CacheGate)
+            {
+                if (_current?.Path == path && _current.Stamp == stamp)
+                    return _current;
+                if (_other?.Path != path || _other.Stamp != stamp)
+                    return null;
+                (_current, _other) = (_other, _current);
+                return _current;
+            }
         }
     }
 
+    private readonly record struct FileRange(int Start, int Length);
+    private sealed record SongIndex(Dictionary<UInt128, SongLengthEntry> ByMd5, Dictionary<string, List<FileRange>> ByFolder);
     private static readonly Lock BuildGate = new();
-    private static readonly PerFile<Dictionary<UInt128, SongLengthEntry>> SongLengths = new(IndexSongLengths);
-    private static readonly PerFile<Dictionary<string, long>> StilHeaders = new(IndexStil);
+    private static readonly Lock CacheGate = new();
+    private static int _generation;
+    private static readonly PerFile<SongIndex> SongLengths = new(IndexSongLengths);
+    private static readonly PerFile<HvscPathMap<long>> StilHeaders = new(IndexStil);
     private static readonly PerFile<HvscPathList> PathLists = new(ListPaths);
+
+    /// <summary>Also forget unchanged timestamps on an explicit rescan.</summary>
+    public static void Invalidate()
+    {
+        lock (CacheGate)
+        {
+            _generation++;
+            SongLengths.Clear();
+            StilHeaders.Clear();
+            PathLists.Clear();
+        }
+    }
 
     /// <summary>
     /// Builds the indexes of the databases a tune under <paramref name="configuredRoot"/>
@@ -85,15 +141,16 @@ internal static class HvscDatabaseIndex
         if (string.IsNullOrWhiteSpace(configuredRoot))
             return;
 
+        int generation = Volatile.Read(ref _generation);
         _ = Task.Run(() =>
         {
             try
             {
                 (string? songLengths, string? stil) = HvscCollection.ConfiguredDatabases(configuredRoot);
-                if (songLengths is not null)
-                    SongLengths.Get(songLengths);
-                if (stil is not null)
-                    StilHeaders.Get(stil);
+                if (songLengths is not null && generation == Volatile.Read(ref _generation))
+                    SongLengths.Get(songLengths, generation: generation);
+                if (stil is not null && generation == Volatile.Read(ref _generation))
+                    StilHeaders.Get(stil, generation: generation);
             }
             catch (Exception)
             {
@@ -113,13 +170,15 @@ internal static class HvscDatabaseIndex
     /// Built on first use and not before, about 6 MB: whoever never searches pays
     /// nothing. Rebuilt when the file's size or timestamp changes, like the indexes.
     /// </summary>
-    public static HvscPathList GetPathList(string songLengthsPath) => PathLists.Get(songLengthsPath);
+    public static HvscPathList GetPathList(string songLengthsPath, CancellationToken cancel = default) =>
+        PathLists.Get(songLengthsPath, cancel);
 
-    private static HvscPathList ListPaths(byte[] bytes)
+    private static HvscPathList ListPaths(byte[] bytes, CancellationToken cancel)
     {
         var paths = new List<string>(bytes.Length / 85);
         foreach ((int start, int length) in Lines(bytes))
         {
+            cancel.ThrowIfCancellationRequested();
             ReadOnlySpan<byte> line = TrimLatin1(bytes.AsSpan(start, length));
             if (line.IsEmpty || line[0] != (byte)';')
                 continue;
@@ -137,7 +196,7 @@ internal static class HvscDatabaseIndex
     /// </summary>
     public static (string Line, string? HvscPath)? FindSongLengthLine(string databasePath, IEnumerable<string> md5Keys)
     {
-        Dictionary<UInt128, SongLengthEntry> index = SongLengths.Get(databasePath);
+        Dictionary<UInt128, SongLengthEntry> index = SongLengths.Get(databasePath).ByMd5;
 
         SongLengthEntry? first = null;
         foreach (string key in md5Keys)
@@ -192,31 +251,69 @@ internal static class HvscDatabaseIndex
     }
 
     /// <summary>Whether STIL has an entry headed <paramref name="header"/>, a tune's HVSC path.</summary>
-    public static bool HasStilEntry(string stilPath, string header) => StilHeaders.Get(stilPath).ContainsKey(header);
+    public static bool HasStilEntry(string stilPath, string header) => StilHeaders.Get(stilPath).TryGetValue(header, out _);
+
+    internal static HvscPathMap<long> GetStilHeaders(string stilPath, CancellationToken cancel) =>
+        StilHeaders.Get(stilPath, cancel);
 
     /// <summary>
-    /// The "md5=lengths" line of every tune directly in <paramref name="folder"/>, an
-    /// HVSC path with a slash at the end. One pass over the file, a few milliseconds
-    /// on a local disk, so nothing is kept for it.
+    /// Read just the runs of a folder's entries. Some folders recur later in
+    /// the file. Keep their original order, including case-only variations.
     /// </summary>
-    public static List<(string Path, string Line)> SongLengthsIn(string songLengthsPath, string folder)
+    public static List<(string Path, string Line)> SongLengthsIn(string songLengthsPath, string folder, CancellationToken cancel = default)
     {
-        byte[] wanted = SidCharset.HvscDocuments.GetBytes(folder);
-        byte[] bytes = File.ReadAllBytes(songLengthsPath);
+        cancel.ThrowIfCancellationRequested();
+        Cached<SongIndex> index = SongLengths.GetEntry(songLengthsPath, cancel);
         var found = new List<(string Path, string Line)>();
+        if (!index.Value.ByFolder.TryGetValue(folder, out var runs))
+            return found;
+
+        using var file = new FileStream(songLengthsPath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, bufferSize: 0);
+        if (file.Length == index.Stamp.Length)
+        {
+            bool complete = true;
+            foreach (FileRange run in runs)
+            {
+                cancel.ThrowIfCancellationRequested();
+                file.Position = run.Start;
+                byte[] bytes = new byte[run.Length];
+                if (file.ReadAtLeast(bytes, bytes.Length, throwOnEndOfStream: false) != bytes.Length)
+                {
+                    complete = false;
+                    break;
+                }
+                AddFolder(bytes, folder, found, cancel);
+            }
+            if (complete && FileStamp.Of(songLengthsPath) == index.Stamp && file.Length == index.Stamp.Length)
+                return found;
+        }
+
+        // A replacement may have moved every offset while the file was opening.
+        cancel.ThrowIfCancellationRequested();
+        found.Clear();
+        AddFolder(File.ReadAllBytes(songLengthsPath), folder, found, cancel);
+        return found;
+    }
+
+    private static void AddFolder(byte[] bytes, string folder, List<(string Path, string Line)> found, CancellationToken cancel)
+    {
         string? path = null;
         foreach ((int start, int length) in Lines(bytes))
         {
+            cancel.ThrowIfCancellationRequested();
             ReadOnlySpan<byte> line = TrimLatin1(bytes.AsSpan(start, length));
             if (line.IsEmpty)
                 continue;
             if (line[0] == (byte)';')
             {
                 ReadOnlySpan<byte> comment = TrimLatin1(line[1..]);
-                path = comment.Length > wanted.Length
-                    && System.Text.Ascii.EqualsIgnoreCase(comment[..wanted.Length], wanted)
-                    && comment[wanted.Length..].IndexOf((byte)'/') < 0
-                    ? SidCharset.HvscDocuments.GetString(comment) : null;
+                path = null;
+                if (comment.Length > folder.Length && comment.LastIndexOf((byte)'/') == folder.Length - 1)
+                {
+                    string candidate = SidCharset.HvscDocuments.GetString(comment);
+                    if (candidate.StartsWith(folder, StringComparison.OrdinalIgnoreCase))
+                        path = candidate;
+                }
             }
             else if (path is not null)
             {
@@ -224,7 +321,6 @@ internal static class HvscDatabaseIndex
                 path = null;
             }
         }
-        return found;
     }
 
     /// <summary>Every tune's HVSC path and "md5=lengths" line.</summary>
@@ -269,24 +365,42 @@ internal static class HvscDatabaseIndex
         return new StreamReader(stream, SidCharset.HvscDocuments, detectEncodingFromByteOrderMarks: false);
     }
 
-    private static Dictionary<UInt128, SongLengthEntry> IndexSongLengths(byte[] bytes)
+    private static SongIndex IndexSongLengths(byte[] bytes, CancellationToken cancel)
     {
         // The bytes are scanned in place, ISO-8859-1 being one byte per character:
         // decoding every line first, and a substring per path comment, allocates
         // about 40 MB to keep 4. Sized for about one entry per 85 bytes, path
         // comments included, instead of fourteen doublings.
         var entries = new Dictionary<UInt128, SongLengthEntry>(bytes.Length / 85);
+        var folders = new Dictionary<string, List<FileRange>>(StringComparer.OrdinalIgnoreCase);
+        List<FileRange>? ranges = null;
+        ReadOnlySpan<byte> previous = default;
+        int runStart = 0;
         long pathComment = -1;
         foreach ((int start, int length) in Lines(bytes))
         {
+            cancel.ThrowIfCancellationRequested();
             ReadOnlySpan<byte> line = TrimLatin1(bytes.AsSpan(start, length));
             if (line.IsEmpty || line[0] == (byte)'[')
                 continue;
 
             if (line[0] == (byte)';')
             {
-                if (TrimLatin1(line[1..]) is [(byte)'/', ..])
+                ReadOnlySpan<byte> comment = TrimLatin1(line[1..]);
+                if (comment is [(byte)'/', ..])
+                {
                     pathComment = start;
+                    ReadOnlySpan<byte> folder = comment[..(comment.LastIndexOf((byte)'/') + 1)];
+                    if (!folder.SequenceEqual(previous))
+                    {
+                        ranges?.Add(new FileRange(runStart, start - runStart));
+                        string name = SidCharset.HvscDocuments.GetString(folder);
+                        if (!folders.TryGetValue(name, out ranges))
+                            folders.Add(name, ranges = []);
+                        previous = folder;
+                        runStart = start;
+                    }
+                }
                 continue;
             }
 
@@ -303,19 +417,21 @@ internal static class HvscDatabaseIndex
                 entries.TryAdd(value, new SongLengthEntry(start, pathComment));
             }
         }
-        return entries;
+        ranges?.Add(new FileRange(runStart, bytes.Length - runStart));
+        return new SongIndex(entries, folders);
     }
 
     /// <summary>Where each STIL entry starts, by its header. Only the headers are kept, so only they are decoded.</summary>
-    private static Dictionary<string, long> IndexStil(byte[] bytes)
+    private static HvscPathMap<long> IndexStil(byte[] bytes, CancellationToken cancel)
     {
-        var headers = new Dictionary<string, long>(bytes.Length / 200, StringComparer.OrdinalIgnoreCase);
+        var headers = new Dictionary<string, long>(bytes.Length / 200, StringComparer.Ordinal);
         foreach ((int start, int length) in Lines(bytes))
         {
+            cancel.ThrowIfCancellationRequested();
             if (length > 0 && bytes[start] == (byte)'/')
                 headers.TryAdd(SidCharset.HvscDocuments.GetString(TrimLatin1(bytes.AsSpan(start, length))), start);
         }
-        return headers;
+        return new HvscPathMap<long>(headers);
     }
 
     /// <summary>Each line's start and length in <paramref name="bytes"/>, split the way StreamReader.ReadLine splits.</summary>

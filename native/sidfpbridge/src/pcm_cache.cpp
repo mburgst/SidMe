@@ -34,10 +34,26 @@ namespace sidfp::detail
         rendering_.store(false, std::memory_order_release);
     }
 
-    void PcmCache::cancel()
+    bool PcmCache::cancel()
     {
         std::lock_guard<std::mutex> threadGuard(threadMutex_);
         cancelLocked();
+        // The old voices were a stopgap while the new ones caught up. Once
+        // the worker stops, playing them to their end would contradict the
+        // mute controls. Keep the requested position even past the prefix.
+        std::vector<int16_t> retired;
+        std::lock_guard<std::mutex> guard(mutex_);
+        retired.swap(previous_);
+        playPrevious_ = false;
+        resumeOnPlay_ = playback_.load(std::memory_order_acquire) && seekLimit_ != 0
+            && cursor_ >= samples_.size() && cursor_ < targetSamples_;
+        return resumeOnPlay_;
+    }
+
+    uint32_t PcmCache::resumeTarget() const
+    {
+        std::lock_guard<std::mutex> guard(mutex_);
+        return resumeOnPlay_ ? targetMs_ : 0;
     }
 
     namespace
@@ -204,9 +220,11 @@ namespace sidfp::detail
                 playPrevious_ = playOn && !previous_.empty();
                 previous.swap(samples_);
                 steps_.clear();
+                releasedSolo_ = false;
                 ++generation_;
             }
             cursor_ = playOn ? std::min(cursor_, job.totalSamples) : 0;
+            resumeOnPlay_ = false;
             targetMs_ = job.targetMs;
             targetSamples_ = job.totalSamples;
             wavPath_ = job.wavPath;
@@ -233,6 +251,7 @@ namespace sidfp::detail
             std::lock_guard<std::mutex> guard(mutex_);
             older.swap(previous_);
             playPrevious_ = false;
+            resumeOnPlay_ = false;
             seekLimit_ = 0;
             ++generation_;
             playback_.store(false, std::memory_order_release);
@@ -241,6 +260,7 @@ namespace sidfp::detail
             cancel_.store(false, std::memory_order_release);
             previous.swap(samples_);
             steps_.clear();
+            releasedSolo_ = false;
             gain_.store(1.0f, std::memory_order_release);
             lastGain_ = 1.0f;
             cursor_ = 0;
@@ -257,7 +277,7 @@ namespace sidfp::detail
     {
         std::lock_guard<std::mutex> guard(mutex_);
         const bool rendering = rendering_.load(std::memory_order_acquire);
-        target.enabled = !active().empty() || rendering ? 1 : 0;
+        target.enabled = !active().empty() || rendering || resumeOnPlay_ ? 1 : 0;
         target.rendering = rendering ? 1 : 0;
         target.complete = complete_.load(std::memory_order_acquire) ? 1 : 0;
         target.playingFromCache = playback_.load(std::memory_order_acquire) ? 1 : 0;
@@ -287,6 +307,8 @@ namespace sidfp::detail
             return false;
 
         cursor_ = std::min(format_.msToSamples(positionMs), rendered);
+        if (cursor_ < samples_.size())
+            resumeOnPlay_ = false;
         if (playPrevious_ && caughtUp())
             playPrevious_ = false;
         return true;
@@ -323,6 +345,7 @@ namespace sidfp::detail
         {
             playback_.store(false, std::memory_order_release);
             playPrevious_ = false;
+            resumeOnPlay_ = false;
             return true;
         }
 
@@ -343,6 +366,7 @@ namespace sidfp::detail
         const uint64_t rendered = static_cast<uint64_t>(samples_.size());
         sample -= sample % channels;
         playPrevious_ = false;
+        resumeOnPlay_ = false;
         cursor_ = std::min(sample, rendered - (rendered % channels));
         lastGain_ = gain();   // the source switch itself already has a crossfade
         playback_.store(true, std::memory_order_release);
@@ -354,7 +378,7 @@ namespace sidfp::detail
         std::lock_guard<std::mutex> guard(mutex_);
         // The same "nothing more is coming" test fill() and rewindIfFinished() use.
         const bool finished = complete_.load(std::memory_order_acquire) || !rendering_.load(std::memory_order_acquire);
-        return Extent{ static_cast<uint64_t>(samples_.size()), targetSamples_, !finished, steps_.size(), generation_ };
+        return Extent{ static_cast<uint64_t>(samples_.size()), targetSamples_, !finished, steps_.size(), generation_, releasedSolo_ };
     }
 
     size_t PcmCache::fill(int16_t* out, size_t requestedSamples, float volume,
@@ -363,6 +387,8 @@ namespace sidfp::detail
         size_t written = 0;
         std::lock_guard<std::mutex> guard(mutex_);
         const float targetGain = gain();
+        if (resumeOnPlay_)
+            return 0; // the device is stopping at this position
         const std::vector<int16_t>& source_samples = active();
         const uint64_t end = std::min<uint64_t>(source_samples.size(), targetSamples_);
         while (written < requestedSamples)
@@ -526,9 +552,11 @@ namespace sidfp::detail
         tune.selectSong(job.subtune);
 
         SetupStatus setup;
+        bool releasedSolo = false;
         {
             const FilterGate gate(job.settings);
-            setup = loadConfigured(engine, *builder, tune, job.settings, format_.sampleRate, job.mutedVoices);
+            setup = loadConfigured(engine, *builder, tune, job.settings, format_.sampleRate, job.mutedVoices,
+                                   job.sourceChips, &releasedSolo);
         }
         if (setup != SetupStatus::Ready)
         {
@@ -552,6 +580,7 @@ namespace sidfp::detail
             // is reported as -97.
             std::lock_guard<std::mutex> guard(mutex_);
             samples_.reserve(static_cast<size_t>(job.totalSamples));
+            releasedSolo_ = releasedSolo;
             replay = samples_.size();
             steps_.reserve(static_cast<size_t>(job.targetMs / 100u + 1u));
         }

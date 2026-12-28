@@ -421,11 +421,7 @@ internal sealed class PlayerApp : IDialogHost
             _status.Fail(WithMeanwhile(ex));
         }
 
-        // A dialog that changed nothing (I, H, a cancelled browser or config screen)
-        // is not synced: what happened while it was open was watched from its wait,
-        // and resyncing after it could swallow a stop that came in the last moment.
-        _driver.CommandDone(renderGeneration,
-            syncPlayback: !command.Modal || _session.RenderGeneration != renderGeneration);
+        _driver.CommandDone(renderGeneration);
         _screen.Invalidate(clear: false);
     }
 
@@ -445,9 +441,8 @@ internal sealed class PlayerApp : IDialogHost
             Screen.WriteAt(0, "Indexing HVSC...", ConsoleColor.Cyan);
         }
 
-        if (_session.Search is not Hvsc.HvscSearch search)
-            return NoCollection;
-        if (SearchScreen.Show($"Find in HVSC ({search.Count:N0} tunes)", query => SearchScreen.Search(search, query), this) is not string picked)
+        if (SearchScreen.Show("Find in HVSC", SearchScreen.ForCollection(_session),
+                () => _session.HvscGeneration, this) is not string picked)
             return null;
 
         string file = _session.HvscFilePath(picked);
@@ -459,7 +454,8 @@ internal sealed class PlayerApp : IDialogHost
     /// <summary>T: a favourite picked plays on through the favourites, a recent tune through its folder.</summary>
     private string? PickFromLibrary()
     {
-        if (SearchScreen.Show("Favourites and tunes played last", query => SearchScreen.Search(_session.Library, query), this) is not string file)
+        if (SearchScreen.Show("Favourites and tunes played last", query => SearchScreen.Search(_session.Library, query),
+                () => _session.Library.Version, this) is not string file)
             return null;
         if (!File.Exists(file))
             return $"There is no file {file}.";

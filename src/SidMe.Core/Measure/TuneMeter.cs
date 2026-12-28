@@ -20,7 +20,7 @@ internal static class TuneMeter
     {
         cancel.ThrowIfCancellationRequested();
         if (SidHeader.Parse(file) is not SidHeader header ||
-            TuneFacts.Parse(file, header, out ReadOnlySpan<byte> data, out ReadOnlySpan<ushort> sidBases) is not TuneFacts facts)
+            TuneFacts.Parse(file, header, out ReadOnlySpan<byte> data, out ReadOnlySpan<ushort> sidBases, identifyRoutine: false) is not TuneFacts facts)
             throw new NotSupportedException("Only PSID and RSID files can be measured.");
         if (facts.IsBasic)
             throw new NotSupportedException("A BASIC tune needs the C64's BASIC, which the measurement does without.");

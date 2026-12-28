@@ -10,13 +10,31 @@ internal static class SearchScreen
     private const int MaxShown = 500;
 
     /// <summary>What <see cref="Show"/> lists for the words typed so far, and the line that says how much of it that is.</summary>
-    internal delegate (List<FileBrowser.Entry> Entries, string Count) Source(string query);
+    internal readonly record struct Results(List<FileBrowser.Entry> Entries, string Count, bool Refresh = false);
+    internal delegate Results Source(string query);
+
+    /// <summary>Resolve the database paths only on opening and when the collection changes.</summary>
+    internal static Source ForCollection(PlayerSession session)
+    {
+        int generation = -1;
+        HvscSearch? search = null;
+        return query =>
+        {
+            if (generation != session.HvscGeneration)
+            {
+                search = session.Search;
+                generation = session.HvscGeneration;
+            }
+            return Search(search, query);
+        };
+    }
 
     /// <summary>The list for <paramref name="query"/> in a collection.</summary>
-    internal static (List<FileBrowser.Entry> Entries, string Count) Search(HvscSearch search, string query)
+    internal static Results Search(HvscSearch? search, string query)
     {
-        var (shown, total, note, _) = search.Find(query, MaxShown);
-        bool technical = TechnicalTerm.AnyIn(query);
+        if (search is null)
+            return new([Nothing("<no collection>")], "Choose the HVSC folder with H.");
+        var (shown, total, note, refresh, technical) = search.Find(query, MaxShown);
         var entries = new List<FileBrowser.Entry>(shown.Count);
         foreach (FoundTune tune in shown)
         {
@@ -33,12 +51,12 @@ internal static class SearchScreen
             ? $"{total:N0} tunes match, the first {shown.Count:N0} are listed; keep typing"
             : total == 1 ? "1 tune matches" : $"{total:N0} tunes match";
         if (string.IsNullOrWhiteSpace(query))
-            count = $"also {TechnicalTerm.Help}";
-        return (entries, note.Length == 0 ? count : $"{count} ({note})");
+            count = $"{total:N0} tunes · also {TechnicalTerm.Help}";
+        return new(entries, note.Length == 0 ? count : $"{count} ({note})", refresh);
     }
 
     /// <summary>The favourites, then the tunes played last, with every word typed in title, author or path.</summary>
-    internal static (List<FileBrowser.Entry> Entries, string Count) Search(UserLibrary library, string query)
+    internal static Results Search(UserLibrary library, string query)
     {
         var filter = new WordFilter(query);
         List<FileBrowser.Entry> Listed(IReadOnlyList<LibraryTune> tunes, string mark) =>
@@ -50,13 +68,19 @@ internal static class SearchScreen
         List<FileBrowser.Entry> entries = [.. favourites, .. recent];
         if (entries.Count == 0)
             entries.Add(Nothing(filter.IsEmpty ? "<nothing yet: V marks a favourite>" : "<no tune matches>"));
-        return (entries, $"{favourites.Count} favourites (*), then {recent.Count} played last");
+        return new(entries, $"{favourites.Count} favourites (*), then {recent.Count} played last");
     }
 
     private static FileBrowser.Entry Nothing(string text) => new(FileBrowser.EntryKind.Notice, text, string.Empty);
 
+    // A name-only hit can move to another row or disappear entirely.
+    // Never let Enter play an unrelated tune that took its place.
+    internal static int KeepSelection(FileBrowser.Entry? previous, List<FileBrowser.Entry> entries) =>
+        previous is not FileBrowser.Entry row ? -1 : row.Kind != FileBrowser.EntryKind.Sid ? 0
+        : entries.FindIndex(entry => entry.Kind == FileBrowser.EntryKind.Sid && entry.Path == row.Path);
+
     /// <summary>The path picked, or null when the search was closed.</summary>
-    public static string? Show(string title, Source source, IDialogHost? host = null)
+    public static string? Show(string title, Source source, Func<int> generation, IDialogHost host)
     {
         var mode = new FileBrowser.BrowseMode(
             title,
@@ -67,7 +91,8 @@ internal static class SearchScreen
             AllowClear: false);
 
         string query = string.Empty;
-        (List<FileBrowser.Entry> entries, string count) = source(query);
+        int version = generation();
+        var (entries, count, refresh) = source(query);
         DateTime listed = DateTime.UtcNow;
         int selected = 0;
         int scroll = 0;
@@ -76,7 +101,9 @@ internal static class SearchScreen
 
         void Update()
         {
-            (entries, count) = source(query);
+            version = generation();
+            (entries, count, refresh) = source(query);
+            listed = DateTime.UtcNow;
             selected = 0;
             scroll = 0;
         }
@@ -84,8 +111,9 @@ internal static class SearchScreen
         while (true)
         {
             int pageRows = Math.Max(1, Console.WindowHeight - FileBrowser.FirstEntryRow - 1);
-            selected = Math.Clamp(selected, 0, entries.Count - 1);
-            if (selected < scroll) scroll = selected;
+            if (selected >= entries.Count)
+                selected = entries.Count - 1;
+            if (selected < scroll) scroll = Math.Max(0, selected);
             if (selected >= scroll + pageRows) scroll = selected - pageRows + 1;
 
             if (resize.Changed())
@@ -96,31 +124,34 @@ internal static class SearchScreen
                 clear = false;
             }
 
-            FileBrowser.Draw(mode, mode.Title, $"Find: {query}_", entries, selected, scroll, pageRows, count);
+            FileBrowser.Draw(mode, mode.Title, $"Find: {query}_", entries, selected, scroll, pageRows,
+                selected < 0 ? $"Choose a tune again. {count}" : count);
 
-            if (DialogInput.ReadKey(host) is not ConsoleKeyInfo info)
+            ConsoleKeyInfo? input = DialogInput.ReadKey(host);
+            // Idle can finish a download or update the shared favourites.
+            if (version != generation() || (input is null && refresh && DateTime.UtcNow - listed > TimeSpan.FromSeconds(1)))
             {
-                // The titles may have been read meanwhile. The selection stays.
-                if (DateTime.UtcNow - listed > TimeSpan.FromSeconds(1) && count.Contains("reading titles"))
-                {
-                    (entries, count) = source(query);
-                    listed = DateTime.UtcNow;
-                }
-                continue;
+                FileBrowser.Entry? previous = selected < 0 ? null : entries[selected];
+                Update();
+                selected = KeepSelection(previous, entries);
+                if (input?.Key == ConsoleKey.Enter)
+                    continue;   // show the updated list before accepting it
             }
+            if (input is not ConsoleKeyInfo info)
+                continue;
 
             switch (info.Key)
             {
-                case ConsoleKey.UpArrow: selected--; continue;
+                case ConsoleKey.UpArrow: selected = Math.Max(0, selected - 1); continue;
                 case ConsoleKey.DownArrow: selected++; continue;
-                case ConsoleKey.PageUp: selected -= pageRows; continue;
+                case ConsoleKey.PageUp: selected = Math.Max(0, selected - pageRows); continue;
                 case ConsoleKey.PageDown: selected += pageRows; continue;
                 case ConsoleKey.Home: selected = 0; continue;
                 case ConsoleKey.End: selected = entries.Count - 1; continue;
                 case ConsoleKey.Escape:
                     return null;
                 case ConsoleKey.Enter:
-                    if (entries[selected].Kind == FileBrowser.EntryKind.Sid)
+                    if (selected >= 0 && entries[selected].Kind == FileBrowser.EntryKind.Sid)
                         return entries[selected].Path;
                     continue;
                 case ConsoleKey.Backspace:

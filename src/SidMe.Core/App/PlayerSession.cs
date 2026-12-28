@@ -17,6 +17,7 @@ internal sealed partial class PlayerSession : IDisposable
     private static readonly TimeSpan SeekStep = TimeSpan.FromSeconds(5);
 
     private readonly bool _configWritable;
+    private readonly RomSet _activeRoms;
     private readonly PlayQueue _queue;
     private string _lastDirectory;
 
@@ -56,8 +57,8 @@ internal sealed partial class PlayerSession : IDisposable
 
     /// <summary>
     /// Set once the current song's end has been acted on, so an advance that
-    /// failed is not retried on every poll. Cleared whenever the clock is before
-    /// the end again: after a load, a subtune change, a stop or a seek back.
+    /// failed is not retried on every poll. A new song gets its own flag even
+    /// when a dialog stays open for the entire duration of the song.
     /// </summary>
     private bool _endHandled;
 
@@ -70,7 +71,7 @@ internal sealed partial class PlayerSession : IDisposable
     {
         Player = player;
         Config = config;
-        Roms = roms;
+        Roms = _activeRoms = roms;
         _configWritable = configWritable;
         _queue = new PlayQueue(config);
         _lastDirectory = Paths.FirstExistingDirectory(Paths.DirectoryOf(config.LastSidFile), config.LastDirectory);
@@ -116,10 +117,12 @@ internal sealed partial class PlayerSession : IDisposable
     /// </summary>
     public TimeSpan? CurrentSongLength => HasTune ? CacheFiles.SongLength(Hvsc, Player.CurrentInfo) : null;
 
-    /// <summary>The length of one of the tune's songs, or null when HVSC does not know it.</summary>
+    /// <summary>HVSC takes precedence over embedded times for every song, including the ones not selected.</summary>
     public TimeSpan? LengthOf(int song) =>
-        song == Player.CurrentInfo.CurrentSong ? CurrentSongLength
-        : Hvsc.GetCurrentSongLength(song) is TimeSpan length && length > TimeSpan.Zero ? length : null;
+        song < 1 || song > Player.CurrentInfo.Songs ? null
+        : song == Player.CurrentInfo.CurrentSong ? CurrentSongLength
+        : Hvsc.GetCurrentSongLength(song) is TimeSpan length && length > TimeSpan.Zero ? length
+        : Header?.SongLength(Player.LoadedData.Span, song);
 
     public string SidBrowserStart => Paths.FirstExistingDirectory(Paths.DirectoryOf(CurrentFile), _lastDirectory);
 
@@ -152,7 +155,7 @@ internal sealed partial class PlayerSession : IDisposable
         // that promise only until the first command, which then wrote this
         // session's defaults over the user's tunables and HVSC root.
         if (!_configWritable)
-            return "settings.json could not be read at startup, so this session leaves it as it is.";
+            return "settings.json could not be read or backed up at startup. This session leaves it as it is.";
 
         try
         {
@@ -221,9 +224,13 @@ internal sealed partial class PlayerSession : IDisposable
     /// loaded; everything after that is reported in the outcome, for the caller
     /// to word: a user's load and an auto-advance say different things.
     /// </summary>
-    private LoadOutcome Load(string path, int subtune = 0, bool play = true, bool goingBack = false)
+    private LoadOutcome Load(string path, int subtune = 0, bool play = true, bool goingBack = false,
+        IReadOnlyList<string>? playlist = null)
     {
-        _lastAttempted = path;
+        // A failed PgDn still advances through broken files. A rejected
+        // replacement list, however, must leave the old navigation intact.
+        if (playlist is null && !goingBack)
+            _lastAttempted = path;
         string? abandoned = AbandonedExportNote();
 
         // No managed Stop or cache cancel first: the bridge's load already cancels
@@ -242,6 +249,8 @@ internal sealed partial class PlayerSession : IDisposable
             // of it leaves no tune and no render. Describe whichever is true.
             if (!Player.HasTune)
             {
+                ResetTransport();
+                DropSheet();
                 CurrentFile = null;
                 Hvsc = HvscTuneMetadata.Empty;
                 Header = null;
@@ -254,13 +263,15 @@ internal sealed partial class PlayerSession : IDisposable
 
         RenderChanged();
         Voices = new VoiceSet(Player.CurrentInfo.InstalledSids, 0);
-        _endHandled = false;
-        _advancePending = false;
+        ResetTransport();
 
         CurrentFile = path;
         DropSheet();
         Header = null;   // until it is read below: never the last tune's
         Routine = null;
+        _lastAttempted = path;
+        if (playlist is not null)
+            _queue.SetPlaylist(playlist);
         _queue.Loaded(path, goingBack);
         _firstSubtune = Math.Max(1, Player.CurrentInfo.CurrentSong);
 
@@ -273,9 +284,9 @@ internal sealed partial class PlayerSession : IDisposable
         // used to skip both and read like a failed load.
         string? playFailure = play ? TryPlay() : null;
 
-        Hvsc = HvscTuneMetadata.Load(path, Player.CurrentInfo, Config.HvscRootFolder);
-        Header = SidHeader.Read(path);
-        Routine = MusicRoutines.IdentifyFile(path);
+        Hvsc = HvscTuneMetadata.Load(path, Player.CurrentInfo, Config.HvscRootFolder, Player.LoadedData);
+        Header = SidHeader.Parse(Player.LoadedData.Span);
+        Routine = MusicRoutines.Default.Identify(Player.LoadedData.Span);
         if (play)
             Library.Played(CurrentTune(path));
         _lastDirectory = Path.GetDirectoryName(path) ?? _lastDirectory;
@@ -302,12 +313,26 @@ internal sealed partial class PlayerSession : IDisposable
     private static string? SaveNote(string? saveWarning) =>
         saveWarning is null ? null : $"Settings not saved: {saveWarning}";
 
+    private void ResetTransport()
+    {
+        _wasPlaying = false;
+        _endHandled = false;
+        _advancePending = false;
+    }
+
+    private void StartPlayback()
+    {
+        Player.Play();
+        _wasPlaying = true;
+        _endHandled = false;
+    }
+
     /// <summary>Starts playback, returning why it could not start instead of throwing.</summary>
     private string? TryPlay()
     {
         try
         {
-            Player.Play();
+            StartPlayback();
             return null;
         }
         catch (InvalidOperationException ex)
@@ -321,19 +346,21 @@ internal sealed partial class PlayerSession : IDisposable
         if (Player.IsPlaying)
         {
             Player.Pause();
+            _wasPlaying = false;
             // A pause while auto-advance waits for an export holds: the next
             // song used to start by itself the moment the export finished.
             _advancePending = false;
             return "Paused.";
         }
 
-        Player.Play();
+        StartPlayback();
         return "Playing.";
     }
 
     public string Stop()
     {
         Player.Stop();
+        ResetTransport();
         return "Stopped and reset to tune start.";
     }
 
@@ -379,12 +406,13 @@ internal sealed partial class PlayerSession : IDisposable
         bool wasPlaying = Player.IsPlaying;
         string? abandoned = AbandonedExportNote();
         Player.SetSubtune(target);
+        ResetTransport();
         RenderChanged();
         _firstSubtune = target;
         NoteSubtune();
         Hvsc = Hvsc.WithSubtune(Player.CurrentInfo.CurrentSong);
         if (wasPlaying)
-            Player.Play();
+            StartPlayback();
 
         return WithPrerenderNote(Compose(abandoned, $"Selected subtune {target}."), TryStartPrerender().Failure);
     }
@@ -413,7 +441,7 @@ internal sealed partial class PlayerSession : IDisposable
         int skipped = 0;
         while (_queue.TakePrevious() is string previous)
         {
-            if (previous == CurrentFile)
+            if (CurrentFile is string file && Paths.SameFile(previous, file))
                 continue;
             try
             {
@@ -445,25 +473,19 @@ internal sealed partial class PlayerSession : IDisposable
         {
             string? single = Directory.Exists(paths[0]) ? FolderListing.TunesIn(paths[0]).FirstOrDefault() : paths[0];
             if (single is not null)
-            {
-                string loaded = LoadTune(single);
-                _queue.SetPlaylist([]);   // also when the tune was in it
-                return loaded;
-            }
+                return DescribeLoad(Load(single, playlist: []));
         }
 
         List<string> files = PlayQueue.Collect(paths);
         if (files.Count == 0)
             return "There is no .sid file in there.";
 
-        IReadOnlyList<string> before = Playlist;
-        _queue.SetPlaylist(files);
         int skipped = 0;
         foreach (string file in files)
         {
             try
             {
-                string loaded = LoadTune(file);
+                string loaded = DescribeLoad(Load(file, playlist: files));
                 return Compose($"Playlist of {files.Count:N0} {(files.Count == 1 ? "tune" : "tunes")}.", SkippedNote(skipped), loaded);
             }
             catch (Exception ex) when (ex is InvalidOperationException or InvalidDataException or IOException or UnauthorizedAccessException)
@@ -474,26 +496,12 @@ internal sealed partial class PlayerSession : IDisposable
             }
         }
 
-        // Whatever plays still plays, with what it had around it.
-        _queue.SetPlaylist(before);
         throw new InvalidOperationException("None of the dropped files would load.");
     }
 
     /// <summary>Plays a tune out of a list, which is what plays on after it.</summary>
-    public string PlayFromList(IReadOnlyList<string> files, string file)
-    {
-        IReadOnlyList<string> before = Playlist;
-        _queue.SetPlaylist([.. files]);
-        try
-        {
-            return LoadTune(file);
-        }
-        catch
-        {
-            _queue.SetPlaylist(before);
-            throw;
-        }
-    }
+    public string PlayFromList(IReadOnlyList<string> files, string file) =>
+        DescribeLoad(Load(file, playlist: [.. Paths.UniqueFiles(files)]));
 
     private LibraryTune CurrentTune(string path) => new(Path.GetFullPath(path), Player.CurrentInfo.Title, Player.CurrentInfo.Author);
 
@@ -676,9 +684,10 @@ internal sealed partial class PlayerSession : IDisposable
         {
             return AdvanceAfter(lead);
         }
-        finally
+        catch
         {
             SyncPlaybackState();
+            throw;
         }
     }
 
@@ -693,6 +702,7 @@ internal sealed partial class PlayerSession : IDisposable
         if (info.Songs > 1 && next != _firstSubtune)
         {
             Player.SetSubtune(next);
+            ResetTransport();
             RenderChanged();
             NoteSubtune();
             Hvsc = Hvsc.WithSubtune(Player.CurrentInfo.CurrentSong);
@@ -734,7 +744,7 @@ internal sealed partial class PlayerSession : IDisposable
 
         // Nothing left: stop, rather than let the last song loop on past its end.
         if (HasTune)
-            Player.Stop();
+            Stop();
         return Compose(ended, SkippedNote(skipped), Config.PlayOrder == PlayOrders.Folder
             ? $"That was the last tune in the {(Playlist.Count > 0 ? "playlist" : "folder")}; stopped."
             : "No other tune would load; stopped.");
@@ -879,6 +889,7 @@ internal sealed partial class PlayerSession : IDisposable
         bool wasPlaying = Player.IsPlaying;
         string? abandoned = AbandonedExportNote();
         Player.ApplySettings(edited);
+        ResetTransport();
         RenderChanged();
         Config.Playback = edited with { };
         // The new engine inherited the old mute mask. Correct it before either
@@ -932,6 +943,7 @@ internal sealed partial class PlayerSession : IDisposable
     {
         _search?.Dispose();
         _search = null;
+        HvscDatabaseIndex.Invalidate();
         _rebuildSearch = rebuildSearch;
         HvscGeneration++;
         Config.HvscRootFolder = string.IsNullOrWhiteSpace(root) ? null : root;
@@ -942,7 +954,7 @@ internal sealed partial class PlayerSession : IDisposable
         {
             SidTuneInfo info = Player.CurrentInfo;
             TimeSpan previous = CacheFiles.TargetLength(Hvsc, info);
-            Hvsc = HvscTuneMetadata.Load(CurrentFile, info, Config.HvscRootFolder);
+            Hvsc = HvscTuneMetadata.Load(CurrentFile, info, Config.HvscRootFolder, Player.LoadedData);
             if (CacheFiles.TargetLength(Hvsc, info) != previous)
                 RefreshRenderLength();
         }
@@ -950,17 +962,19 @@ internal sealed partial class PlayerSession : IDisposable
 
         // Without a tune nothing above built the new root's indexes; the first
         // load from it then would.
-        HvscDatabaseIndex.PrewarmInBackground(Config.HvscRootFolder);
+        if (!rebuildSearch)
+            HvscDatabaseIndex.PrewarmInBackground(Config.HvscRootFolder);
         return saveWarning;
     }
 
-    public string ReprobeRoms()
+    public string ReprobeRoms() => ReprobeRoms(RomLocator.Locate());
+
+    internal string ReprobeRoms(RomSet probed)
     {
         // The emulator was handed its ROMs once, at construction. Re-probing only
         // refreshes what is displayed, so say so when the result differs instead of
         // showing KERNAL=yes for ROMs the engine never received.
-        RomSet probed = RomLocator.Locate();
-        bool changed = probed.Summary != Roms.Summary;
+        bool changed = !_activeRoms.SameContents(probed);
         Roms = probed;
         return changed
             ? $"ROM probe: {probed.Summary} from {probed.SourceDirectory} (restart to load them into the emulator)"

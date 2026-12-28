@@ -162,7 +162,7 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
     }
 
     private LibraryEntry? EntryAt(string path) =>
-        _all.FirstOrDefault(entry => string.Equals(Path.TrimEndingDirectorySeparator(entry.Path), path, StringComparison.OrdinalIgnoreCase));
+        _all.FirstOrDefault(entry => Paths.SameFile(Path.TrimEndingDirectorySeparator(entry.Path), path));
 
     /// <summary>Goes to the folder of a tune and chooses it there.</summary>
     public void ShowInFolder(string file)
@@ -194,26 +194,29 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
         using var cancel = _details = new CancellationTokenSource();
         try
         {
+            var displayed = _all;
+            CancellationToken token = cancel.Token;
             string[] files = [.. tunes.Select(tune => tune.Path)];
             string? root = player.Session.Config.HvscRootFolder;
             await Task.Run(() =>
             {
                 int next = 0;
-                foreach (IReadOnlyList<TuneDetails> batch in FolderDetails.Read(files, root, cancel.Token))
+                foreach (IReadOnlyList<TuneDetails> batch in FolderDetails.Read(files, root, token))
                 {
                     int first = next;
                     next += batch.Count;
                     Dispatcher.UIThread.Post(() =>
                     {
+                        if (token.IsCancellationRequested || _all != displayed)
+                            return;
                         for (int i = 0; i < batch.Count; i++)
                             tunes[first + i].SetDetails(batch[i]);
+                        // A filter entered while reading must see the final batch too.
+                        if (first + batch.Count == tunes.Count && Filter.Length > 0)
+                            ApplyFilter();
                     });
                 }
-            }, cancel.Token);
-
-            // Typed before the titles were there.
-            if (_details == cancel && Filter.Length > 0)
-                ApplyFilter();
+            }, token);
         }
         catch (OperationCanceledException)
         {
@@ -245,11 +248,12 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
     public void RefreshLists()
     {
         UserLibrary library = player.Session.Library;
-        if (_listsVersion == library.Version)
+        int version = library.Version;
+        if (_listsVersion == version)
             return;
-        _listsVersion = library.Version;
         Favourites = Entries(library.Favourites);
         Recent = Entries(library.Recent);
+        _listsVersion = version;
         Mark();
 
         static IReadOnlyList<LibraryEntry> Entries(IReadOnlyList<LibraryTune> tunes) =>
@@ -315,7 +319,12 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
             ReadHvscState();
         // Opening the old collection's folder under the new root would turn
         // the old folder into the remembered Files location.
-        if (IsHvsc)
+        if (Folder == PlaylistName)
+        {
+            _details?.Cancel();
+            _ = ReadDetailsAsync(_all);
+        }
+        else if (IsHvsc)
             Show(hvsc: Views.Root is not null);
         else if (Directory.Exists(Folder))
             Open(Folder);   // its tunes may belong to the collection now, or no longer
@@ -324,7 +333,7 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
     private void Mark()
     {
         foreach (LibraryEntry entry in _all.Concat(Found).Concat(Favourites).Concat(Recent))
-            entry.IsCurrent = !entry.IsFolder && string.Equals(entry.Path, _playing, StringComparison.OrdinalIgnoreCase);
+            entry.IsCurrent = !entry.IsFolder && _playing is not null && Paths.SameFile(entry.Path, _playing);
     }
 
     private void ApplyFilter()
@@ -358,11 +367,10 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
 
         try
         {
-            var (shown, total, note, refresh) = await Task.Run(() => hvsc.Find(query, MaxHits));
+            var (shown, total, note, refresh, technical) = await Task.Run(() => hvsc.Find(query, MaxHits));
             if (search != _search)
                 return;
 
-            bool technical = TechnicalTerm.AnyIn(query);
             Found = [.. shown.Select(tune =>
             {
                 int slash = tune.Path.LastIndexOf('/');

@@ -228,14 +228,15 @@ internal sealed partial class PlayerSession
     /// <summary>The cache button always acts on the render, even during a comparison.</summary>
     public string CancelCacheRender()
     {
-        // The bridge cancels only the worker and leaves the playback source alone,
-        // so a key press with nothing running changes nothing and says so.
+        // A key press with nothing running changes nothing and says so.
         if (!Player.CacheInfo.Rendering)
             return "No PCM cache render is running.";
 
         bool pending = _resizeAfterExport;
         RenderChanged();
-        Player.CancelCacheRender();
+        bool held = Player.CancelAndCheckForPause();
+        if (held)
+            SyncPlaybackState();
         if (pending)
         {
             RefreshRenderLength();
@@ -243,6 +244,8 @@ internal sealed partial class PlayerSession
         }
         if (Player.CacheInfo.Complete)
             return "PCM cache ready. The export has stopped.";
+        if (held)
+            return "PCM cache render cancelled. Paused at the same position. Space renders the new mix and resumes here.";
         if (Player.CacheInfo.PlayingFromCache)
             return "PCM cache render cancelled. Seek past the rendered part or press K to render it again.";
         return "PCM cache render cancelled. ←/→ or M render it again.";

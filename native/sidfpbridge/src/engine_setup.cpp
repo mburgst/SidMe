@@ -215,16 +215,18 @@ namespace sidfp::detail
             resid->enableStrongPS(settings.strongPulseSaw != 0);
     }
 
-    void applyMutedVoices(sidplayfp& engine, uint32_t mask)
+    void applyMutedVoices(sidplayfp& engine, uint64_t mask)
     {
         // The header says true turns a voice on; the library mutes with true.
-        for (unsigned int chip = 0; chip < 3; chip++)
+        const auto count = std::min(engine.installedSIDs(), MaxSidChips);
+        for (unsigned int chip = 0; chip < count; chip++)
             for (unsigned int voice = 0; voice < 4; voice++)
                 engine.mute(chip, voice, ((mask >> (chip * 4 + voice)) & 1u) != 0);
     }
 
     SetupStatus loadConfigured(sidplayfp& engine, sidbuilder& builder, SidTune& tune,
-                               const SidFpSettings& settings, int sampleRate, uint32_t mutedVoices)
+                               const SidFpSettings& settings, int sampleRate, uint64_t mutedVoices,
+                               unsigned int sourceChips, bool* releasedSolo)
     {
         // Configured with no tune loaded, then loaded: Player::config powers a loaded
         // tune up before it stores the configuration it was given, so an explicit
@@ -237,7 +239,18 @@ namespace sidfp::detail
             return SetupStatus::LoadFailed;
 
         applyAfterSidReset(&builder, settings);
-        applyMutedVoices(engine, mutedVoices);
+        // B can install fewer SIDs than A. As in VoiceSet.WithChips, release
+        // a solo that vanished with its chip. Preserve a deliberate mute-all.
+        const auto installed = engine.installedSIDs();
+        bool lostSolo = false;
+        if (sourceChips > installed && sourceChips <= MaxSidChips)
+        {
+            const auto heard = ~mutedVoices & ((uint64_t{1} << (sourceChips * 4)) - 1);
+            lostSolo = heard != 0 && (heard & (heard - 1)) == 0 && (heard >> (installed * 4)) != 0;
+        }
+        if (releasedSolo)
+            *releasedSolo = lostSolo;
+        applyMutedVoices(engine, lostSolo ? 0 : mutedVoices);
         for (unsigned int chip = 0; chip < engine.installedSIDs(); chip++)
             engine.filter(chip, settings.filterEnabled != 0);
         return SetupStatus::Ready;

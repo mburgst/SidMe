@@ -25,7 +25,8 @@ namespace sidfp::detail
         RomImages roms;
         SidFpSettings settings{};
         unsigned int subtune = 0;
-        uint32_t mutedVoices = 0;
+        uint64_t mutedVoices = 0;
+        unsigned int sourceChips = 0;
         uint32_t targetMs = 0;
         uint64_t totalSamples = 0;
         std::string wavPath;   // empty: render to memory only
@@ -55,9 +56,10 @@ namespace sidfp::detail
         /// have passed the cursor.
         bool start(CacheRenderJob job);
 
-        /// Stops a running render and waits for the worker to finish. Leaves
-        /// whatever was already rendered in place.
-        void cancel();
+        /// Preserve the new mix's prefix, but never replay the old one after
+        /// an explicit cancel. True when playback must wait at the cursor.
+        bool cancel();
+        uint32_t resumeTarget() const;
 
         /// Stops any running render, waits for it, then drops the samples and every
         /// status field. One operation, under the same lock start() takes, so a
@@ -104,6 +106,7 @@ namespace sidfp::detail
             bool growing;
             size_t loudnessSteps;
             uint64_t generation;
+            bool releasedSolo;
         };
         Extent extent() const;
 
@@ -140,7 +143,7 @@ namespace sidfp::detail
             std::vector<uint8_t> sidData;
             SidFpSettings settings{};
             unsigned int subtune = 0;
-            uint32_t mutedVoices = 0;
+            uint64_t mutedVoices = 0;
             uint64_t totalSamples = 0;
         };
 
@@ -174,10 +177,12 @@ namespace sidfp::detail
         // The energy of every 100 ms of samples_, see LoudnessMeter.
         std::vector<float> steps_;
         uint64_t generation_ = 0;
+        bool releasedSolo_ = false;
         // What plays while a render with other voices muted catches up with the
         // cursor, while playPrevious_ is set.
         std::vector<int16_t> previous_;
         bool playPrevious_ = false;
+        bool resumeOnPlay_ = false;
         uint64_t seekLimit_ = 0;
         uint64_t cursor_ = 0;
         uint64_t targetSamples_ = 0;

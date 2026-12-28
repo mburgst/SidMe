@@ -6,7 +6,9 @@ namespace SidMe.Model;
 public readonly record struct Voice(int Chip, int Number)
 {
     public const int PerChip = 4;
-    public uint Bit => 1u << (Chip * PerChip + Number);
+    public ulong Bit => Chip is >= 0 and < VoiceSet.MaxChips && Number is >= 0 and < PerChip
+        ? 1UL << (Chip * PerChip + Number)
+        : throw new ArgumentOutOfRangeException(nameof(Chip), "The SID voice is outside the supported range.");
     public bool IsSamples => Number == PerChip - 1;
 
     /// <summary>"1" to "3" or "Samples"; with several chips "SID 2 voice 1".</summary>
@@ -16,25 +18,27 @@ public readonly record struct Voice(int Chip, int Number)
 }
 
 /// <summary>Which of a tune's voices are muted. The value of every change is a new set.</summary>
-public readonly record struct VoiceSet(int Chips, uint Muted)
+public readonly record struct VoiceSet(int Chips, ulong Muted)
 {
+    public const int MaxChips = 15; // PSID v5
+
     public IEnumerable<Voice> Voices
     {
         get
         {
-            for (int chip = 0; chip < Chips; chip++)
+            for (int chip = 0; chip < Math.Min(Chips, MaxChips); chip++)
                 for (int number = 0; number < Voice.PerChip; number++)
                     yield return new Voice(chip, number);
         }
     }
 
-    private uint All => Chips <= 0 ? 0 : (1u << (Chips * Voice.PerChip)) - 1;
+    private ulong All => Chips <= 0 ? 0 : (1UL << (Math.Min(Chips, MaxChips) * Voice.PerChip)) - 1;
 
     /// <summary>Keep the remaining mutes, but release a solo whose chip was removed.</summary>
     internal VoiceSet WithChips(int chips)
     {
         var installed = new VoiceSet(chips, 0);
-        uint muted = Muted & installed.All;
+        ulong muted = Muted & installed.All;
         bool lostSolo = muted == installed.All && BitOperations.IsPow2(All & ~Muted);
         return installed with { Muted = lostSolo ? 0 : muted };
     }

@@ -18,7 +18,7 @@ internal sealed class HvscSearch(string root, string songLengthsPath, string? st
     public int Count => _index?.Count ?? HvscDatabaseIndex.GetPathList(songLengthsPath).Count;
 
     /// <summary>Refresh belongs to the result. The index may finish before the UI displays it.</summary>
-    internal readonly record struct Result(List<FoundTune> Shown, int Total, string Note, bool Refresh);
+    internal readonly record struct Result(List<FoundTune> Shown, int Total, string Note, bool Refresh, bool Technical);
 
     /// <summary>Starts reading the index, once.</summary>
     public Task Prepare() => _loading ??= Task.Run(() =>
@@ -38,18 +38,18 @@ internal sealed class HvscSearch(string root, string songLengthsPath, string? st
 
     public Result Find(string query, int max)
     {
-        string note = TechnicalTerm.NoteOn(query);
         if (_index is TuneIndex index)
         {
-            var matches = index.Find(query, max);
-            return new Result(matches.Shown, matches.Total, note, Refresh: false);
+            var matches = index.Find(query, max, out string hint, out bool hasFacts);
+            return new Result(matches.Shown, matches.Total, hint, Refresh: false, Technical: hasFacts);
         }
 
+        string note = TechnicalTerm.NoteOn(query, out bool technical);
         (List<string> paths, int total) = HvscDatabaseIndex.GetPathList(songLengthsPath).Find(query, max);
         string? failure = _failure;
         string progress = failure is null ? $"names only so far, reading titles: {_progress:P0}" : $"names only: {failure}";
         return new Result([.. paths.Select(path => new FoundTune(path, string.Empty, string.Empty, string.Empty))],
-            total, note.Length == 0 ? progress : $"{note}; {progress}", Refresh: failure is null);
+            total, note.Length == 0 ? progress : $"{note}; {progress}", Refresh: failure is null, Technical: technical);
     }
 
     /// <summary>Stops a reading still going on.</summary>

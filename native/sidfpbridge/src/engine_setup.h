@@ -37,9 +37,11 @@ namespace sidfp::detail
     /// the chips after the builder has configured them. Call after each.
     void applyAfterSidReset(sidbuilder* builder, const SidFpSettings& settings);
 
-    /// Mutes the voices of <paramref name="mask"/>, see sidfp_set_muted_voices, and
-    /// turns the others on.
-    void applyMutedVoices(sidplayfp& engine, uint32_t mask);
+    constexpr unsigned int MaxSidChips = 15; // PSID v5, four bits per chip
+
+    /// Mutes the voices of <paramref name="mask"/>, see sidfp_set_muted_voices64,
+    /// and turns the others on.
+    void applyMutedVoices(sidplayfp& engine, uint64_t mask);
 
     enum class SetupStatus { Ready, ConfigFailed, LoadFailed };
 
@@ -48,7 +50,8 @@ namespace sidfp::detail
     /// both go through here, so a cache holds what is heard live. engine.error() says
     /// why it failed.
     SetupStatus loadConfigured(sidplayfp& engine, sidbuilder& builder, SidTune& tune,
-                               const SidFpSettings& settings, int sampleRate, uint32_t mutedVoices);
+                               const SidFpSettings& settings, int sampleRate, uint64_t mutedVoices,
+                               unsigned int sourceChips = 0, bool* releasedSolo = nullptr);
 
     /// The SidConfig loadConfigured uses.
     SidConfig makeSidConfig(const SidFpSettings& settings, int sampleRate, sidbuilder* builder);

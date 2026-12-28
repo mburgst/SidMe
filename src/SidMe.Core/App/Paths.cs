@@ -40,10 +40,59 @@ internal static class Paths
             string candidate = Path.GetFullPath(paths[i]!);
             if (string.Equals(candidate, full, StringComparison.Ordinal))
                 return i;
-            if (caseless < 0 && string.Equals(candidate, full, StringComparison.OrdinalIgnoreCase))
-                caseless = i;
+            if (string.Equals(candidate, full, StringComparison.OrdinalIgnoreCase))
+                caseless = caseless == -1 ? i : -2;   // ambiguous unless an exact match follows
         }
 
-        return caseless;
+        return Math.Max(caseless, -1);
     }
+
+    /// <summary>
+    /// Two actual entries may differ only by case, even on a volume mounted
+    /// on Windows or macOS. Inspect the differing components only when a pair
+    /// of spellings collides. Keep both when the files cannot be checked.
+    /// </summary>
+    public static bool SameFile(string left, string right)
+    {
+        if (left == right)
+            return true;
+        if (!string.Equals(left, right, StringComparison.OrdinalIgnoreCase)
+            || !(File.Exists(left) || Directory.Exists(left)) || !(File.Exists(right) || Directory.Exists(right)))
+            return false;
+
+        try
+        {
+            left = Path.GetFullPath(left);
+            right = Path.GetFullPath(right);
+            while (left != right && Path.GetDirectoryName(left) is string parent && Path.GetDirectoryName(right) is string other)
+            {
+                string a = Path.GetFileName(left), b = Path.GetFileName(right);
+                if (a != b)
+                {
+                    int matches = 0;
+                    foreach (string entry in Directory.EnumerateFileSystemEntries(parent))
+                    {
+                        if (string.Equals(Path.GetFileName(entry), a, StringComparison.OrdinalIgnoreCase) && ++matches > 1)
+                            return false;
+                    }
+                    if (matches == 0)
+                        return false;
+                }
+                (left, right) = (parent, other);
+            }
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    private static readonly IEqualityComparer<string> FileNames = EqualityComparer<string>.Create(
+        static (a, b) => a == b || (a is not null && b is not null && SameFile(a, b)),
+        StringComparer.OrdinalIgnoreCase.GetHashCode);
+
+    /// <summary>One full path per file, preserving the input order.</summary>
+    public static IEnumerable<string> UniqueFiles(IEnumerable<string> files) =>
+        files.Select(Path.GetFullPath).Distinct(FileNames);
 }

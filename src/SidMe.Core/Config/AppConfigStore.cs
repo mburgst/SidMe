@@ -214,7 +214,9 @@ public static partial class AppConfigStore
         /// <summary>Present but unparseable. The file was moved aside.</summary>
         Corrupt,
         /// <summary>Present but could not be read, so it must not be overwritten.</summary>
-        Unreadable
+        Unreadable,
+        /// <summary>Invalid input that could not be preserved in a separate file.</summary>
+        BackupFailed
     }
 
     /// <summary>
@@ -284,11 +286,12 @@ public static partial class AppConfigStore
 
         try
         {
-            File.Move(configPath, configPath + ".bad", overwrite: true);
+            File.Move(configPath, configPath + ".bad");
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            // Best effort. Reporting Corrupt still stops the caller overwriting it.
+            // Both the original and a previous backup may be the only copy.
+            return (new AppConfiguration(), ConfigLoadResult.BackupFailed);
         }
 
         return (new AppConfiguration(), ConfigLoadResult.Corrupt);

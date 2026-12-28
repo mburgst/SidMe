@@ -8,6 +8,8 @@ internal sealed partial class PlayerSession
 {
     /// <summary>What B is rendered with. Holds only while the bridge says a comparison is active.</summary>
     private SidPlaybackSettings? _compared;
+    private string _difference = string.Empty;
+    private (string A, string Pending, string B) _compareNotes;
 
     /// <summary>The side to be heard, true for B, as soon as its render has reached the position; <see cref="Poll"/> sees to it.</summary>
     private bool? _compareTarget;
@@ -27,10 +29,7 @@ internal sealed partial class PlayerSession
     {
         if (_compared is null || !HasTune || Player.CompareInfo is not { Active: true } info)
             return (null, false);
-        string difference = ConfigOptions.Difference(Player.Settings, _compared);
-        string note = info.HeardOther ? $"hearing B: {difference}"
-            : IsComparePending ? $"B is being rendered: {difference}"
-            : $"hearing A, your settings; B: {difference}";
+        string note = info.HeardOther ? _compareNotes.B : IsComparePending ? _compareNotes.Pending : _compareNotes.A;
         return (note, info.HeardOther);
     }
 
@@ -59,7 +58,8 @@ internal sealed partial class PlayerSession
         if (!HasTune)
             return "Load a SID first.";
         other = SidPlaybackSettings.Normalize(other);
-        if (!IsDifferent(other))
+        string difference = ConfigOptions.Difference(Player.Settings, other);
+        if (difference.Length == 0)
             return "Nothing to compare: these are the settings in use.";
 
         // The bridge drops B's samples when a draft replaces it. Switch
@@ -83,6 +83,11 @@ internal sealed partial class PlayerSession
 
         Player.StartCompare(other, CacheFiles.TargetLength(Hvsc, Player.CurrentInfo));
         _compared = other;
+        // A settings change ends the comparison. Between changes the labels
+        // stay the same even while the cursor and the measured gain advance.
+        _difference = difference;
+        _compareNotes = ($"hearing A, your settings; B: {difference}",
+            $"B is being rendered: {difference}", $"hearing B: {difference}");
         Config.Compared = other;
         return WithSaveWarning(SelectCompared(other: true), TrySaveConfig());
     }
@@ -137,7 +142,7 @@ internal sealed partial class PlayerSession
             {
                 _compareTarget = other;
                 return other
-                    ? $"Rendering B ({ConfigOptions.Difference(Player.Settings, _compared!)}); it is heard as soon as it has come this far."
+                    ? $"Rendering B ({_difference}); it is heard as soon as it has come this far."
                     : "A, your settings, is heard as soon as its render has come this far.";
             }
         }
@@ -150,7 +155,7 @@ internal sealed partial class PlayerSession
 
         _compareTarget = null;
         return other
-            ? $"Hearing B: {ConfigOptions.Difference(Player.Settings, _compared!)}{LoudnessNote()}. E goes back to A, Y keeps B."
+            ? $"Hearing B: {_difference}{LoudnessNote()}. E goes back to A, Y keeps B."
             : "Hearing A, your settings. E goes to B.";
     }
 

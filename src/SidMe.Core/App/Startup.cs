@@ -26,6 +26,8 @@ internal static class Startup
         {
             AppConfigStore.ConfigLoadResult.Corrupt =>
                 $"settings.json could not be parsed and was moved to {AppConfigStore.ConfigPath}.bad. Defaults are in use.",
+            AppConfigStore.ConfigLoadResult.BackupFailed =>
+                "Invalid settings.json could not be moved to settings.json.bad. Both files are protected. Settings will not be saved this session.",
             AppConfigStore.ConfigLoadResult.Unreadable =>
                 "settings.json could not be read and was left untouched. Defaults are in use for this session.",
             _ => null
@@ -47,7 +49,7 @@ internal static class Startup
 
         var player = new SidPlayer(roms, sampleRate: 48_000, stereo: true);
         var session = new PlayerSession(player, config, roms,
-            configWritable: load != AppConfigStore.ConfigLoadResult.Unreadable);
+            configWritable: load is not (AppConfigStore.ConfigLoadResult.Unreadable or AppConfigStore.ConfigLoadResult.BackupFailed));
 
         try
         {

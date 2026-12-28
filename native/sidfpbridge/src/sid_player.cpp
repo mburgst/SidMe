@@ -198,6 +198,31 @@ namespace sidfp::detail
         return 0;
     }
 
+    int SidFpPlayer::getChipInfo(uint32_t chip, uint16_t* base, int32_t* requested, int32_t* effective)
+    {
+        const CallerLock guard(*this);
+        if (!base || !requested || !effective)
+            return fail("Chip information target was null.", -20);
+        const SidTuneInfo* info = tune_ && tuneLoaded_ ? tune_->getInfo() : nullptr;
+        if (!info || chip >= engine_.info().numberOfSIDs())
+            return fail("That SID chip is not installed.", -21);
+
+        const auto model = [](SidTuneInfo::model_t value) -> int32_t
+        {
+            switch (value)
+            {
+                case SidTuneInfo::SIDMODEL_6581: return 6581;
+                case SidTuneInfo::SIDMODEL_8580: return 8580;
+                case SidTuneInfo::SIDMODEL_ANY: return -1;
+                default: return 0;
+            }
+        };
+        *base = info->sidChipBase(chip);
+        *requested = model(info->sidModel(chip));
+        *effective = model(engine_.info().sidModel(chip));
+        return 0;
+    }
+
     int SidFpPlayer::play()
     {
         {
@@ -208,7 +233,17 @@ namespace sidfp::detail
 
             if (PcmCache* heard = heardCache())
             {
-                if (!heard->hasSamples())
+                // Explicit cancellation during a voice change may have left
+                // the new mix short of the cursor. Only Play, never Cancel,
+                // relaunches that worker. The device waits at the held sample.
+                const uint32_t resume = heard->resumeTarget();
+                if (resume != 0)
+                {
+                    CacheRenderJob job = makeRenderJob();
+                    if (!setRenderLength(job, resume) || !cache_.start(std::move(job)))
+                        return fail("Could not resume the PCM cache render.", -85);
+                }
+                else if (!heard->hasSamples() && !heard->extent().growing)
                     return fail("PCM cache is empty. Start cache rendering first.", -33);
 
                 // A cache that has played to its end would end again in the first
@@ -429,6 +464,7 @@ namespace sidfp::detail
         job.settings = effectiveSettings();
         job.subtune = currentSubtune_;
         job.mutedVoices = mutedVoices_;
+        job.sourceChips = engine_.installedSIDs();
         // Both workers are joined before their player or its ring goes away.
         // Leave the live producer room to refill before the first underrun.
         job.liveRunningLow = [this]
@@ -459,12 +495,14 @@ namespace sidfp::detail
 
     int SidFpPlayer::cancelCache()
     {
-        // Stops the worker and nothing else. It used to switch playback back to
-        // live as well, so X pressed while listening to a complete cache jumped
-        // to wherever the live engine had stopped. Playback from an interrupted
-        // render needs no help either: PcmCache::fill ends the stream at the
-        // last sample that was rendered.
-        cache_.cancel();
+        // An ordinary partial render still plays to the end of its prefix.
+        // A cancelled voice change outside that prefix instead holds the
+        // cursor until Play resumes it. Never jump back to live or stop B.
+        if (cache_.cancel() && heardCache() == &cache_)
+        {
+            stopDevice();
+            return 1;
+        }
         return 0;
     }
 
@@ -676,6 +714,13 @@ namespace sidfp::detail
     {
         const auto a = cache_.extent();
         const auto b = other_.extent();
+        // A's solo may contain only chip noise. Matching the restored
+        // voices in B to that residual noise would silence them again.
+        if (b.releasedSolo)
+        {
+            db = 0.0;
+            return false;
+        }
         const size_t common = std::min(a.loudnessSteps, b.loudnessSteps);
         if (a.generation != difference_.a || b.generation != difference_.b || common != difference_.steps)
         {
@@ -693,6 +738,14 @@ namespace sidfp::detail
         // above the silence gate. Retry only after both meters have more data.
         const auto a = cache_.extent();
         const auto b = other_.extent();
+        if (b.releasedSolo)
+        {
+            // A voice change can restart both renders without a new switch.
+            cache_.setGain(1.0f);
+            other_.setGain(1.0f);
+            gainPending_ = false;
+            return;
+        }
         const size_t steps = std::min(a.loudnessSteps, b.loudnessSteps);
         if (steps == lastGainSteps_)
             return;
@@ -758,13 +811,13 @@ namespace sidfp::detail
         return 0;
     }
 
-    int SidFpPlayer::setMutedVoices(uint32_t mask)
+    int SidFpPlayer::setMutedVoices(uint64_t mask)
     {
         const CallerLock guard(*this);
         if (!tune_ || !tuneLoaded_)
             return fail("No SID tune is loaded.", -88);
 
-        mutedVoices_ = mask & 0xfffu;
+        mutedVoices_ = mask & ((uint64_t{1} << (MaxSidChips * 4)) - 1);
         if (!voicesTouched_)
         {
             voicesTouched_ = true;

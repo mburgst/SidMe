@@ -153,8 +153,9 @@ typedef struct SidFpSettings
     int32_t clearXyBeforeInit;
 } SidFpSettings;
 
-// Result codes. Every int32_t-returning entry point returns 0 on success and a
-// negative value on failure; sidfp_last_error describes the most recent one.
+// Result codes. Commands return 0 on success unless otherwise documented
+// (cache_cancel can report a held cursor). Failures have negative codes.
+// sidfp_last_error describes the most recent failure.
 //   -1         invalid handle
 //   -10..-18   tune load and engine configuration (-18: a BASIC tune without
 //              the KERNAL and BASIC ROMs it needs)
@@ -182,7 +183,7 @@ typedef struct SidFpSettings
 // ABI handshake. Bumped whenever a struct passed across this boundary changes
 // shape or an export is added. The managed side checks it once at startup so a stale bridge DLL next
 // to the executable fails loudly instead of reading past the end of a struct.
-#define SIDFP_ABI_VERSION 14
+#define SIDFP_ABI_VERSION 15
 
 SIDFP_API int32_t sidfp_abi_version(void);
 
@@ -220,6 +221,9 @@ SIDFP_API int32_t sidfp_load_memory(
     int32_t subtune);
 
 SIDFP_API int32_t sidfp_get_tune_info(SidFpHandle handle, SidFpTuneInfo* info);
+// Zero-based installed SID. Models are 6581, 8580, -1 (any) or 0 (unknown).
+// PSID v5 can declare up to fifteen without changing the original info struct.
+SIDFP_API int32_t sidfp_get_chip_info(SidFpHandle handle, uint32_t chip, uint16_t* base, int32_t* requested, int32_t* effective);
 SIDFP_API int32_t sidfp_play(SidFpHandle handle);
 SIDFP_API int32_t sidfp_pause(SidFpHandle handle);
 SIDFP_API int32_t sidfp_stop(SidFpHandle handle);
@@ -234,6 +238,8 @@ SIDFP_API int32_t sidfp_set_settings(SidFpHandle handle, const SidFpSettings* se
 // frames, up to one hour. A restart of the same interrupted job reuses its
 // prefix and keeps the playback position, including when adding a WAV.
 SIDFP_API int32_t sidfp_cache_start(SidFpHandle handle, uint32_t targetMs, const char* wavPath);
+// If the old mix is still playing beyond the new mix's end, cancellation
+// pauses there and returns 1. Play resumes the new render at the saved cursor.
 SIDFP_API int32_t sidfp_cache_cancel(SidFpHandle handle);
 SIDFP_API int32_t sidfp_cache_get_info(SidFpHandle handle, SidFpCacheInfo* info);
 SIDFP_API int32_t sidfp_cache_seek_ms(SidFpHandle handle, uint32_t positionMs);
@@ -254,6 +260,9 @@ SIDFP_API int32_t sidfp_cache_take_over(SidFpHandle handle);
 // and settings changes keep the mask. A cache that is playing goes on until a new
 // render with the changed voices has reached the position.
 SIDFP_API int32_t sidfp_set_muted_voices(SidFpHandle handle, uint32_t mask);
+// The wide entry point addresses all 60 voices. The original one keeps its
+// three-chip contract for callers using the older mask.
+SIDFP_API int32_t sidfp_set_muted_voices64(SidFpHandle handle, uint64_t mask);
 
 // Compares two settings of the tune that is loaded. Start renders it a second time,
 // with other settings, beside the PCM cache; nothing changes in what is heard. Select

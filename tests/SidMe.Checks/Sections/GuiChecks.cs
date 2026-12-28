@@ -147,6 +147,64 @@ internal static class GuiChecks
             return marked && list && unmarked;
         }, "the star on and off again, the tune on top of the recent ones, the favourites as the playlist");
 
+        Check("two open players see the same star, and the folder marks only the actual file", () =>
+        {
+            string dir = Directory.CreateDirectory(Path.Combine(env.Scratch, "gui-library-case")).FullName;
+            string upper = Path.Combine(dir, "Letter.sid"), lower = Path.Combine(dir, "letter.sid");
+            File.WriteAllBytes(upper, Fixtures.SilentPsid());
+            bool separate = !File.Exists(lower);
+            if (separate)
+                File.WriteAllBytes(lower, Fixtures.SilentPsid());
+            using var session = new PlayerSession(new SidPlayer(env.Roms), new AppConfiguration(), env.Roms);
+            var player = new PlayerViewModel(session, "Hello.", null);
+            player.Library.ShowInFolder(lower);
+            player.Library.MarkPlaying(lower);
+            if (player.Library.Selected is not LibraryEntry selected || selected.Path != (separate ? lower : upper)
+                || player.Library.Entries.Single(entry => entry.IsCurrent).Path != selected.Path)
+                return false;
+            var other = new UserLibrary();
+            var tune = new LibraryTune(upper, "", "");
+            if (!other.ToggleFavourite(tune))
+                return false;
+            player.Library.RefreshLists();
+            bool shown = player.Library.Favourites.Any(entry => entry.Path == upper && entry.Name == "Letter.sid");
+            other.ToggleFavourite(tune);
+            player.Library.RefreshLists();
+            return shown && player.Library.Favourites.All(entry => entry.Path != upper);
+        }, "the exact case is selected on sensitive volumes and external favourites appear and disappear");
+
+        r.Check("playlist details refresh in order across two collections and a filter entered during loading", () =>
+            headless.Dispatch(async () =>
+            {
+                (string first, string[] a) = Fixtures.ShortTuneCollection(env.Scratch, "gui-playlist-a", ["Part.sid"], 1, "0:03");
+                (_, string[] b) = Fixtures.ShortTuneCollection(env.Scratch, "gui-playlist-b", ["Part.sid"], 1, "0:30", _ =>
+                {
+                    byte[] data = Fixtures.SilentPsid(1);
+                    "Second collection"u8.CopyTo(data.AsSpan(0x36));
+                    return data;
+                });
+                using var session = new PlayerSession(new SidPlayer(env.Roms), new AppConfiguration { HvscRootFolder = first }, env.Roms);
+                var player = new PlayerViewModel(session, "Hello.", null);
+                LibraryViewModel library = player.Library;
+                library.ShowPlaylist([a[0], b[0]]);
+                library.Filter = "second";
+                for (int i = 0; i < 200 && library.Entries.Count != 1; i++)
+                    await Task.Delay(20);
+                if (library.Entries.Count != 1 || library.Entries[0].Path != b[0] || library.Entries[0].Facts != "0:30")
+                    return false;
+                library.Filter = "";
+                if (library.Entries[0].Path != a[0] || library.Entries[0].Facts != "0:03")
+                    return false;
+                string database = Path.Combine(first, "DOCUMENTS", "Songlengths.md5");
+                File.WriteAllText(database, File.ReadAllText(database).Replace("0:03", "0:08", StringComparison.Ordinal));
+                File.SetLastWriteTimeUtc(database, DateTime.UtcNow.AddSeconds(3));
+                player.SetHvscRoot(first);
+                for (int i = 0; i < 200 && library.Entries[0].Facts != "0:08"; i++)
+                    await Task.Delay(20);
+                return library.Entries.Count == 2 && library.Entries[0].Facts == "0:08" && library.Entries[1].Facts == "0:30";
+            }, CancellationToken.None).GetAwaiter().GetResult(),
+            "a late author matches the filter, both Part.sid rows keep their own duration and rescanning refreshes the playlist");
+
         Check("a play order that needs a collection is refused without one, and the list shows the one that holds", () =>
         {
             using var session = new PlayerSession(new SidPlayer(env.Roms), new AppConfiguration { HvscRootFolder = null }, env.Roms);

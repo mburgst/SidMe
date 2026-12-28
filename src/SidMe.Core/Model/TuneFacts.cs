@@ -49,7 +49,8 @@ internal sealed record TuneFacts(ushort Load, int Size, ushort Init, ushort Play
         SidHeader.Parse(file) is SidHeader header ? Parse(file, header, out _, out _) : null;
 
     /// <summary>The index and the measuring machine use the very same program and chip layout.</summary>
-    internal static TuneFacts? Parse(ReadOnlySpan<byte> file, SidHeader header, out ReadOnlySpan<byte> data, out ReadOnlySpan<ushort> sidBases)
+    internal static TuneFacts? Parse(ReadOnlySpan<byte> file, SidHeader header, out ReadOnlySpan<byte> data,
+        out ReadOnlySpan<ushort> sidBases, bool identifyRoutine = true)
     {
         const ushort songLengths = 1 << 10;
         static ushort Word(ReadOnlySpan<byte> from, int at) => BinaryPrimitives.ReadUInt16BigEndian(from[at..]);
@@ -83,7 +84,7 @@ internal sealed record TuneFacts(ushort Load, int Size, ushort Init, ushort Play
             return null;
         return new TuneFacts(load, data.Length, Word(file, 0x0A), Word(file, 0x0C), songs, header.IsRsid,
             (byte)Math.Min(header.Version, 255), flags, header.FreeStartPage, header.FreePages, header.Speed,
-            (byte)sidBases.Length, MusicRoutines.Default.Identify(file)?.Id ?? string.Empty).Effective();
+            (byte)sidBases.Length, identifyRoutine ? MusicRoutines.Default.Identify(file)?.Id ?? string.Empty : string.Empty).Effective();
     }
 
     // Apply the same conventions to fresh headers and older cached facts. In

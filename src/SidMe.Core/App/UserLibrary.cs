@@ -26,8 +26,17 @@ internal sealed partial class UserLibrary(string? path = null)
     [JsonSerializable(typeof(Lists))]
     private sealed partial class LibraryJson : JsonSerializerContext;
 
-    private readonly string _path = path ?? Path.Combine(AppConfigStore.ConfigDirectory, "library.json");
+    private readonly FileInfo _file = new(path ?? Path.Combine(AppConfigStore.ConfigDirectory, "library.json"));
+    private string FilePath => _file.FullName;
     private Lists? _lists;
+    private (long Size, DateTime Written) _stamp;
+    private int _version;
+
+    private (long Size, DateTime Written) Stamp()
+    {
+        _file.Refresh();
+        return _file.Exists ? (_file.Length, _file.LastWriteTimeUtc) : (-1L, default);
+    }
 
     private Lists Current
     {
@@ -35,11 +44,20 @@ internal sealed partial class UserLibrary(string? path = null)
         {
             try
             {
-                return _lists ??= Read();
+                // Sample before reading. A concurrent atomic replacement
+                // will be noticed at the next refresh, even if it races Read.
+                var stamp = Stamp();
+                if (_lists is null || stamp != _stamp)
+                {
+                    _lists = Read();
+                    _stamp = stamp;
+                    _version++;
+                }
+                return _lists;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                return _lists = new Lists();   // shown empty; a change still refuses to replace it
+                return _lists ?? new Lists();   // keep the last good view, retry next time
             }
         }
     }
@@ -51,21 +69,24 @@ internal sealed partial class UserLibrary(string? path = null)
     public IReadOnlyList<LibraryTune> Recent => Current.Recent;
 
     /// <summary>Moves with every change, for a list on screen.</summary>
-    public int Version { get; private set; }
+    public int Version { get { _ = Current; return _version; } }
 
     public bool IsFavourite(string? file) => file is not null && IndexOf(Current.Favourites, file) >= 0;
 
     /// <summary>Whether the tune is a favourite now. Throws an IOException when that cannot be saved.</summary>
     public bool ToggleFavourite(LibraryTune tune)
     {
+        // Keep the intent of the displayed star if the other player
+        // changed it between the last refresh and this click.
+        bool? desired = _lists is null ? null : IndexOf(_lists.Favourites, tune.Path) < 0;
         bool added = false;
         Change(lists =>
         {
             int at = IndexOf(lists.Favourites, tune.Path);
-            added = at < 0;
-            if (added)
+            added = desired ?? (at < 0);
+            if (added && at < 0)
                 lists.Favourites.Add(tune);
-            else
+            else if (!added && at >= 0)
                 lists.Favourites.RemoveAt(at);
         });
         return added;
@@ -92,28 +113,29 @@ internal sealed partial class UserLibrary(string? path = null)
     }
 
     private static int IndexOf(List<LibraryTune> tunes, string file) =>
-        tunes.FindIndex(tune => string.Equals(tune.Path, file, StringComparison.OrdinalIgnoreCase));
+        tunes.FindIndex(tune => Paths.SameFile(tune.Path, file));
 
     private void Change(Action<Lists> change)
     {
         using var guard = LockLibrary();
         Lists lists = Read(locked: true);
         change(lists);
-        AtomicFile.WriteText(_path, JsonSerializer.Serialize(lists, LibraryJson.Default.Lists));
+        AtomicFile.WriteText(FilePath, JsonSerializer.Serialize(lists, LibraryJson.Default.Lists));
         _lists = lists;
-        Version++;
+        _stamp = Stamp();
+        _version++;
     }
 
     private FileStream LockLibrary()
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
+        Directory.CreateDirectory(_file.DirectoryName!);
         // Keep the lock file in place. Deleting it would allow a second lock
         // on a new file while the first one was still held on Unix.
         for (int attempt = 0; ; attempt++)
         {
             try
             {
-                return new FileStream(_path + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+                return new FileStream(FilePath + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
             }
             catch (IOException) when (attempt < 50)
             {
@@ -130,14 +152,14 @@ internal sealed partial class UserLibrary(string? path = null)
     {
         try
         {
-            if (!File.Exists(_path))
+            if (!File.Exists(FilePath))
                 return new Lists();
-            using var stream = new FileStream(_path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            using var stream = new FileStream(FilePath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
             Lists? lists = JsonSerializer.Deserialize(stream, LibraryJson.Default.Lists);
             if (lists is { Favourites: not null, Recent: not null })
             {
-                lists.Favourites.RemoveAll(tune => tune?.Path is null);
-                lists.Recent.RemoveAll(tune => tune?.Path is null);
+                Normalize(lists.Favourites);
+                Normalize(lists.Recent);
                 return lists;
             }
         }
@@ -151,7 +173,21 @@ internal sealed partial class UserLibrary(string? path = null)
             using var guard = LockLibrary();
             return Read(locked: true);
         }
-        File.Move(_path, _path + ".bad", overwrite: true);
+        string backup = FilePath + ".bad";
+        if (File.Exists(backup))
+            backup += "." + Guid.NewGuid().ToString("N");
+        File.Move(FilePath, backup);
         return new Lists();
+    }
+
+    private static void Normalize(List<LibraryTune> tunes)
+    {
+        tunes.RemoveAll(tune => string.IsNullOrWhiteSpace(tune?.Path));
+        for (int i = 0; i < tunes.Count; i++)
+        {
+            LibraryTune tune = tunes[i];
+            if (tune.Title is null || tune.Author is null)
+                tunes[i] = tune with { Title = tune.Title ?? "", Author = tune.Author ?? "" };
+        }
     }
 }

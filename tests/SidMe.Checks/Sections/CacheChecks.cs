@@ -477,6 +477,107 @@ internal static class CacheChecks
             }
         }, "with none, voice 1, voices 2 and 3, and all three muted, each frequency is there or gone");
 
+        r.Check("PSID v5 mute and solo use distinct bits across all fifteen chips", () =>
+        {
+            Voice last = new(14, 3);
+            foreach (int chips in new[] { 3, 4, 8, 9, 15 })
+            {
+                var set = new VoiceSet(chips, 0);
+                Voice[] voices = [.. set.Voices];
+                if (voices.Length != chips * 4 || voices.Select(voice => voice.Bit).Distinct().Count() != voices.Length)
+                    return false;
+                foreach (Voice voice in voices)
+                {
+                    VoiceSet solo = set.Solo(voice);
+                    if (!solo.IsSolo(voice) || solo.IsMuted(voice) || voices.Count(solo.IsMuted) != voices.Length - 1
+                        || solo.Solo(voice) != set || set.Toggle(voice).Toggle(voice) != set)
+                        return false;
+                }
+            }
+            var all = new VoiceSet(15, 0);
+            var info = SidTuneInfo.Empty with { CurrentSong = 256, Md5 = new string('a', 32) };
+            string Name(VoiceSet voices) => Path.GetFileName(CacheFiles.WavPathFor(new string('界', 64) + ".sid", info, env.Scratch, voices));
+            string first = Name(all.Toggle(new Voice(0, 0))), ninth = Name(all.Toggle(new Voice(8, 0)));
+            return first != ninth && System.Text.Encoding.UTF8.GetByteCount(first) <= 255
+                && System.Text.Encoding.UTF8.GetByteCount(ninth) <= 255
+                && Name(all.Solo(last)).EndsWith("_voices-15.s.wav", StringComparison.Ordinal)
+                && all.Solo(last).WithChips(1).Muted == 0;
+        }, "every one of 60 voices can be heard alone, and wide exports have distinct names of at most 255 UTF-8 bytes");
+
+        r.Check("PSID v5 renders mute the last SID, including the upper half of the mask", () =>
+        {
+            using var player = new SidPlayer(env.Roms);
+            player.ApplySettings(player.Settings with { PowerOnDelay = 1000, NoiseLevel = 0 });
+            foreach (byte count in new byte[] { 4, 9, 15 })
+            {
+                // Move every STA $D4xx of the held triangle to the last chip.
+                byte[] data = Fixtures.AudiblePsid();
+                data[5] = 5;
+                data[0x7A] = count;
+                int address = 0xD400 + (count - 1) * 0x20;
+                for (int i = 0x7C; i + 2 < data.Length; i++)
+                {
+                    if (data[i] != 0x8D || data[i + 2] != 0xD4)
+                        continue;
+                    int register = address + data[i + 1];
+                    data[i + 1] = (byte)register;
+                    data[i + 2] = (byte)(register >> 8);
+                }
+                string path = Path.Combine(env.Scratch, $"sid-{count}.sid");
+                File.WriteAllBytes(path, data);
+                player.LoadSidFile(path);
+                SidTuneInfo info = player.CurrentInfo;
+                if (info.InstalledSids != count || info.AdditionalSids.Count != count - 3
+                    || info.AdditionalSids[^1].Address != address || info.AdditionalSids[^1].Effective is not ("6581" or "8580")
+                    || !PlayerText.TuneRows(info, HvscTuneMetadata.Empty).Any(row => row.Key == "SID base(s)" && row.Value.EndsWith($"${address:X4}", StringComparison.Ordinal)))
+                    return false;
+
+                int Peak(ulong mask)
+                {
+                    player.SetMutedVoices(mask);
+                    string wav = Path.Combine(env.Scratch, $"sid-{count}-{mask}.wav");
+                    player.StartCacheRender(TimeSpan.FromMilliseconds(600), wav);
+                    if (!Fixtures.WaitWhileRendering(player, TimeSpan.FromSeconds(60)).Complete)
+                        throw new InvalidOperationException(player.CacheInfo.LastError);
+                    short[] samples = Fixtures.WavSamples(wav);
+                    return samples.Skip(samples.Length / 2).Max(sample => Math.Abs((int)sample));
+                }
+                int normal = Peak(0), muted = Peak(new Voice(count - 1, 0).Bit);
+                Console.WriteLine($"          SID {count} at ${address:X4}: {normal} before, {muted} after");
+                if (normal < 200 || muted >= normal / 4)
+                    return false;
+            }
+            return true;
+        }, "the right model and address are reported and muting the sole signal lowers its peak on chips 4, 9 and 15");
+
+        r.Check("cancelling before a voice change catches up holds the cursor until the new mix can play", () =>
+        {
+            string tune = Path.Combine(env.Scratch, "cancel-mix.sid");
+            File.WriteAllBytes(tune, Fixtures.ThreeVoicePsid());
+            using var session = new PlayerSession(new SidPlayer(env.Roms), new AppConfiguration { AutoAdvance = false }, env.Roms);
+            session.Reopen(tune, 1);
+            SidPlayer player = session.Player;
+            var position = TimeSpan.FromSeconds(5);
+            if (!SpinWait.SpinUntil(() => player.CacheInfo.Rendered >= TimeSpan.FromSeconds(6), TimeSpan.FromSeconds(60)))
+                return false;
+            session.Seek(position);
+            session.SetVoices(session.Voices with { Muted = 15 });
+            string status = session.CancelCacheRender();
+            if (player.IsPlaying || player.CurrentTime != position || !player.CacheInfo.PlayingFromCache
+                || player.CacheInfo.Rendering || !status.Contains("Paused", StringComparison.Ordinal))
+                return false;
+
+            session.TogglePlay();
+            if (!SpinWait.SpinUntil(() => player.CurrentTime > position + TimeSpan.FromMilliseconds(250), TimeSpan.FromSeconds(60)))
+                return false;
+            int peak = player.AudioDebug.OutputPeak;
+            session.TogglePlay();
+            session.Seek(TimeSpan.FromSeconds(-60));
+            session.TogglePlay();
+            return peak < 200 && SpinWait.SpinUntil(() => player.CurrentTime.TotalSeconds > 0.25, TimeSpan.FromSeconds(30))
+                && player.AudioDebug.OutputPeak < 200 && player.CacheInfo.PlayingFromCache;
+        }, "Space resumes the muted mix at the held time, and seeking back does not resurrect the previous voices");
+
         r.Check("muting is heard soon in live playback, and in cache playback without a break", () =>
         {
             string tune = Path.Combine(env.Scratch, "voices-live.sid");

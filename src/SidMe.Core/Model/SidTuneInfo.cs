@@ -1,5 +1,7 @@
 namespace SidMe.Model;
 
+public readonly record struct SidChipInfo(ushort Address, string Requested, string Effective);
+
 public sealed record SidTuneInfo(
     string Title,
     string Author,
@@ -33,6 +35,9 @@ public sealed record SidTuneInfo(
     string EffectiveSidModel3,
     uint FileSongLengthMs)
 {
+    /// <summary>Installed SIDs beyond the three described by the original tune info fields.</summary>
+    public IReadOnlyList<SidChipInfo> AdditionalSids { get; internal init; } = [];
+
     public static SidTuneInfo Empty { get; } = new(
         "-", "-", "-", "-", "-", "-", "-", "-", "-", "-",
         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
@@ -59,6 +64,7 @@ public sealed record SidTuneInfo(
             (Effective: EffectiveSidModel3, Requested: SidModel3),
         }
         .Take(InstalledSids)
+        .Concat(AdditionalSids.Select(chip => (chip.Effective, chip.Requested)))
         .Select(p => string.Equals(p.Effective, p.Requested, StringComparison.OrdinalIgnoreCase)
             ? p.Effective
             : $"{p.Effective} (tune: {p.Requested})");
