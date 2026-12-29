@@ -183,7 +183,8 @@ on where you left off; `--no-resume` skips that for one start, and
 plays at once and a folder opens in the browser, which also makes both players
 work with "Open with" and as a file association.
 
-If the settings file cannot be parsed, SidMe tries to preserve it as
+If the settings file cannot be parsed, including invalid Unicode in a
+key or value, SidMe tries to preserve the original bytes as
 `settings.json.bad`. If that file already exists or the move fails, the
 player uses defaults and leaves the settings untouched for this session.
 Keep a copy of both files before repairing the configuration and restarting.
@@ -195,8 +196,10 @@ unreadable or invalid while the player is open is left untouched.
 Duplicate keys in the settings or in either playback profile are reported
 at startup. Resolve the conflicting entries and restart to enable saving.
 Selecting a tune again counts as a new choice even if the other player
-saved a different one. Reopening at startup is passive until you press
-Play. The first start updates the history and the resume point.
+saved a different one. Reopening at startup leaves the saved selection
+alone, even if SidMe has to pick a valid subtune. Pressing Play after
+opening or stopping updates the history and resume point. Resuming
+after a pause keeps the previous entry.
 If a temporary error prevents saving on exit, you can retry, keep the player
 open or quit anyway. A session that started with protected settings cannot
 write them. Restart the player after repairing the file.
@@ -262,7 +265,8 @@ pauses there. Press Space to finish rendering up to that position and resume.
 The media keys pause, stop and step through the files, also while another window
 has the focus, and the system's media panel shows title and author. On Windows
 that is the system's media controls, on Linux MPRIS on the session bus. macOS has
-neither here.
+neither here. Pausing just as a tune ends also cancels the pending
+automatic advance.
 
 `D`, or Update in the window's HVSC view, asks the HVSC's own site for the current
 release and downloads it, about 80 MB; SidMe uses the network at no other time.
@@ -288,9 +292,12 @@ that field alone, `year:1987` and a range at the year; words with one typing err
 are found when nothing else matches. The first search of a collection reads
 every tune in the background, which can take some minutes. Until then file and
 folder names are searched. After a download there is nothing left to read.
-The first search after upgrading from 1.5.0 rebuilds the index once to correct
-v5 sizes and SID counts. A missing or unreadable file is retried when the index
-is next opened. To rescan local edits, choose the current collection folder
+The first search after upgrading to 1.5.9 checks older indexes against
+the song length catalogue and can take as long as a new scan. SidMe
+remembers the catalogue fingerprint and avoids rewriting an unchanged index.
+The search reports unavailable files. For up to 32 missing or unreadable
+files it retries when you reopen the search, at most once every 30 seconds.
+To retry a larger set or rescan local edits, choose the current collection folder
 again with `H` or the folder picker. The next search rebuilds its index.
 Switching or clearing the collection releases the previous search. A download
 that finishes later leaves your newer choice in place. If the new collection
@@ -369,17 +376,20 @@ If all other playable tunes in a small HVSC are in the recent history,
 shuffle can play the least recently heard one again. Removing the collection
 while shuffling HVSC switches to folder order.
 A failed manual selection leaves the current playlist and navigation intact.
-When a drop, shuffle or automatic advance encounters many damaged files,
+Both players skip missing files in a multi-file drop. A pending drop
+survives a change of playback order or collection folder.
+When a drop, shuffle (including `PgUp`) or automatic advance encounters many damaged files,
 the player checks up to 20 candidates per pass and continues where it left
 off. Press `X` to cancel the selection. Picking a title in a filtered playlist
 restores the whole playlist in its original order. Unfinished subtune
 numbers and slider gestures expire when the song changes.
 The window and terminal pick up favourites saved by the other player.
+Add and Remove in the context menu keep their meaning if another player
+changes the favourite while the menu is open.
 While a selection is pending, Stop cancels it. Shuffle checks a sparse
 collection in batches so missing files do not exhaust a single draw.
-The history can reuse a large list of favourites when the saved file
-still matches the copy in memory. An external edit forces a fresh read
-before the next change is written.
+Before reusing favourites or skipping a repeat entry in the history,
+SidMe checks that the saved file still matches the copy in memory.
 
 Messages appear on the status line above the key hints. A window of 21 rows or
 more gives the status two lines, so a long message wraps instead of being cut off.
@@ -398,9 +408,12 @@ would still land beyond it leaves live playback running.
 The PCM cache grows in blocks of up to 128 KiB as rendering progresses.
 After cancelling an unfinished render, seek beyond its current end or request
 a WAV to resume rendering. The samples already available and the PCM playback
-position are kept. If you cancel A while listening to B, switching back or
+position are kept. At the end of the available part, Space replays that
+part from the start. If you cancel A while listening to B, switching back or
 ending the comparison waits for A to reach the same position. Choosing a new
 draft for B also waits for A before replacing the mix you are hearing.
+When both mixes have finished at the same position, you can end the
+comparison there and press Space to play A again.
 Switching back to live with `M` cancels any pending A/B handover.
 You can still use `E` to return to the comparison. Requesting the same
 PCM render again leaves any attached WAV export running. A second request
@@ -443,7 +456,7 @@ Do not redistribute Commodore ROMs unless you have the rights to do so.
 
 ## Building
 
-SidMe 1.5.8 uses bridge ABI 17. Rebuild the native bridge before the
+SidMe 1.5.9 uses bridge ABI 17. Rebuild the native bridge before the
 .NET projects. The audio diagnostics count live underruns, PCM underruns,
 callbacks waiting for a seek and normal PCM endings separately.
 The native build scripts run the PCM, live buffer and WAV checks via CTest.

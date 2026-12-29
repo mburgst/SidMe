@@ -109,14 +109,14 @@ internal sealed class PlayQueue(AppConfiguration config)
     /// Take the preceding tune. Keep the current one until a load succeeds,
     /// so a missing file cannot cost another step back through the history.
     /// </summary>
-    public string? TakePrevious()
+    public IEnumerable<string?> Previous(string? current)
     {
-        if (_history.Count < 2)
-            return null;
-
-        string previous = _history[^2];
-        _history.RemoveAt(_history.Count - 2);
-        return previous;
+        while (_history.Count >= 2)
+        {
+            string previous = _history[^2];
+            _history.RemoveAt(_history.Count - 2);
+            yield return current is not null && Paths.SameFile(previous, current) ? null : previous;
+        }
     }
 
     /// <summary>

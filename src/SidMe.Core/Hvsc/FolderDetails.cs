@@ -64,9 +64,12 @@ internal sealed class TuneDetails(string title, string author, string released, 
 internal static class FolderDetails
 {
     private const int BatchSize = 100;
+    // A small selection needs only a few names and foreign catalogue
+    // offsets. Larger lists share the full folder and identity maps.
+    private const int DirectLookupLimit = 8;
     private sealed record Row(string Key, TimeSpan?[] Lengths);
     private sealed record Metadata(string Folder, HvscCollection Collection, HvscPathMap<Row>? Lengths,
-        HvscPathMap<long>? Stil, HashSet<UInt128>? ForeignStil);
+        HvscPathMap<long>? Stil, Func<UInt128, bool>? ForeignStil);
 
     /// <summary>Resolve each directory once and deliver results in the caller's order.</summary>
     public static IEnumerable<IReadOnlyList<TuneDetails>> Read(IReadOnlyList<string> files, string? hvscRoot, CancellationToken cancel,
@@ -75,7 +78,11 @@ internal static class FolderDetails
         cancel.ThrowIfCancellationRequested();
         var folders = new Dictionary<string, Metadata?>(StringComparer.Ordinal);
         var headers = new Dictionary<string, HvscPathMap<long>>(StringComparer.Ordinal);
-        var matches = new Dictionary<(string Lengths, string Stil), HashSet<UInt128>>();
+        var matches = new Dictionary<(string Lengths, string Stil), Func<UInt128, bool>>();
+        // Partial listings can cover only a handful of files in a folder
+        // of thousands. Share one filename filter across their directories.
+        HashSet<string>? names = files.Count <= 128
+            ? new(files.Select(file => Path.GetFileName(file)), StringComparer.OrdinalIgnoreCase) : null;
         var options = new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = cancel };
         foreach (string[] batch in files.Chunk(BatchSize))
         {
@@ -88,7 +95,8 @@ internal static class FolderDetails
                 {
                     string directory = Path.GetDirectoryName(file) ?? string.Empty;
                     if (!folders.TryGetValue(directory, out data[i]) && File.Exists(file))
-                        data[i] = folders[directory] = Collection(file, hvscRoot, headers, matches, cancel);
+                        data[i] = folders[directory] = Collection(file, hvscRoot, headers, matches,
+                            names, files.Count <= DirectLookupLimit, cancel);
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
                 {
@@ -137,7 +145,8 @@ internal static class FolderDetails
                 cancel.ThrowIfCancellationRequested();
                 try
                 {
-                    var identity = SongLengthDatabase.Lookup(database, file, SidTuneInfo.Empty, null, out string? actual);
+                    var identity = SongLengthDatabase.Lookup(database, file, SidTuneInfo.Empty, null, out string? actual,
+                        source.LocalLengths ? path : null);
                     if (actual is not null)
                     {
                         key = actual;
@@ -153,9 +162,22 @@ internal static class FolderDetails
 
             if (data.Stil is { } entries)
             {
-                if (data.ForeignStil is { } hashes)
+                if (data.ForeignStil is { } hasText)
                     stil = key?.Length == 32 && UInt128.TryParse(key, NumberStyles.AllowHexSpecifier,
-                        CultureInfo.InvariantCulture, out var hash) && hashes.Contains(hash);
+                        CultureInfo.InvariantCulture, out var hash) && hasText(hash);
+                else if (source.StilLengthsPath is string paired && paired != source.SongLengthsPath)
+                {
+                    if (key is not null && SongLengthDatabase.IsMd5(key))
+                    {
+                        cancel.ThrowIfCancellationRequested();
+                        try
+                        {
+                            stil = HvscDatabaseIndex.FindSongLengthLine(paired, [key])?.HvscPath is string matched
+                                && entries.TryGetValue(matched, out _);
+                        }
+                        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+                    }
+                }
                 else
                 {
                     stil = source.LocalStil && !conflict && entries.TryGetValue(path, out _);
@@ -169,7 +191,8 @@ internal static class FolderDetails
 
     private static Metadata? Collection(string file, string? hvscRoot,
         Dictionary<string, HvscPathMap<long>> headers,
-        Dictionary<(string Lengths, string Stil), HashSet<UInt128>> matches, CancellationToken cancel)
+        Dictionary<(string Lengths, string Stil), Func<UInt128, bool>> matches,
+        HashSet<string>? names, bool directLookup, CancellationToken cancel)
     {
         HvscCollection collection = HvscCollection.Resolve(file, hvscRoot);
         if (collection.RelativePath is null && collection.SongLengthsPath is null)
@@ -178,14 +201,14 @@ internal static class FolderDetails
         string relative = collection.RelativePath ?? string.Empty;
         string folder = relative[..(relative.LastIndexOf('/') + 1)];
         HvscPathMap<Row>? lengths = null;
-        HashSet<UInt128>? foreign = null;
+        Func<UInt128, bool>? foreign = null;
         HvscPathMap<long>? stil = null;
         if (collection.LocalLengths && collection.SongLengthsPath is string database)
         {
             try
             {
                 var entries = new Dictionary<string, Row>(StringComparer.Ordinal);
-                foreach ((string path, string line) in HvscDatabaseIndex.SongLengthsIn(database, folder, cancel))
+                foreach ((string path, string line) in HvscDatabaseIndex.SongLengthsIn(database, folder, cancel, names))
                 {
                     cancel.ThrowIfCancellationRequested();
                     int separator = line.IndexOf('=');
@@ -206,7 +229,7 @@ internal static class FolderDetails
             {
                 if (!headers.TryGetValue(stilPath, out stil))
                     stil = headers[stilPath] = HvscDatabaseIndex.GetStilHeaders(stilPath, cancel);
-                if (collection.StilLengthsPath is string paired && paired != collection.SongLengthsPath
+                if (!directLookup && collection.StilLengthsPath is string paired && paired != collection.SongLengthsPath
                     && !matches.TryGetValue((paired, stilPath), out foreign))
                     foreign = matches[(paired, stilPath)] = HvscDatabaseIndex.StilIdentities(paired, stil, cancel);
             }

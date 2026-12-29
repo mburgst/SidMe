@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.Json;
 using SidMe.App;
 using SidMe.Checks.Harness;
@@ -336,6 +337,57 @@ internal static class ConfigChecks
             return config.Playback == new SidPlaybackSettings() && config.Compared == config.Playback
                 && JsonSerializer.Deserialize<SidPlaybackSettings>("{}") == config.Playback;
         }, "explicit 0 and the modern default select standard caps");
+
+        r.Check("damaged Unicode in keys, values and extensions is rescued only at startup", () =>
+        {
+            byte[][] damaged =
+            [
+                """{"\ud800":1}"""u8.ToArray(),
+                """{"Playback":{"\udfff":true}}"""u8.ToArray(),
+                """{"Compared":{"\ud800":1}}"""u8.ToArray(),
+                """{"Extra":{"\ud800":1}}"""u8.ToArray(),
+                """{"Extra":[{"key":"\udfff"}]}"""u8.ToArray(),
+                [.. "{\"Unknown\":\""u8, 0xff, .. "\"}"u8],
+                [0xff, 0xfe, 0x7b, 0, 0x7d],
+            ];
+            for (int i = 0; i < damaged.Length; i++)
+            {
+                string path = Path.Combine(env.Scratch, $"damaged-encoding-{i}.json");
+                var config = AppConfigStore.LoadFrom(path).Config;
+                config.Volume = 0.3f;
+                File.WriteAllBytes(path, damaged[i]);
+                try { AppConfigStore.SaveTo(path, config); return false; }
+                catch (IOException) { }
+                if (!File.ReadAllBytes(path).SequenceEqual(damaged[i]) || File.Exists(path + ".bad")
+                    || AppConfigStore.LoadFrom(path).Result != AppConfigStore.ConfigLoadResult.Corrupt
+                    || File.Exists(path) || !File.ReadAllBytes(path + ".bad").SequenceEqual(damaged[i]))
+                    return false;
+            }
+            return true;
+        }, "saving protects original bytes, loading backs them up without a fatal decoder error");
+
+        r.Check("valid BOM encodings and paired surrogates survive a settings edit", () =>
+        {
+            const string text = """{"Volume":0.4,"Extra":{"\ud83d\udcbe":"Müller","a":1,"A":2}}""";
+            foreach (Encoding enc in new Encoding[] { Encoding.UTF8, Encoding.Unicode, Encoding.BigEndianUnicode,
+                         Encoding.UTF32, new UTF32Encoding(true, true) })
+            {
+                string path = Path.Combine(env.Scratch, $"encoded-settings-{enc.CodePage}.json");
+                File.WriteAllText(path, text, enc);
+                var (config, result) = AppConfigStore.LoadFrom(path);
+                if (result != AppConfigStore.ConfigLoadResult.Loaded || config.Volume != 0.4f)
+                    return false;
+                config.Volume = 0.6f;
+                AppConfigStore.SaveTo(path, config);
+                using var saved = JsonDocument.Parse(File.ReadAllText(path));
+                var extra = saved.RootElement.GetProperty("Extra");
+                if (extra.GetProperty("\U0001F4BE").GetString() != "Müller"
+                    || extra.GetProperty("a").GetInt32() != 1 || extra.GetProperty("A").GetInt32() != 2
+                    || AppConfigStore.LoadFrom(path).Config.Volume != 0.6f)
+                    return false;
+            }
+            return true;
+        }, "valid UTF-8/16/32 settings retain unfamiliar fields verbatim in meaning");
 
         r.Check("duplicate settings are protected at startup and when another editor introduces them", () =>
         {

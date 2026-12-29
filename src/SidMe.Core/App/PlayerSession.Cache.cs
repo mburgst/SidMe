@@ -293,6 +293,26 @@ internal sealed partial class PlayerSession
         return "PCM cache render cancelled. ←/→ or M render it again.";
     }
 
+    private string StoppedCacheMessage(AudioCacheInfo cache)
+    {
+        // The position follows the selected mix, but CacheInfo's render
+        // fields always describe A. Mirror the bridge's rewindIfFinished
+        // for the mix Space will actually play.
+        CompareInfo? b = _compared is not null && Player.CompareInfo is { HeardOther: true } other ? other : null;
+        var position = cache.Position;
+        bool complete = b?.Complete ?? cache.Complete;
+        bool rendering = b?.Rendering ?? cache.Rendering;
+        var rendered = b?.Rendered ?? cache.Rendered;
+        if (!complete && !rendering && position >= rendered && position < cache.Total)
+        {
+            string retry = b is null ? "Seek past it to render again." : "X returns to A.";
+            return $"Reached the end of the rendered part at {TimeFormat.Duration(position)}. Space replays this part. {retry}";
+        }
+        if (position < cache.Total && (!complete || position < rendered))
+            return $"Paused at {TimeFormat.Position(position, cache.Total)}. Space continues from here.";
+        return $"Reached the end of the PCM cache at {TimeFormat.Duration(position)}. Space plays it again.";
+    }
+
     /// <summary>Seeks <paramref name="steps"/> times 5 s, ←/→.</summary>
     public string Seek(int steps) => Seek(steps * SeekStep);
 

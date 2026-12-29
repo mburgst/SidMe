@@ -13,13 +13,23 @@ internal sealed partial class PlayerSession
     internal bool HasPendingFiles => _pendingFiles is not null || RecheckingEnd;
     public long DropGeneration { get; private set; }
 
-    private sealed class PendingFiles(IEnumerable<string?> files, string? ended = null, IReadOnlyList<string>? playlist = null) : IDisposable
+    private sealed class PendingFiles(IEnumerable<string?> files, string? ended = null, IReadOnlyList<string>? playlist = null,
+        bool goingBack = false) : IDisposable
     {
         public IEnumerator<string?> Candidates { get; } = files.GetEnumerator();
         public string? Ended { get; } = ended;
         public IReadOnlyList<string>? Playlist { get; } = playlist;
+        public bool GoingBack { get; } = goingBack;
         public int Skipped { get; set; }
         public void Dispose() => Candidates.Dispose();
+    }
+
+    private void InvalidateDraw()
+    {
+        // A drop (including a single folder) already has an explicit order.
+        // It does not depend on either the shuffle mode or the HVSC root.
+        if (_pendingFiles?.Playlist is null)
+            CancelPendingFiles(reconsiderEnd: true);
     }
 
     private void CancelPendingFiles(bool reconsiderEnd = false)
@@ -52,7 +62,7 @@ internal sealed partial class PlayerSession
                 LoadOutcome loaded;
                 try
                 {
-                    loaded = Load(file, playlist: request.Playlist);
+                    loaded = Load(file, goingBack: request.GoingBack, playlist: request.Playlist);
                 }
                 catch (Exception ex) when (ex is InvalidOperationException or InvalidDataException or IOException or UnauthorizedAccessException)
                 {
@@ -76,6 +86,8 @@ internal sealed partial class PlayerSession
 
             if (request.Playlist is not null)
                 throw new InvalidOperationException("None of the dropped files would load.");
+            if (request.GoingBack)
+                return Compose(SkippedNote(request.Skipped), "There is no earlier tune to go back to.");
             if (request.Ended is null)
                 return Compose(SkippedNote(request.Skipped), "There is no other tune to shuffle to.");
 

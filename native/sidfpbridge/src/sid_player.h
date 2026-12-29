@@ -108,7 +108,7 @@ namespace sidfp::detail
 
         /// The change itself, by the device callback or, with the device standing still,
         /// by the caller.
-        void performSwitch();
+        void performSwitch(bool pausedEnd = false);
 
         /// A comparison switched before the first measurable passage. Called
         /// by the render thread with mutex_ held, never in the audio callback.

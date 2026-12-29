@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Globalization;
 using System.Security.Cryptography;
@@ -113,7 +114,8 @@ internal static class HvscDatabaseIndex
     }
 
     private readonly record struct FileRange(int Start, int Length);
-    private sealed record SongIndex(Dictionary<UInt128, SongLengthEntry> ByMd5, Dictionary<string, List<FileRange>> ByFolder, bool[] HasKey);
+    private sealed record SongIndex(Dictionary<UInt128, SongLengthEntry> ByMd5, Dictionary<string, List<FileRange>> ByFolder,
+        bool[] HasKey, Dictionary<UInt128, List<SongLengthEntry>> Duplicates, string CatalogueId);
     private static readonly Lock BuildGate = new();
     private static readonly Lock CacheGate = new();
     private static int _generation;
@@ -175,31 +177,64 @@ internal static class HvscDatabaseIndex
     public static HvscPathList GetPathList(string songLengthsPath, CancellationToken cancel = default) =>
         PathLists.Get(songLengthsPath, cancel);
 
-    // Reading a SID for the index already brings all its bytes into memory.
-    // Reconcile changed titles with the catalogue without opening it per row.
-    internal static Func<int, byte[], string> VerifyPaths(string database, HvscPathList paths, CancellationToken cancel)
+    // Opening the full index may be the first operation on an entirely
+    // new search. Its own previous sample cannot detect a stale path list.
+    internal static HvscPathList CurrentPaths(string database, CancellationToken cancel = default)
+    {
+        var cached = PathLists.GetEntry(database, cancel);
+        if (cached.Edges.Matches(database))
+            return cached.Value;
+        Invalidate();
+        return PathLists.Get(database, cancel);
+    }
+
+    private static SongIndex ForPaths(string database, HvscPathList paths, CancellationToken cancel)
     {
         SongIndex index = SongLengths.Get(database, cancel);
-        if (index.HasKey.Length != paths.Count)
-            throw new IOException("Songlengths.md5 changed while the search was loading.");
+        if (index.CatalogueId != paths.CatalogueId)
+        {
+            // The path list and byte offsets may have been built separately.
+            Invalidate();
+            index = SongLengths.Get(database, cancel);
+            if (index.CatalogueId != paths.CatalogueId)
+                throw new IOException("Songlengths.md5 changed while the search was loading.");
+        }
+        return index;
+    }
 
+    // Reading a SID for the index already brings all its bytes into memory.
+    // Reconcile changed titles with the catalogue without opening it per row.
+    // A foreign STIL catalogue may know a key missing from the local one.
+    internal readonly record struct Redirect(string? Path, UInt128? Key);
+
+    internal static Func<int, byte[], Redirect?> VerifyPaths(string database, HvscPathList paths, CancellationToken cancel)
+    {
+        SongIndex index = ForPaths(database, paths, cancel);
         return (ordinal, bytes) =>
         {
-            // Path-only catalogues and duplicate hashes cannot disprove the path.
             if (!index.HasKey[ordinal])
-                return paths[ordinal];
+                return null;
             Span<byte> digest = stackalloc byte[16];
             try { MD5.HashData(bytes, digest); }
-            catch (Exception ex) when (ex is CryptographicException or PlatformNotSupportedException) { return paths[ordinal]; }
-            return index.ByMd5.TryGetValue(BinaryPrimitives.ReadUInt128BigEndian(digest), out var entry) && entry.Ordinal >= 0
-                ? paths[entry.Ordinal] : string.Empty;
+            catch (Exception ex) when (ex is CryptographicException or PlatformNotSupportedException) { return null; }
+            UInt128 key = BinaryPrimitives.ReadUInt128BigEndian(digest);
+            if (!index.ByMd5.TryGetValue(key, out var first))
+                return new Redirect(null, key);
+            if (first.Ordinal == ordinal)
+                return null;
+            if (index.Duplicates.TryGetValue(key, out var copies))
+                foreach (var copy in copies)
+                    if (copy.Ordinal == ordinal)
+                        return null;
+            return new Redirect(first.Ordinal < 0 ? null : paths[first.Ordinal], key);
         };
     }
 
     internal static bool DeclaresPath(string database, string path)
     {
         string folder = path[..(path.LastIndexOf('/') + 1)];
-        foreach (var row in SongLengthsIn(database, folder))
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { path[folder.Length..] };
+        foreach (var row in SongLengthsIn(database, folder, wantedNames: names))
         {
             int at = row.Line.IndexOf('=');
             if (at > 0 && row.Path.Equals(path, StringComparison.OrdinalIgnoreCase)
@@ -209,20 +244,15 @@ internal static class HvscDatabaseIndex
         return false;
     }
 
-    // One in-memory join per pair of catalogues in a listing. Never look up
-    // an unrelated STIL entry just because its file name happens to match.
-    internal static HashSet<UInt128> StilIdentities(string database, HvscPathMap<long> headers, CancellationToken cancel)
+    // Share one immutable snapshot per catalogue pair for a large listing.
+    // Probe its offsets in memory without copying all matching hashes into
+    // a separate set (or reopening a database for every row).
+    internal static Func<UInt128, bool> StilIdentities(string database, HvscPathMap<long> headers, CancellationToken cancel)
     {
-        SongIndex index = SongLengths.Get(database, cancel);
-        HvscPathList paths = GetPathList(database, cancel);
-        var hashes = new HashSet<UInt128>();
-        foreach ((UInt128 hash, SongLengthEntry row) in index.ByMd5)
-        {
-            cancel.ThrowIfCancellationRequested();
-            if ((uint)row.Ordinal < (uint)paths.Count && headers.TryGetValue(paths[row.Ordinal], out _))
-                hashes.Add(hash);
-        }
-        return hashes;
+        HvscPathList paths = CurrentPaths(database, cancel);
+        SongIndex index = ForPaths(database, paths, cancel);
+        return hash => index.ByMd5.TryGetValue(hash, out var row)
+            && row.Ordinal >= 0 && headers.TryGetValue(paths[row.Ordinal], out _);
     }
 
     private static HvscPathList ListPaths(byte[] bytes, CancellationToken cancel)
@@ -239,14 +269,15 @@ internal static class HvscDatabaseIndex
             if (comment is [(byte)'/', ..])
                 paths.Add(SidCharset.HvscDocuments.GetString(comment));
         }
-        return new HvscPathList([.. paths]);
+        return new HvscPathList([.. paths]) { CatalogueId = Convert.ToHexString(SHA256.HashData(bytes)) };
     }
 
     /// <summary>
     /// The entry for whichever of <paramref name="md5Keys"/> comes first in the file,
     /// as the line, the matched key and the HVSC path from the comment before it.
     /// </summary>
-    public static (string Line, string? HvscPath)? FindSongLengthLine(string databasePath, IEnumerable<string> md5Keys)
+    public static (string Line, string? HvscPath)? FindSongLengthLine(string databasePath, IEnumerable<string> md5Keys,
+        string? preferredPath = null)
     {
         // The input can be a single-pass enumerable. Retain the requested keys
         // across the one retry allowed if the file changed under our offsets.
@@ -257,6 +288,7 @@ internal static class HvscDatabaseIndex
             var index = cached.Value.ByMd5;
             SongLengthEntry? first = null;
             string? expected = null;
+            UInt128 selected = default;
             foreach (string key in keys)
             {
                 if (key.Length == 32 && UInt128.TryParse(key, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out UInt128 value)
@@ -265,6 +297,7 @@ internal static class HvscDatabaseIndex
                 {
                     first = entry;
                     expected = key;
+                    selected = value;
                 }
             }
             if (first is not SongLengthEntry found)
@@ -275,6 +308,39 @@ internal static class HvscDatabaseIndex
                 continue;
             }
 
+            // Preserve first-match semantics for ordinary lookups and
+            // renamed copies. A duplicate with its own local row takes
+            // precedence for a file actually at that catalogue path.
+            if (preferredPath is not null && cached.Value.Duplicates.TryGetValue(selected, out var copies))
+            {
+                HvscPathList paths = CurrentPaths(databasePath);
+                if (paths.CatalogueId != cached.Value.CatalogueId)
+                {
+                    Invalidate();
+                    continue;
+                }
+                SongLengthEntry? alias = null;
+                bool ambiguous = false;
+                foreach (var copy in copies)
+                {
+                    if (copy.Ordinal < 0)
+                        continue;
+                    string path = paths[copy.Ordinal];
+                    if (path == preferredPath)
+                    {
+                        alias = copy;
+                        ambiguous = false;
+                        break;
+                    }
+                    if (path.Equals(preferredPath, StringComparison.OrdinalIgnoreCase))
+                    {
+                        ambiguous |= alias is not null;
+                        alias = copy;
+                    }
+                }
+                if (!ambiguous && alias is { } local)
+                    found = local;
+            }
             if (ReadSongLength(databasePath, found, expected!) is { } hit)
                 return hit;
             Invalidate();
@@ -364,7 +430,8 @@ internal static class HvscDatabaseIndex
     /// Read just the runs of a folder's entries. Some folders recur later in
     /// the file. Keep their original order, including case-only variations.
     /// </summary>
-    public static List<(string Path, string Line)> SongLengthsIn(string songLengthsPath, string folder, CancellationToken cancel = default)
+    public static List<(string Path, string Line)> SongLengthsIn(string songLengthsPath, string folder,
+        CancellationToken cancel = default, HashSet<string>? wantedNames = null)
     {
         cancel.ThrowIfCancellationRequested();
         Cached<SongIndex> index = SongLengths.GetEntry(songLengthsPath, cancel);
@@ -380,13 +447,20 @@ internal static class HvscDatabaseIndex
             {
                 cancel.ThrowIfCancellationRequested();
                 file.Position = run.Start;
-                byte[] bytes = new byte[run.Length];
-                if (file.ReadAtLeast(bytes, bytes.Length, throwOnEndOfStream: false) != bytes.Length)
+                byte[] bytes = ArrayPool<byte>.Shared.Rent(run.Length);
+                try
                 {
-                    complete = false;
-                    break;
+                    if (file.ReadAtLeast(bytes.AsSpan(0, run.Length), run.Length, throwOnEndOfStream: false) != run.Length)
+                    {
+                        complete = false;
+                        break;
+                    }
+                    AddFolder(bytes, run.Length, folder, wantedNames, found, cancel);
                 }
-                AddFolder(bytes, folder, found, cancel);
+                finally
+                {
+                    ArrayPool<byte>.Shared.Return(bytes);
+                }
             }
             if (complete && FileStamp.Of(songLengthsPath) == index.Stamp && file.Length == index.Stamp.Length)
                 return found;
@@ -395,14 +469,19 @@ internal static class HvscDatabaseIndex
         // A replacement may have moved every offset while the file was opening.
         cancel.ThrowIfCancellationRequested();
         found.Clear();
-        AddFolder(File.ReadAllBytes(songLengthsPath), folder, found, cancel);
+        byte[] all = File.ReadAllBytes(songLengthsPath);
+        AddFolder(all, all.Length, folder, wantedNames, found, cancel);
         return found;
     }
 
-    private static void AddFolder(byte[] bytes, string folder, List<(string Path, string Line)> found, CancellationToken cancel)
+    private static void AddFolder(byte[] bytes, int count, string folder, HashSet<string>? wantedNames,
+        List<(string Path, string Line)> found, CancellationToken cancel)
     {
+        // A single unlisted file used to allocate both strings for every
+        // neighbour. Filter on the Latin-1 text before retaining any strings.
+        Span<char> name = stackalloc char[256];
         string? path = null;
-        foreach ((int start, int length) in Lines(bytes))
+        foreach ((int start, int length) in Lines(bytes, count))
         {
             cancel.ThrowIfCancellationRequested();
             ReadOnlySpan<byte> line = TrimLatin1(bytes.AsSpan(start, length));
@@ -416,6 +495,18 @@ internal static class HvscDatabaseIndex
                 path = null;
                 if (comment.Length > folder.Length && comment.LastIndexOf((byte)'/') == folder.Length - 1)
                 {
+                    if (wantedNames is not null)
+                    {
+                        ReadOnlySpan<byte> leaf = comment[folder.Length..];
+                        if (leaf.Length <= name.Length)
+                        {
+                            int n = SidCharset.HvscDocuments.GetChars(leaf, name);
+                            if (!wantedNames.GetAlternateLookup<ReadOnlySpan<char>>().Contains(name[..n]))
+                                continue;
+                        }
+                        else if (!wantedNames.Contains(SidCharset.HvscDocuments.GetString(leaf)))
+                            continue;
+                    }
                     string candidate = SidCharset.HvscDocuments.GetString(comment);
                     if (candidate.StartsWith(folder, StringComparison.OrdinalIgnoreCase))
                         path = candidate;
@@ -488,6 +579,7 @@ internal static class HvscDatabaseIndex
         int runStart = 0;
         int pathComment = -1;
         var hasKey = new List<bool>(bytes.Length / 85);
+        var duplicates = new Dictionary<UInt128, List<SongLengthEntry>>();
         foreach ((int start, int length) in Lines(bytes))
         {
             cancel.ThrowIfCancellationRequested();
@@ -531,12 +623,19 @@ internal static class HvscDatabaseIndex
                 && UInt128.TryParse(key, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out UInt128 value))
             {
                 int ordinal = thisPath < 0 ? -1 : hasKey.Count - 1;
-                if (entries.TryAdd(value, new SongLengthEntry(start, thisPath, ordinal)) && ordinal >= 0)
+                var entry = new SongLengthEntry(start, thisPath, ordinal);
+                if (ordinal >= 0)
                     hasKey[ordinal] = true;
+                if (!entries.TryAdd(value, entry) && ordinal >= 0)
+                {
+                    if (!duplicates.TryGetValue(value, out var copies))
+                        duplicates.Add(value, copies = [entries[value]]);
+                    copies.Add(entry);
+                }
             }
         }
         ranges?.Add(new FileRange(runStart, bytes.Length - runStart));
-        return new SongIndex(entries, folders, [.. hasKey]);
+        return new SongIndex(entries, folders, [.. hasKey], duplicates, Convert.ToHexString(SHA256.HashData(bytes)));
     }
 
     // A replacement may preserve size and timestamp. Hits already verify the
@@ -596,23 +695,24 @@ internal static class HvscDatabaseIndex
     }
 
     /// <summary>Each line's start and length in <paramref name="bytes"/>, split the way StreamReader.ReadLine splits.</summary>
-    private static IEnumerable<(int Start, int Length)> Lines(byte[] bytes)
+    private static IEnumerable<(int Start, int Length)> Lines(byte[] bytes, int? count = null)
     {
+        int end = count ?? bytes.Length;
         int start = 0;
-        for (int i = 0; i < bytes.Length; i++)
+        for (int i = 0; i < end; i++)
         {
             byte b = bytes[i];
             if (b != (byte)'\n' && b != (byte)'\r')
                 continue;
 
             yield return (start, i - start);
-            if (b == (byte)'\r' && i + 1 < bytes.Length && bytes[i + 1] == (byte)'\n')
+            if (b == (byte)'\r' && i + 1 < end && bytes[i + 1] == (byte)'\n')
                 i++;
             start = i + 1;
         }
 
-        if (start < bytes.Length)
-            yield return (start, bytes.Length - start);
+        if (start < end)
+            yield return (start, end - start);
     }
 
     /// <summary>

@@ -41,6 +41,7 @@ internal sealed class HvscSearch(string root, string songLengthsPath, string? st
     private volatile TuneIndex? _index;
     private double _progress;
     private string? _failure;
+    private long _nextRetry;
 
     public string Root => root;
 
@@ -73,8 +74,17 @@ internal sealed class HvscSearch(string root, string songLengthsPath, string? st
             Version? paired = Version.Read(companion == lengthsPath ? null : companion, _paired);
             bool sameTitles = lengths == _lengths;
             bool sameFiles = sameTitles && stil == _stil && paired == _paired;
-            if (sameFiles && _loading is not null && (!_loading.IsCompleted || _failure is null))
+            // A small number of temporarily unavailable titles can recover
+            // on reopening. Do not constantly rebuild an incomplete collection
+            // while typing, or automatically rescan a disconnected drive.
+            bool retry = sameTitles && _index is { Unavailable: > 0 and <= 32 }
+                && Environment.TickCount64 >= _nextRetry;
+            if (sameFiles && _loading is not null && (!_loading.IsCompleted || (_failure is null && !retry)))
                 return _loading;
+            if (retry)
+                _nextRetry = Environment.TickCount64 + 30_000;
+            else if (!sameTitles)
+                _nextRetry = 0;
 
             if (_loading is { IsCompleted: false })
             {
@@ -82,9 +92,9 @@ internal sealed class HvscSearch(string root, string songLengthsPath, string? st
                 _cancel = new();
             }
             if (!sameTitles && _lengths is not null)
-                rebuild = true; // path or bytes can change without altering the v4 stamp
-            TuneIndex? previous = sameTitles ? _index : null;
-            if (!sameFiles)
+                rebuild = true; // the previously loaded catalogue changed
+            TuneIndex? previous = sameTitles && !retry ? _index : null;
+            if (!sameFiles || retry)
                 _index = null;
             (_lengths, _stil, _paired) = (lengths, stil, paired);
             _failure = null;
@@ -137,6 +147,11 @@ internal sealed class HvscSearch(string root, string songLengthsPath, string? st
             string? warning = failure ?? index.StilError;
             if (warning is not null)
                 hint = hint.Length == 0 ? warning : $"{hint}; {warning}";
+            if (index.Unavailable > 0)
+            {
+                string missing = $"unavailable SID files: {index.Unavailable}, rescan HVSC to retry";
+                hint = hint.Length == 0 ? missing : $"{hint}; {missing}";
+            }
             return new Result(matches.Shown, matches.Total, hint, Refresh: warning is not null && failure is null, Technical: hasFacts);
         }
 

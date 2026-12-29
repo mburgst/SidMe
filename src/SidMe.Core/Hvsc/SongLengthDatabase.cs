@@ -49,7 +49,7 @@ public static class SongLengthDatabase
         ReadOnlyMemory<byte>? loadedData) => Lookup(databasePath, sidFilePath, tuneInfo, loadedData, out _);
 
     internal static SongLengthInfo? Lookup(string databasePath, string sidFilePath, SidTuneInfo tuneInfo,
-        ReadOnlyMemory<byte>? loadedData, out string? fileKey)
+        ReadOnlyMemory<byte>? loadedData, out string? fileKey, string? preferredPath = null)
     {
         HashSet<string> wanted = new(StringComparer.OrdinalIgnoreCase);
         fileKey = TryComputeFullFileMd5(sidFilePath, loadedData);
@@ -60,7 +60,7 @@ public static class SongLengthDatabase
         if (wanted.Count == 0)
             return null;
 
-        if (HvscDatabaseIndex.FindSongLengthLine(databasePath, wanted) is not { } hit)
+        if (HvscDatabaseIndex.FindSongLengthLine(databasePath, wanted, preferredPath) is not { } hit)
             return null;
 
         int separator = hit.Line.IndexOf('=');

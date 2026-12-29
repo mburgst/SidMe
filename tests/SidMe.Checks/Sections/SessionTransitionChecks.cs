@@ -75,6 +75,53 @@ internal static class SessionTransitionChecks
             return true;
         }, "19, 20 and 21 failures still lead to A, with C retained for PgUp");
 
+        r.Check("PgUp walks damaged shuffle history in cancellable batches", () =>
+        {
+            foreach (int failures in new[] { 19, 20, 21, 40 })
+            {
+                string[] names = ["A.sid", "B.sid", .. Enumerable.Range(1, failures).Select(i => $"Gone{i}.sid"), "Z.sid", "Fresh.sid"];
+                var (root, tunes) = Fixtures.ShortTuneCollection(env.Scratch, $"shuffle-back-{failures}", names, 1, "0:00.050");
+                using var session = Open(root, order: PlayOrders.ShuffleFolder);
+                foreach (string file in tunes.SkipLast(1))
+                    session.Reopen(file, 1);
+                foreach (string file in tunes.Skip(2).Take(failures))
+                    File.Delete(file);
+
+                string first = session.StepFile(-1);
+                if (!first.Contains($"Skipped {Math.Min(failures, 20)} files") || session.HasPendingFiles != (failures >= 20))
+                    return false;
+                if (failures >= 20 && session.CurrentFile != tunes[^2])
+                    return false;
+                if (failures == 40)
+                {
+                    session.CancelRender();
+                    session.Poll();
+                    if (session.HasPendingFiles || session.CurrentFile != tunes[^2])
+                        return false;
+                    if (!session.StepFile(-1).Contains("Skipped 20 files") || !session.HasPendingFiles)
+                        return false;
+                    session.StepFile(1); // The only unheard tune is Fresh.
+                    session.Poll();
+                    if (session.HasPendingFiles || session.CurrentFile != tunes[^1])
+                        return false;
+                    session.StepFile(-1);
+                    if (session.CurrentFile != tunes[^2])
+                        return false;
+                    session.StepFile(-1);
+                }
+                else if (failures == 20)
+                    session.StepFile(-1);
+                else if (failures == 21 && session.Poll()?.Contains("Skipped 21 files") != true)
+                    return false;
+                if (session.HasPendingFiles || session.CurrentFile != tunes[1])
+                    return false;
+                session.StepFile(-1);
+                if (session.CurrentFile != tunes[0] || !session.StepFile(-1).Contains("no earlier tune"))
+                    return false;
+            }
+            return true;
+        }, "19, 20, 21 and 40 failures, X and a reversal leave B and A in order and do not replay Z");
+
         r.Check("a sparse HVSC yields after twenty lookups and exhausts unheard tunes before history", () =>
         {
             var (root, tunes) = Fixtures.ShortTuneCollection(env.Scratch, "sparse-draw", ["A.sid", "B.sid", "C.sid"], 1, "0:01");
@@ -195,6 +242,50 @@ internal static class SessionTransitionChecks
             return true;
         }, "a new order resumes a finished PCM selection, but X, Stop and media Pause still prevent a new start");
 
+        r.Check("a pending explicit playlist outlives order and catalogue changes", () =>
+        {
+            var (root, tunes) = Fixtures.ShortTuneCollection(env.Scratch, "manual-drop", ["A.sid", "B.sid", "C.sid"], 1, "0:01");
+            var (other, _) = Fixtures.ShortTuneCollection(env.Scratch, "manual-drop-other", ["Other.sid"], 1, "0:01");
+            string[] drop = [.. Enumerable.Range(1, 20).Select(i => Path.Combine(root, $"gone{i}.sid")), tunes[1]];
+            foreach (string action in new[] { "loop", "rescan", "root", "cancel", "stop", "replace" })
+            {
+                using var session = Open(root);
+                session.Reopen(tunes[0], 1);
+                session.PlayDropped(drop);
+                if (!session.HasPendingFiles)
+                    return false;
+                switch (action)
+                {
+                    case "loop": session.SetPlayOrder(PlayOrders.FolderLoop); break;
+                    case "rescan": session.SetHvscRoot(root); break;
+                    case "root": session.SetHvscRoot(other); break;
+                    case "cancel": session.CancelRender(); break;
+                    case "stop": session.Stop(); break;
+                    case "replace": session.LoadTune(tunes[2]); break;
+                }
+                session.Poll();
+                bool accepted = action is "loop" or "rescan" or "root";
+                if (session.HasPendingFiles || session.CurrentFile != tunes[accepted ? 1 : action == "replace" ? 2 : 0] ||
+                    session.DropGeneration != (accepted ? 1 : 0) || (accepted && !session.Playlist.SequenceEqual(drop)))
+                    return false;
+            }
+            return true;
+        }, "the explicit order survives loop, rescan or a new root. X, Stop and a new tune still win");
+
+        r.Check("the terminal skips missing entries in a multi-file drop", () =>
+        {
+            var (root, tunes) = Fixtures.ShortTuneCollection(env.Scratch, "terminal-drop", ["Two words.sid", "Last.sid"], 1, "0:01");
+            using var session = Open(root);
+            var app = new PlayerApp(session, null, null);
+            string missing = Path.Combine(root, "Gone.sid");
+            app.Drop($"\"{missing}\"");
+            if (session.HasTune || app.StatusMessage?.Contains($"There is no file {missing}.") != true)
+                return false;
+            app.Drop($"\"{missing}\" \"{tunes[0]}\" \"{tunes[1]}\"");
+            return app.StatusMessage?.Contains("Skipped 1 file") == true && session.CurrentFile == tunes[0] &&
+                session.Playlist.SequenceEqual([missing, .. tunes]);
+        }, "a typo alone is identified. A mixed list starts its first valid tune and reports the skipped one");
+
         r.Check("a folder drop continues beyond twenty failures and can be superseded", () =>
         {
             var (root, tunes) = Fixtures.ShortTuneCollection(env.Scratch, "batch-drop", ["A.sid", "B.sid"], 1, "0:02");
@@ -218,6 +309,8 @@ internal static class SessionTransitionChecks
             if (session.CurrentFile != tunes[1])
                 return false;
             session.PlayDropped([folder]);
+            session.SetPlayOrder(PlayOrders.FolderLoop);
+            session.SetHvscRoot(root);
             session.Poll();
             if (session.CurrentFile != good || session.Playlist.Count != 0)
                 return false;

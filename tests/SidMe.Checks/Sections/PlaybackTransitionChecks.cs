@@ -35,9 +35,16 @@ internal static class PlaybackTransitionChecks
                 AppConfigStore.Save(new AppConfiguration { Volume = 1, HvscRootFolder = null });
                 using var a = Startup.Open().Session;
                 using var b = Startup.Open().Session;
+                string? previous = a.Config.LastSidFile;
                 a.Reopen(tune, 1);
                 a.ToggleAutoAdvance();
                 a.SetPlayOrder(PlayOrders.ShuffleFolder);
+                // Changing the order must not turn a passive open into a
+                // selection. Only Play establishes the new resume point.
+                if (AppConfigStore.Load().Config.LastSidFile != previous)
+                    return false;
+                a.TogglePlay();
+                a.Stop();
                 b.AdjustVolume(-5);
                 if (b.SavePendingSettings() is not null)
                     return false;
@@ -474,6 +481,90 @@ internal static class PlaybackTransitionChecks
             Console.WriteLine($"          {allocated} bytes, {initial} / {started} / {session.CompareNote}");
             return allocated < 32_000 && replaced && session.CompareNote is string changed && changed != initial;
         }, "100 status polls under 32 KB, a fresh label for the new B");
+
+        r.Check("a comparison can switch, replace B and exit at the shared end of both mixes", () =>
+        {
+            var (root, files) = Fixtures.ShortTuneCollection(env.Scratch, "compare-end", ["End.sid"], 1, "0:02");
+            using var session = new PlayerSession(new SidPlayer(env.Roms),
+                new AppConfiguration { AutoAdvance = false, HvscRootFolder = null, Volume = 0 }, env.Roms);
+            session.SetHvscRoot(root);
+            session.Reopen(files[0], 1);
+            var player = session.Player;
+            var end = TimeSpan.FromSeconds(2);
+            bool AtEnd(bool b) => !player.IsPlaying && player.CurrentTime == end
+                && player.CacheInfo.PlayingFromCache && player.CompareInfo.HeardOther == b;
+            bool Ready() => WaitFor(() =>
+            {
+                session.Poll();
+                return player.CacheInfo.Complete && player.CompareInfo is { Complete: true, HeardOther: true };
+            });
+
+            session.ToggleCompare();
+            if (!Ready())
+                return false;
+            session.Seek(1);
+            if (!AtEnd(true))
+                return false;
+            session.ToggleCompare();
+            if (!AtEnd(false))
+                return false;
+            session.ToggleCompare();
+            if (!AtEnd(true))
+                return false;
+            session.CompareWith(player.Settings with { Filter6581Curve = 0.9 });
+            if (!Ready() || session.Compared?.Filter6581Curve != 0.9 || !AtEnd(true))
+                return false;
+            session.CancelRender();
+            if (player.CompareInfo.Active || !AtEnd(false))
+                return false;
+
+            session.ToggleCompare();
+            if (!Ready() || !AtEnd(true))
+                return false;
+            session.Seek(TimeSpan.FromMilliseconds(-200));
+            session.TogglePlay();
+            if (!WaitFor(() => !player.IsPlaying))
+                return false;
+            session.Poll();
+            if (!AtEnd(true))
+                return false;
+            session.CancelRender();
+            if (player.CompareInfo.Active || !AtEnd(false))
+                return false;
+            session.TogglePlay();
+            return player.IsPlaying && player.CurrentTime < end && player.CacheInfo.PlayingFromCache
+                && !player.CompareInfo.Active;
+        }, "E and a new draft preserve the paused cursor, X selects A after seeking or natural completion, Space replays A");
+
+        r.Check("the end of a cancelled PCM prefix reports the restart that Space will perform", () =>
+        {
+            foreach (bool seekFirst in new[] { false, true })
+            {
+                using var session = Open();
+                var player = session.Player;
+                player.SetVolume(0);
+                if (!WaitFor(() => player.CacheInfo.Rendered >= TimeSpan.FromSeconds(2)))
+                    return false;
+                if (seekFirst)
+                    session.Seek(TimeSpan.FromMilliseconds(300));
+                session.CancelCacheRender();
+                var cache = player.CacheInfo;
+                if (cache.Rendering || cache.Complete || cache.LastResult != 1)
+                    return false;
+                session.Seek(cache.Rendered - player.CurrentTime - TimeSpan.FromMilliseconds(200));
+                session.TogglePlay();
+                if (!WaitFor(() => !player.IsPlaying) || player.CurrentTime != cache.Rendered)
+                    return false;
+                string? notice = session.Poll();
+                if (notice is null || !notice.Contains("Space replays", StringComparison.Ordinal)
+                    || !notice.Contains("render again", StringComparison.Ordinal))
+                    return false;
+                session.TogglePlay();
+                if (!player.IsPlaying || player.CurrentTime >= cache.Rendered || player.CacheInfo.Rendering)
+                    return false;
+            }
+            return true;
+        }, "cancel before or after entering PCM, hear the available part again and offer a way to resume rendering");
 
         r.Check("returning from B after cancelling A waits for the current position", () =>
         {

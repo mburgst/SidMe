@@ -265,7 +265,8 @@ internal sealed partial class MainWindow : Window
         Add(entry.IsFolder ? "Open" : "Play", () => _player.Library.Activate(entry));
         if (!entry.IsFolder)
         {
-            Add(_player.Session.Library.IsFavourite(entry.Path) ? "Remove from favourites" : "Add to favourites", () => _player.ToggleFavourite(entry.Path));
+            bool add = !_player.Session.Library.IsFavourite(entry.Path);
+            Add(add ? "Add to favourites" : "Remove from favourites", () => _player.SetFavourite(entry.Path, add));
             if (LibraryTabs.SelectedIndex != 0 || Path.GetDirectoryName(entry.Path) != _player.Library.Folder)
                 Add("Show in the browser", () => ShowInFolder(entry.Path));
         }

@@ -270,6 +270,49 @@ internal static class CacheChecks
             return !player.IsPlaying && player.CurrentTime == TimeSpan.Zero && player.AudioDebug.QueueSamples == 0;
         }, "M primes a cold ring before unmuting live output, but a paused switch leaves the engine idle");
 
+        r.Check("a failed first live Play discards its unplayed samples before a retry or M", () =>
+        {
+            string path = Path.Combine(env.Scratch, "jam-in-first-play.sid");
+            byte[] sid = Fixtures.JamPsid();
+            sid[0x7c + 8] = 9;
+            File.WriteAllBytes(path, sid);
+            using var player = new SidPlayer(env.Roms);
+            player.SetVolume(0);
+            player.LoadSidFile(path);
+            player.StartCacheRender(TimeSpan.FromSeconds(1), null);
+            var prefix = Fixtures.WaitWhileRendering(player, TimeSpan.FromSeconds(30));
+            if (prefix.LastResult >= 0 || prefix.RenderedSamples == 0)
+                return false;
+
+            bool Rejected(Action action)
+            {
+                try { action(); return false; }
+                catch (InvalidOperationException)
+                {
+                    return !player.IsPlaying && player.CurrentTime == TimeSpan.Zero
+                        && player.AudioDebug is { QueueSamples: 0, RenderChunkCount: > 1 };
+                }
+            }
+
+            if (!Rejected(player.Play) || !Rejected(player.Play))
+                return false;
+            player.SetCachePlayback(true);
+            if (!Rejected(() => player.SetCachePlayback(false)) || !player.CacheInfo.PlayingFromCache)
+                return false;
+            player.SetMutedVoices(1u);
+            player.SetCachePlayback(false);
+            ulong before = player.AudioDebug.RenderChunkCount;
+            if (!Rejected(player.Play) || player.AudioDebug.RenderChunkCount <= before)
+                return false;
+            player.Stop();
+            if (!Rejected(player.Play))
+                return false;
+            File.WriteAllBytes(path, Fixtures.SilentPsid());
+            player.LoadSidFile(path);
+            player.Play();
+            return player.IsPlaying && SpinWait.SpinUntil(() => player.CurrentTime > TimeSpan.Zero, TimeSpan.FromSeconds(5));
+        }, "no stale samples on direct retry, preserve PCM on M, a new mask reinitializes the engine and a healthy tune plays");
+
         r.Check("a failed cold live prefill cannot replace playable PCM, even on a repeated M", () =>
         {
             string path = Path.Combine(env.Scratch, "jam-in-prefill.sid");
@@ -513,6 +556,39 @@ internal static class CacheChecks
                     && File.ReadAllText(wav) == "earlier export" && !Directory.EnumerateFiles(folder, "*.part").Any();
             }, "replace fails after a bounded wait, original bytes retained, no temporary file left");
         }
+
+        r.Check("WAV destinations survive the UTF-8 limit of the native status buffer", () =>
+        {
+            // End the 511-byte prefix inside a multibyte character. Both
+            // files have the same native prefix but different full paths.
+            string folder = Path.Combine(env.Scratch, new string('界', 60), new string('音', 60));
+            int bytes = System.Text.Encoding.UTF8.GetByteCount(folder) + 1;
+            int pad = (3 - bytes % 3) % 3;
+            int count = Math.Max(1, (516 - bytes - pad) / 3);
+            folder = Path.Combine(folder, new string('a', pad) + new string('曲', count));
+            Directory.CreateDirectory(folder);
+            string first = Path.Combine(folder, "1.wav");
+            string second = Path.Combine(folder, "2.wav");
+            using var player = new SidPlayer(env.Roms);
+            player.LoadSidFile(env.TunePath);
+            var duration = TimeSpan.FromMilliseconds(400);
+            foreach (string destination in new[] { first, second })
+            {
+                player.StartCacheRender(duration, destination);
+                var written = Fixtures.WaitWhileRendering(player, TimeSpan.FromSeconds(30));
+                if (!written.Complete || written.LastResult != 0 || written.WavPath != destination
+                    || !File.Exists(written.WavPath))
+                    return false;
+                player.StartCacheRender(duration, null);
+                if (!ReferenceEquals(written.WavPath, player.CacheInfo.WavPath))
+                    return false;
+            }
+            player.StartCacheRender(TimeSpan.FromMinutes(5), first);
+            if (player.CacheInfo.WavPath != first)
+                return false;
+            player.CancelCacheRender();
+            return player.CacheInfo is { LastResult: 1, WavPath.Length: 0 } && File.Exists(first);
+        }, "report each full destination, reuse its string for status reads, clear it on cancellation");
 
         r.Check("a WAV exports to a path containing non-ASCII characters", () =>
         {

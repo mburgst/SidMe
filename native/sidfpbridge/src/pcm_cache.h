@@ -98,7 +98,8 @@ namespace sidfp::detail
 
         /// Select the frame at sample only if it can be played. Recheck
         /// at the actual device boundary before committing either gain.
-        bool takeOverAt(uint64_t sample, float level);
+        /// A paused comparison may also select the exact end of a complete mix.
+        bool takeOverAt(uint64_t sample, float level, bool pausedEnd);
 
         /// How many samples have been rendered so far, how many the render is
         /// for, and whether more are coming: false once the render is complete

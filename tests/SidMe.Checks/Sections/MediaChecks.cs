@@ -107,6 +107,54 @@ internal static class MediaChecks
             return true;
         }, "no delayed start with or without a tune, Pause retains a PCM cursor and Stop rewinds it");
 
+        r.Check("a media Pause can still cancel the advance after the last PCM block", () =>
+        {
+            var (root, tunes) = Fixtures.ShortTuneCollection(env.Scratch, "media-end", ["A.sid", "B.sid"], 1, "0:01");
+            string[] delayed = [tunes[0], .. Enumerable.Range(1, 20).Select(i => Path.Combine(root, $"gone{i}.sid")), tunes[1]];
+            foreach (string timing in new[] { "before", "after", "pending", "off-on", "control" })
+            {
+                using var session = new PlayerSession(new SidPlayer(env.Roms),
+                    new AppConfiguration { HvscRootFolder = root, AutoAdvance = true, Volume = 0 }, env.Roms);
+                FakeMedia? fake = null;
+                using var driver = new SessionDriver(session, new StatusLine());
+                driver.UseMediaKeys(press => fake = new FakeMedia(press));
+                bool pending = timing is "pending" or "off-on";
+                session.PlayFromList(pending ? delayed : tunes, tunes[0]);
+                session.Stop();
+                if (!Fixtures.WaitWhileRendering(session.Player, TimeSpan.FromSeconds(30)).Complete)
+                    return false;
+                session.Seek(TimeSpan.FromMilliseconds(timing == "before" ? 500 : 975));
+                session.TogglePlay();
+                if (timing != "before" && !SpinWait.SpinUntil(() => !session.Player.IsPlaying, TimeSpan.FromSeconds(5)))
+                    return false;
+                if (pending)
+                {
+                    driver.WatchPlayback();
+                    if (!session.HasPendingFiles || session.CurrentFile != tunes[0])
+                        return false;
+                    if (timing == "off-on")
+                        session.ToggleAutoAdvance();
+                }
+                if (timing != "control")
+                    fake!.Press(MediaCommand.Pause);
+                driver.WatchPlayback();
+                if (timing == "control")
+                {
+                    if (session.CurrentFile != tunes[1] || !session.Player.IsPlaying)
+                        return false;
+                    continue;
+                }
+                if (timing == "off-on")
+                    session.ToggleAutoAdvance();
+                driver.WatchPlayback();
+                if (driver.Status.Error is not null || session.HasPendingFiles || session.Player.IsPlaying ||
+                    session.CurrentFile != tunes[0] || session.Player.CurrentTime < TimeSpan.FromMilliseconds(500) ||
+                    (timing != "before" && session.Player.CurrentTime != TimeSpan.FromSeconds(1)))
+                    return false;
+            }
+            return true;
+        }, "Pause retains A before or after its end, during a draw and across auto off/on. Without Pause B starts.");
+
         r.Check("Windows' media controls accept the player", () =>
         {
             if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 10240))

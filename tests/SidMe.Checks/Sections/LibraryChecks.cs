@@ -118,6 +118,87 @@ internal static class LibraryChecks
                 && reader.IsFavourite(b.Path) && !reader.IsFavourite(a.Path);
         }, "a busy writer leaves the previous view intact until the next refresh");
 
+        r.Check("a fresh or previously saved library detects an external reorder at the same size and timestamp", () =>
+        {
+            foreach (int count in new[] { 0, 50, 200, 201, 1000 })
+            {
+                var first = new LibraryTune(Path.Combine(env.Scratch, "A.sid"), "First", "");
+                var second = new LibraryTune(Path.Combine(env.Scratch, "B.sid"), "Second", "");
+                var stars = Enumerable.Range(0, count)
+                    .Select(i => new LibraryTune(Path.Combine(env.Scratch, $"F{i}.sid"), $"Favourite {i}", "")).ToList();
+                string path = Path.Combine(env.Scratch, $"external-order-{count}.json");
+                var original = new UserLibrary.Lists { Favourites = stars, Recent = [first, second] };
+                AtomicFile.Write(path, original.WriteTo);
+                var reader = new UserLibrary(path);
+                if (reader.Snapshot(null).Recent[0] != first)
+                    return false;
+                for (int attempt = 0; attempt < 2; attempt++)
+                {
+                    var stamp = File.GetLastWriteTimeUtc(path);
+                    long bytes = new FileInfo(path).Length;
+                    AtomicFile.Write(path, new UserLibrary.Lists { Favourites = stars, Recent = [second, first] }.WriteTo);
+                    File.SetLastWriteTimeUtc(path, stamp);
+                    if (File.GetLastWriteTimeUtc(path) != stamp || new FileInfo(path).Length != bytes)
+                        return false;
+                    reader.Played(first);
+                    var disk = new UserLibrary(path).Snapshot(first.Path);
+                    if (!disk.Recent.SequenceEqual(original.Recent) || !disk.Favourites.SequenceEqual(stars))
+                        return false;
+                }
+            }
+            return true;
+        }, "replay verifies the file on the initial read and after a write, including both sides of 200 favourites");
+
+        r.Check("explicit favourite actions survive a refresh and leave an already correct file alone", () =>
+        {
+            string path = Path.Combine(env.Scratch, "star-target.json");
+            var a = new LibraryTune(Path.Combine(env.Scratch, "A.sid"), "One", "");
+            var b = new LibraryTune(Path.Combine(env.Scratch, "B.sid"), "Two", "");
+            var reader = new UserLibrary(path);
+            var writer = new UserLibrary(path);
+            writer.Played(b);
+            foreach (bool desired in new[] { true, false })
+            {
+                var before = reader.Snapshot(a.Path);
+                if (before.IsFavourite == desired || writer.ToggleFavourite(a) != desired)
+                    return false;
+                var view = reader.Snapshot(a.Path);
+                if (view.IsFavourite != desired || view.Version == before.Version
+                    || view.Favourites.Contains(a) != desired || !view.Recent.SequenceEqual([b]))
+                    return false;
+                var token = File.ReadAllBytes(path + ".lock");
+                if (reader.SetFavourite(a, desired) != desired || new UserLibrary(path).IsFavourite(a.Path) != desired
+                    || !File.ReadAllBytes(path + ".lock").SequenceEqual(token))
+                    return false;
+            }
+            return true;
+        });
+
+        r.Check("a cached star follows the title and rechecks offline and case-dependent matches", () =>
+        {
+            string path = Path.Combine(env.Scratch, "star-snapshot.json");
+            string target = Path.Combine(env.Scratch, "star-later.sid");
+            string alias = Path.Combine(env.Scratch, "Star-Case.sid");
+            string otherCase = Path.Combine(env.Scratch, "STAR-CASE.sid");
+            var relative = new LibraryTune(Path.GetRelativePath(Environment.CurrentDirectory, target), "Later", "");
+            var absolute = new LibraryTune(alias, "Case", "");
+            AtomicFile.Write(path, new UserLibrary.Lists { Favourites = [relative, absolute] }.WriteTo);
+            var library = new UserLibrary(path);
+            int version = library.Version;
+            if (!library.Snapshot(alias).IsFavourite || library.Snapshot(otherCase).IsFavourite
+                || library.Snapshot(target).IsFavourite || library.Snapshot(target).IsFavourite)
+                return false;
+            File.WriteAllBytes(target, Fixtures.SilentPsid());
+            if (!library.Snapshot(target).IsFavourite || library.Snapshot(otherCase).IsFavourite)
+                return false;
+            File.WriteAllBytes(alias, Fixtures.SilentPsid());
+            if (library.Snapshot(otherCase).IsFavourite != Paths.SameFile(alias, otherCase))
+                return false;
+            File.Delete(alias);
+            return !library.Snapshot(otherCase).IsFavourite && library.Snapshot(alias).IsFavourite
+                && !library.Snapshot(null).IsFavourite && library.Version == version;
+        });
+
         r.Check("changing recent tunes reuses a large verified library and detects a same-stamp external edit", () =>
         {
             string file = Path.Combine(env.Scratch, "verified-history.json");

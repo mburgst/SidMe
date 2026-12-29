@@ -20,14 +20,14 @@ internal sealed class LibraryEntry(string name, string path, bool isFolder, stri
     public bool HasDetail => !isFolder || _detail.Length > 0;
 
     /// <summary>At the right: the song's length, how many songs, and whether STIL knows it.</summary>
-    public string Facts { get => _facts; private set => Set(ref _facts, value); }
+    public string Facts { get => _facts; set => Set(ref _facts, value); }
 
-    public void SetDetails(TuneDetails details)
+    public void SetDetails(TuneDetails details, string? playingFacts = null)
     {
         _details = details;
         if (Set(ref _detail, details.Credits(name), nameof(Detail)))
             Raise(nameof(HasDetail));
-        Facts = details.Facts;
+        Facts = playingFacts ?? details.Facts;
     }
 
     // The title can be hidden when it resembles the file name.
@@ -46,6 +46,8 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
     private string _folder = "", _pathText = "", _filter = "", _query = "", _hits = "";
     private IReadOnlyList<LibraryEntry> _all = [], _entries = [], _found = [];
     private string? _playing;
+    private HvscTuneMetadata? _playingMetadata;
+    private string? _playingFacts;
     private int _search;
     private HvscSearch? _activeSearch;
     private long _nextCheck;
@@ -219,7 +221,11 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
                         if (token.IsCancellationRequested || _all != displayed)
                             return;
                         for (int i = 0; i < batch.Count; i++)
-                            tunes[first + i].SetDetails(batch[i]);
+                        {
+                            LibraryEntry entry = tunes[first + i];
+                            // Playback may have moved on since this batch started.
+                            entry.SetDetails(batch[i], entry.IsCurrent ? _playingFacts : null);
+                        }
                         // A filter entered while reading must see the final batch too.
                         if (first + batch.Count == tunes.Count && Filter.Length > 0)
                             ApplyFilter();
@@ -258,13 +264,11 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
     public LibraryEntry? SelectedFavourite { get => _selectedFavourite; set => Set(ref _selectedFavourite, value); }
     public LibraryEntry? SelectedRecent { get => _selectedRecent; set => Set(ref _selectedRecent, value); }
 
-    public void RefreshLists()
+    public bool RefreshLists(string? file = null)
     {
-        UserLibrary library = player.Session.Library;
-        int version = library.Version;
+        var (version, favourites, recent, marked) = player.Session.Library.Snapshot(file);
         if (_listsVersion == version)
-            return;
-        IReadOnlyList<LibraryTune> favourites = library.Favourites, recent = library.Recent;
+            return marked;
         if (!_shownFavourites.SequenceEqual(favourites))
         {
             string? path = SelectedFavourite?.Path;
@@ -280,6 +284,7 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
         _shownFavourites = favourites;
         _shownRecent = recent;
         _listsVersion = version;
+        return marked;
 
         IReadOnlyList<LibraryEntry> Entries(IReadOnlyList<LibraryTune> tunes) =>
             [.. tunes.Select(tune => new LibraryEntry(tune.Title.Length > 0 ? tune.Title : Path.GetFileName(tune.Path), tune.Path, isFolder: false, tune.Author)
@@ -336,9 +341,24 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
 
     public void MarkPlaying(string? file)
     {
-        if (_playing == file)
+        PlayerSession session = player.Session;
+        if (_playing == file && ReferenceEquals(_playingMetadata, session.Hvsc))
             return;
+        bool sameFile = _playing == file;
         _playing = file;
+        _playingMetadata = session.Hvsc;
+        string? facts = null;
+        if (file is not null && file == session.CurrentFile)
+        {
+            // Folder rows normally use inexpensive path matches. Only the
+            // loaded file has verified metadata, even for an external copy.
+            var info = session.Player.CurrentInfo;
+            facts = new TuneDetails("", "", "", info.Songs, session.LengthOf(info.StartSong),
+                session.Hvsc.Stil is { EntryLines.Count: > 1 }).Facts;
+        }
+        if (sameFile && _playingFacts == facts)
+            return;
+        _playingFacts = facts;
         LibraryEntry? before = Entries.FirstOrDefault(entry => entry.IsCurrent);
         Mark();
         // The list goes along with the player, unless the user is somewhere else in it.
@@ -369,7 +389,13 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
 
     private void Mark()
     {
-        foreach (LibraryEntry entry in _all.Concat(Found).Concat(Favourites).Concat(Recent))
+        foreach (LibraryEntry entry in _all)
+        {
+            entry.IsCurrent = !entry.IsFolder && _playing is not null && Paths.SameFile(entry.Path, _playing);
+            if (entry.IsCurrent && _playingFacts is not null)
+                entry.Facts = _playingFacts;
+        }
+        foreach (LibraryEntry entry in Found.Concat(Favourites).Concat(Recent))
             entry.IsCurrent = !entry.IsFolder && _playing is not null && Paths.SameFile(entry.Path, _playing);
     }
 

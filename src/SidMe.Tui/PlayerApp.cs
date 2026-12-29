@@ -319,8 +319,9 @@ internal sealed class PlayerApp : IDialogHost
         _driver.Run(() =>
         {
             IReadOnlyList<string> paths = DroppedPaths.Parse(typed, OperatingSystem.IsWindows());
-            string? missing = paths.FirstOrDefault(path => !File.Exists(path) && !Directory.Exists(path));
-            return paths.Count == 0 ? null : missing is not null ? $"There is no file {missing}." : _session.PlayDropped(paths);
+            if (paths.Count == 1 && !File.Exists(paths[0]) && !Directory.Exists(paths[0]))
+                return $"There is no file {paths[0]}.";
+            return paths.Count == 0 ? null : _session.PlayDropped(paths);
         });
         _screen.Invalidate(clear: false);
     }

@@ -246,10 +246,9 @@ namespace sidfp::detail
             return pcmRing_.available() != 0 ? 0
                 : fail("Live playback stopped after an emulation error. Press S to start the tune again.", -32);
 
-        // M may finish a cold prefix here before the producer even wakes.
-        // Treat that prefix like a background fill until it succeeds.
-        if (heardCache() != nullptr && pcmRing_.readCount() == 0)
-            preparedForReturn_ = true;
+        // A failed first Play has no audible tail, just like M completing a
+        // cold background fill. Only preserve queued audio after a real read.
+        preparedForReturn_ = pcmRing_.readCount() == 0;
         if (pcmRing_.prime(PcmPrimeSamples, [this](auto& chunk) { return renderLive(chunk, liveError_); }))
         {
             preparedForReturn_ = false;
@@ -640,14 +639,36 @@ namespace sidfp::detail
         };
 
         const uint64_t heard = heardPosition();
-        if (heard >= cached.samples || (cached.growing && heard + reserve > cached.samples))
+        // At the common end of A and B the user can still choose which
+        // mix Space will replay. Never allow this for live, a short target
+        // or a device that is still playing. A new draft may need time to
+        // render to the same end before it can be selected.
+        bool pausedEnd = false;
+        if (heard != 0 && heard == cached.target && !playing_.load(std::memory_order_acquire))
+        {
+            const auto* from = heardCache();
+            if (from && from != &target)
+            {
+                const auto source = from->extent();
+                if (heard == source.target)
+                {
+                    if (source.growing || cached.growing)
+                        return fail("Waiting for both mixes to reach the end.", -86);
+                    pausedEnd = heard == source.samples && heard == cached.samples;
+                }
+            }
+        }
+        if (!pausedEnd && (heard >= cached.samples || (cached.growing && heard + reserve > cached.samples)))
             return unavailable(cached);
 
         switchTarget_ = &target;
         switchOwnGain_ = ownGain;
         switchOtherGain_ = otherGain;
         switchFade_ = fade;
-        switchAtBoundary();
+        if (pausedEnd)
+            performSwitch(true);
+        else
+            switchAtBoundary();
         return switchAccepted_ ? 0 : unavailable(target.extent());
     }
 
@@ -684,7 +705,7 @@ namespace sidfp::detail
         performSwitch();
     }
 
-    void SidFpPlayer::performSwitch()
+    void SidFpPlayer::performSwitch(bool pausedEnd)
     {
         PcmCache* from = heardCache();
         if (!switchTarget_)
@@ -695,7 +716,8 @@ namespace sidfp::detail
             return;
         }
         const uint64_t position = heardPosition();
-        switchAccepted_ = switchTarget_->takeOverAt(position, switchTarget_ == &cache_ ? switchOwnGain_ : switchOtherGain_);
+        const float gain = switchTarget_ == &cache_ ? switchOwnGain_ : switchOtherGain_;
+        switchAccepted_ = switchTarget_->takeOverAt(position, gain, pausedEnd);
         if (!switchAccepted_)
             return;
 

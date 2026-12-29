@@ -979,6 +979,73 @@ internal static class AppChecks
         LibraryChecks.Navigation(r, env);
         SessionTransitionChecks.Run(r, env);
 
+        r.Check("a passive start or fallback never takes back a newer selection", () =>
+        {
+            var (root, tunes) = Fixtures.ShortTuneCollection(env.Scratch, "passive-start", ["First.sid", "New.sid"], 2, "0:30");
+            foreach (int previous in new[] { 0, 1, 9 })
+            {
+                AppConfigStore.Save(new() { LastSidFile = tunes[0], LastSubtune = previous, HvscRootFolder = root, Volume = 0 });
+                using var session = new PlayerSession(new SidPlayer(env.Roms), AppConfigStore.Load().Config, env.Roms);
+                var newer = AppConfigStore.Load().Config;
+                newer.LastSidFile = tunes[1];
+                newer.LastSubtune = 2;
+                AppConfigStore.Save(newer);
+                session.Reopen(session.ResumeFile!, previous);
+                if (session.Player.IsPlaying || session.Player.CurrentInfo.CurrentSong != 1
+                    || AppConfigStore.Load().Config.LastSidFile != tunes[1])
+                    return false;
+                session.AdjustVolume(1);
+                session.SavePendingSettings();
+                if (AppConfigStore.Load().Config is not { LastSubtune: 2 } saved || saved.LastSidFile != tunes[1])
+                    return false;
+                session.TogglePlay();
+                var played = AppConfigStore.Load().Config;
+                if (played.LastSidFile != tunes[0] || played.LastSubtune != 1 || session.Library.Recent[0].Path != tunes[0])
+                    return false;
+                session.Stop();
+            }
+            return true;
+        }, "subtunes 0, 1 and 9 stay passive through a volume save until the first Play");
+
+        r.Check("Play after Stop records the restarted tune, resuming after Pause does not", () =>
+        {
+            var (root, tunes) = Fixtures.ShortTuneCollection(env.Scratch, "restart-intent", ["One.sid", "Two.sid"], 2, "0:30");
+            AppConfigStore.Save(new() { HvscRootFolder = root, Volume = 0, AutoAdvance = false });
+            using var a = new PlayerSession(new SidPlayer(env.Roms), AppConfigStore.Load().Config, env.Roms);
+            using var b = new PlayerSession(new SidPlayer(env.Roms), AppConfigStore.Load().Config, env.Roms);
+            a.LoadTune(tunes[0], 2);
+            a.Stop();
+            b.LoadTune(tunes[1]);
+            b.Stop();
+            a.TogglePlay();
+            var saved = AppConfigStore.Load().Config;
+            if (saved.LastSidFile != tunes[0] || saved.LastSubtune != 2 || a.Library.Recent[0].Path != tunes[0])
+                return false;
+            a.TogglePlay();
+            b.TogglePlay();
+            b.Stop();
+            a.TogglePlay();
+            a.SavePendingSettings();
+            return AppConfigStore.Load().Config.LastSidFile == tunes[1] && a.Library.Recent[0].Path == tunes[1];
+        });
+
+        r.Check("a delayed explicit subtune change wins when it is the last save", () =>
+        {
+            var (root, tunes) = Fixtures.ShortTuneCollection(env.Scratch, "delayed-subtune", ["First.sid", "Next.sid"], 2, "0:30");
+            AppConfigStore.Save(new() { LastSidFile = tunes[0], LastSubtune = 1, HvscRootFolder = root, Volume = 0 });
+            using var a = new PlayerSession(new SidPlayer(env.Roms), AppConfigStore.Load().Config, env.Roms);
+            a.Reopen(tunes[0], 1);
+            a.SelectSubtune(2);
+            var other = AppConfigStore.Load().Config;
+            other.LastSidFile = tunes[1];
+            other.Volume = 0.25f;
+            AppConfigStore.Save(other);
+            if (a.SavePendingSettings() is not null)
+                return false;
+            var result = AppConfigStore.Load().Config;
+            return result.LastSidFile == tunes[0] && result.LastSubtune == 2 && result.Volume == 0.25f;
+        });
+
         r.Check("manual re-selection and the first play after reopening take over the resume point", () =>
         {
             var (root, tunes) = Fixtures.ShortTuneCollection(env.Scratch, "resume-intent", ["One.sid", "Two.sid"], 2, "0:04");

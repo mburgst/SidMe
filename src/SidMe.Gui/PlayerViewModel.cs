@@ -78,7 +78,7 @@ internal sealed class PlayerViewModel : ViewModel
     public void NextSubtune() => Run(() => Session.StepSubtune(+1), needsTune: true);
     public void PreviousSubtune() => Run(() => Session.StepSubtune(-1), needsTune: true);
     public void SelectSubtune(int subtune) => Run(() => Session.SelectSubtune(subtune), needsTune: true);
-    public void ToggleFavourite(string file) => Run(() => Session.ToggleFavourite(file));
+    public void SetFavourite(string file, bool desired) => Run(() => Session.SetFavourite(file, desired));
 
     /// <summary>Every song of the tune with its length, as the list to pick from shows them.</summary>
     public IReadOnlyList<string> SongList()
@@ -377,8 +377,7 @@ internal sealed class PlayerViewModel : ViewModel
 
         ShowTune(info);
 
-        IsFavourite = HasTune && Session.Library.IsFavourite(Session.CurrentFile);
-        Library.RefreshLists();
+        IsFavourite = Library.RefreshLists(HasTune ? Session.CurrentFile : null);
         Library.MarkPlaying(HasTune ? Session.CurrentFile : null);
         Settings.SessionChanged();
     }

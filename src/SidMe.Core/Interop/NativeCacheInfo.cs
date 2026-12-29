@@ -19,7 +19,7 @@ internal struct NativeCacheInfo
     public NativeText512 WavPath;
     public NativeText256 LastError;
 
-    public readonly AudioCacheInfo ToManaged() => new(
+    public readonly AudioCacheInfo ToManaged(string? wavPath = null) => new(
         Enabled != 0,
         Rendering != 0,
         Complete != 0,
@@ -30,6 +30,6 @@ internal struct NativeCacheInfo
         RenderedSamples,
         TotalSamples,
         LastResult,
-        NativeText.Utf8(WavPath),
+        wavPath ?? NativeText.Utf8(WavPath),
         NativeText.Utf8(LastError));
 }

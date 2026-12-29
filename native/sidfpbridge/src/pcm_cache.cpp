@@ -379,12 +379,14 @@ namespace sidfp::detail
         return true;
     }
 
-    bool PcmCache::takeOverAt(uint64_t sample, float level)
+    bool PcmCache::takeOverAt(uint64_t sample, float level, bool pausedEnd)
     {
         std::lock_guard<std::mutex> guard(mutex_);
         // The device can advance after switchTo validated the request.
-        // Leave this cache untouched unless a complete frame remains.
-        if (sample >= samples_.size())
+        // A real handover always needs a playable frame. At a shared,
+        // paused end the next Play will rewind the selected mix instead.
+        if (sample >= samples_.size() && !(pausedEnd && sample == targetSamples_
+            && sample == samples_.size() && complete_.load(std::memory_order_acquire)))
             return false;
 
         const uint64_t channels = static_cast<uint64_t>(format_.channels);

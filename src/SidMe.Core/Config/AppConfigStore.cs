@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
@@ -279,30 +280,55 @@ public static partial class AppConfigStore
         return (config, result);
     }
 
-    // Check exactly the objects the case-insensitive merger edits. A future
-    // extension can still use its own rules inside an unfamiliar property.
+    // Keep the BOM formats accepted by ReadAllText, but never silently
+    // replace damaged input and save the replacement characters later.
+    private static string ReadSettings(string path)
+    {
+        ReadOnlySpan<byte> bytes = File.ReadAllBytes(path);
+        Encoding encoding = bytes switch
+        {
+            [0xff, 0xfe, 0, 0, ..] => new UTF32Encoding(false, true, true),
+            [0, 0, 0xfe, 0xff, ..] => new UTF32Encoding(true, true, true),
+            [0xff, 0xfe, ..] => new UnicodeEncoding(false, true, true),
+            [0xfe, 0xff, ..] => new UnicodeEncoding(true, true, true),
+            _ => new UTF8Encoding(true, true)
+        };
+        if (bytes.StartsWith(encoding.Preamble))
+            bytes = bytes[encoding.Preamble.Length..];
+        try { return encoding.GetString(bytes); }
+        catch (DecoderFallbackException ex) { throw new JsonException("Invalid settings text encoding.", ex); }
+    }
+
+    // Validate escaped Unicode even in extensions we preserve on write.
+    // Only the groups edited by the merger require case-insensitive keys.
     private static AppConfiguration? Decode(string json, out bool ambiguous)
     {
-        static bool Conflicting(JsonElement group, bool root)
+        static bool Conflicting(JsonElement group, bool root, bool checkKeys)
         {
+            if (group.ValueKind == JsonValueKind.String)
+                _ = group.GetString();
+            if (group.ValueKind == JsonValueKind.Array)
+                foreach (JsonElement element in group.EnumerateArray())
+                    Conflicting(element, false, false);
             if (group.ValueKind != JsonValueKind.Object)
                 return false;
-            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            HashSet<string>? names = checkKeys ? new(StringComparer.OrdinalIgnoreCase) : null;
             foreach (JsonProperty property in group.EnumerateObject())
             {
                 string key = property.Name;
-                if (!names.Add(key))
-                    return true;
-                if (root && (key.Equals(nameof(AppConfiguration.Playback), StringComparison.OrdinalIgnoreCase)
-                        || key.Equals(nameof(AppConfiguration.Compared), StringComparison.OrdinalIgnoreCase))
-                    && Conflicting(property.Value, false))
+                bool profile = root && (key.Equals(nameof(AppConfiguration.Playback), StringComparison.OrdinalIgnoreCase)
+                        || key.Equals(nameof(AppConfiguration.Compared), StringComparison.OrdinalIgnoreCase));
+                if (names?.Add(key) == false || Conflicting(property.Value, false, profile))
                     return true;
             }
             return false;
         }
 
         using var document = JsonDocument.Parse(json);
-        ambiguous = Conflicting(document.RootElement, true);
+        // JsonDocument defers decoding escaped surrogate pairs until a name
+        // or value is accessed, even if Parse itself succeeded.
+        try { ambiguous = Conflicting(document.RootElement, true, true); }
+        catch (InvalidOperationException ex) { throw new JsonException("Invalid Unicode in settings.", ex); }
         return ambiguous ? null : document.RootElement.Deserialize(SettingsJson.Default.AppConfiguration);
     }
 
@@ -311,10 +337,13 @@ public static partial class AppConfigStore
         if (!File.Exists(configPath))
             return (new AppConfiguration(), ConfigLoadResult.Missing);
 
-        string json;
         try
         {
-            json = File.ReadAllText(configPath);
+            AppConfiguration? loaded = Decode(ReadSettings(configPath), out bool ambiguous);
+            if (ambiguous)
+                return (new AppConfiguration(), ConfigLoadResult.Ambiguous);
+            if (loaded is not null)
+                return (Normalize(loaded), ConfigLoadResult.Loaded);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -322,14 +351,6 @@ public static partial class AppConfigStore
             return (new AppConfiguration(), ConfigLoadResult.Unreadable);
         }
 
-        try
-        {
-            AppConfiguration? loaded = Decode(json, out bool ambiguous);
-            if (ambiguous)
-                return (new AppConfiguration(), ConfigLoadResult.Ambiguous);
-            if (loaded is not null)
-                return (Normalize(loaded), ConfigLoadResult.Loaded);
-        }
         catch (JsonException)
         {
             // Fall through to the rescue below.
@@ -401,7 +422,7 @@ public static partial class AppConfigStore
         bool write = true;
         try
         {
-            string json = File.ReadAllText(path);
+            string json = ReadSettings(path);
             // Validate types as well as syntax. Only startup may rescue a bad file.
             AppConfiguration disk = Decode(json, out bool ambiguous) ?? throw new JsonException(
                 ambiguous ? "Duplicate keys in settings.json." : "Missing settings.");
@@ -439,7 +460,15 @@ public static partial class AppConfigStore
             }
         }
         if (write)
-            AtomicFile.WriteText(path, JsonSerializer.Serialize(result, SettingsJson.Default.JsonObject));
+        {
+            string json;
+            try { json = JsonSerializer.Serialize(result, SettingsJson.Default.JsonObject); }
+            catch (Exception ex) when (ex is JsonException or ArgumentException or InvalidOperationException)
+            {
+                throw new IOException("settings.json could not be serialized. The existing file was left untouched.", ex);
+            }
+            AtomicFile.WriteText(path, json);
+        }
         // The baseline is what this player sees. Adopting foreign values here
         // would make its next save undo those changes.
         configuration.SavedValues = local;

@@ -11,6 +11,10 @@ internal sealed class HvscPathList
 
     public HvscPathList(string[] paths) => _paths = paths;
 
+    // Fingerprint of the bytes these exact paths came from, including the
+    // declared keys. The on-disk title index is bound to this catalogue.
+    internal string CatalogueId { get; init; } = string.Empty;
+
     public int Count => _paths.Length;
 
     public string this[int index] => _paths[index];

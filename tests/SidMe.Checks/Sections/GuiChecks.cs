@@ -3,6 +3,7 @@ using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Threading;
 using Avalonia.VisualTree;
 using SidMe.App;
 using SidMe.Checks.Harness;
@@ -336,6 +337,50 @@ internal static class GuiChecks
             return marked && list && unmarked;
         }, "the star on and off again, the tune on top of the recent ones, the favourites as the playlist");
 
+        Check("an open favourite menu keeps the action it offered across another session's edit", () =>
+        {
+            var (_, files) = Fixtures.ShortTuneCollection(env.Scratch, "gui-favourite-menu", ["One.sid"], 1, "0:30");
+            var tune = new LibraryTune(files[0], "One", "Other session");
+            var other = new UserLibrary();
+            foreach (bool desired in new[] { true, false })
+            {
+                other.SetFavourite(tune, !desired);
+                (PlayerViewModel player, MainWindow window) = Open(new StartRequest.PlayFile(tune.Path, 0));
+                using PlayerSession session = player.Session;
+                try
+                {
+                    Dispatcher.UIThread.RunJobs();
+                    window.UpdateLayout();
+                    var list = window.FindControl<ListBox>("FolderList")!;
+                    var row = player.Library.Entries.Single(entry => entry.Path == tune.Path);
+                    var target = list.ContainerFromIndex(player.Library.Entries.ToList().IndexOf(row))!;
+                    MenuItem? menu = null;
+                    using var watch = Control.LoadedEvent.AddClassHandler<MenuItem>((item, _) =>
+                    {
+                        if (item.Header is string action && action.EndsWith("favourites", StringComparison.Ordinal))
+                            menu = item;
+                    });
+                    var point = target.TranslatePoint(new Point(18, 9), window)!.Value;
+                    window.MouseMove(point);
+                    window.MouseDown(point, MouseButton.Right);
+                    window.MouseUp(point, MouseButton.Right);
+                    Dispatcher.UIThread.RunJobs();
+                    if (menu is null || menu.Header as string != (desired ? "Add to favourites" : "Remove from favourites"))
+                        return false;
+                    other.SetFavourite(tune, desired);
+                    player.Run(() => null); // a slow refresh while the menu stays open
+                    if (!menu.IsAttachedToVisualTree() || player.IsFavourite != desired ||
+                        player.Library.Favourites.Any(entry => entry.Path == tune.Path) != desired)
+                        return false;
+                    menu.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+                    if (player.IsError || player.IsFavourite != desired || new UserLibrary().IsFavourite(tune.Path) != desired)
+                        return false;
+                }
+                finally { window.Close(); }
+            }
+            return true;
+        }, "Add stays added and Remove stays removed, with the star and the list in agreement");
+
         Check("two open players see the same star, and the folder marks only the actual file", () =>
         {
             string dir = Directory.CreateDirectory(Path.Combine(env.Scratch, "gui-library-case")).FullName;
@@ -459,6 +504,64 @@ internal static class GuiChecks
             return down && order && player.PlaysFromCache && at is >= 19.5 and < 22 && player.Length == 30;
         }, "60 % and then 70 %, shuffled folder, about 20 s into the 30 s song, from the cache");
 
+        Check("the playing row uses the loaded identity even when a folder batch arrives late", () =>
+        {
+            var (collection, files) = Fixtures.ShortTuneCollection(env.Scratch, "gui-swapped", ["Alpha.sid", "Beta.sid"], 2, "0:01");
+            string docs = Path.Combine(collection, "DOCUMENTS");
+            string database = Path.Combine(docs, "Songlengths.md5");
+            string text = File.ReadAllText(database);
+            int last = text.LastIndexOf("0:01 0:01", StringComparison.Ordinal);
+            File.WriteAllText(database, text[..last] + "0:02 0:03\n");
+            File.WriteAllText(Path.Combine(docs, "STIL.txt"), "/MUSICIANS/T/Beta.sid\nCOMMENT: Only Beta has this entry.\n\n");
+            byte[] alpha = File.ReadAllBytes(files[0]);
+            File.WriteAllBytes(files[0], File.ReadAllBytes(files[1]));
+            File.WriteAllBytes(files[1], alpha);
+
+            using var session = new PlayerSession(new SidPlayer(env.Roms),
+                new AppConfiguration { HvscRootFolder = collection, AutoAdvance = true, Volume = 0 }, env.Roms);
+            var player = new PlayerViewModel(session, "Hello.", null);
+            LibraryViewModel library = player.Library;
+            library.Open(Path.GetDirectoryName(files[0])!);
+            LibraryEntry first = library.Entries.Single(entry => entry.Path == files[0]);
+            LibraryEntry second = library.Entries.Single(entry => entry.Path == files[1]);
+            library.Activate(first); // before the posted folder results can run
+            player.Stop();
+            if (!SpinWait.SpinUntil(() =>
+                {
+                    Dispatcher.UIThread.RunJobs();
+                    return second.Facts.Length > 0;
+                }, TimeSpan.FromSeconds(10)) || !first.IsCurrent || first.Facts != "0:02  2 songs  STIL")
+                return false;
+            player.NextSubtune();
+            if (session.CurrentSongLength != TimeSpan.FromSeconds(3) || first.Facts != "0:02  2 songs  STIL")
+                return false;
+            player.NextFile();
+            if (!second.IsCurrent || second.Facts != "0:01  2 songs")
+                return false;
+
+            string[] copies = [Path.Combine(env.Scratch, "First-copy.sid"), Path.Combine(env.Scratch, "Second-copy.sid")];
+            File.Copy(files[1], copies[0]);
+            File.Copy(files[0], copies[1]);
+            if (!player.PlayDropped(copies))
+                return false;
+            player.Stop();
+            library.ShowPlaylist(copies);
+            for (int song = 1; song <= 2; song++)
+            {
+                if (!Fixtures.WaitWhileRendering(session.Player, TimeSpan.FromSeconds(30)).Complete)
+                    return false;
+                player.SeekTo(.975);
+                if (!session.Player.IsPlaying)
+                    player.TogglePlay();
+                if (!SpinWait.SpinUntil(() => !session.Player.IsPlaying, TimeSpan.FromSeconds(5)))
+                    return false;
+                player.Tick();
+            }
+            Dispatcher.UIThread.RunJobs();
+            return session.CurrentFile == copies[1] && library.Entries[1].IsCurrent &&
+                library.Entries[1].Facts == "0:02  2 songs  STIL";
+        }, "click and PgDn correct swapped rows, a subtune keeps the start duration and auto-advance identifies an external copy");
+
         r.Check("switching collections preserves the Files folder and replaces the search results", () =>
             headless.Dispatch(async () =>
             {
@@ -570,9 +673,9 @@ internal static class GuiChecks
         {
             (PlayerViewModel player, MainWindow window) = Open(new StartRequest.PlayFile(tunes[0], 0));
             using PlayerSession session = player.Session;
-            player.ToggleFavourite(tunes[1]);
+            player.SetFavourite(tunes[1], true);
             bool favourite = session.Library.IsFavourite(tunes[1]) && Path.GetFileName(session.CurrentFile) == "A.sid";
-            player.ToggleFavourite(tunes[1]);
+            player.SetFavourite(tunes[1], false);
             bool songs = player.SongList().SequenceEqual(["1   0:30", "2   0:30"]);
             player.SelectSubtune(2);
             bool picked = player.Song == "2 / 2" && window.Title == player.WindowTitle && window.Title!.EndsWith("SidMe", StringComparison.Ordinal);

@@ -46,6 +46,7 @@ internal sealed partial class UserLibrary(string? path = null)
     private Guid _revision;
     private byte[]? _digest;
     private int _version;
+    private (int Version, string? Path, bool Marked) _lastStar;
 
     private (long Size, DateTime Written) Stamp()
     {
@@ -84,8 +85,8 @@ internal sealed partial class UserLibrary(string? path = null)
                 Guid revision = stamp.Size < 0 ? Guid.Empty : CurrentRevision();
                 if (_lists is null || stamp != _stamp || revision != _revision)
                 {
-                    _lists = Read();
-                    _digest = null;
+                    _lists = Read(out var digest);
+                    _digest = digest;
                     _revision = revision;
                     _stamp = stamp;
                     _version++;
@@ -110,13 +111,41 @@ internal sealed partial class UserLibrary(string? path = null)
 
     public bool IsFavourite(string? file) => LibraryPath(file) is string path && IndexOf(Current.Favourites, path) >= 0;
 
+    // Sample the file and its revision only once for a window refresh. Keep
+    // resolving relative entries that may have come online since the last read.
+    public (int Version, IReadOnlyList<LibraryTune> Favourites, IReadOnlyList<LibraryTune> Recent, bool IsFavourite)
+        Snapshot(string? file)
+    {
+        Lists view = Current;
+        bool marked = false;
+        if (LibraryPath(file) is string path)
+        {
+            if (_lastStar.Version == _version && _lastStar.Path == path)
+                marked = _lastStar.Marked;
+            else
+            {
+                marked = IndexOf(view.Favourites, path, out bool stable) >= 0;
+                if (stable)
+                    _lastStar = (_version, path, marked);
+            }
+        }
+        return (_version, view.Favourites, view.Recent, marked);
+    }
+
     /// <summary>Whether the tune is a favourite now. Throws an IOException when that cannot be saved.</summary>
     public bool ToggleFavourite(LibraryTune tune)
     {
         tune = Canonical(tune);
         // Keep the intent of the displayed star if the other player
         // changed it between the last refresh and this click.
-        bool? desired = _lists is null ? null : IndexOf(_lists.Favourites, tune.Path) < 0;
+        return ChangeFavourite(tune, _lists is null ? null : IndexOf(_lists.Favourites, tune.Path) < 0);
+    }
+
+    /// <summary>Apply the action offered when a context menu opened, even after a refresh.</summary>
+    public bool SetFavourite(LibraryTune tune, bool desired) => ChangeFavourite(Canonical(tune), desired);
+
+    private bool ChangeFavourite(LibraryTune tune, bool? desired)
+    {
         bool added = false;
         Change(lists =>
         {
@@ -126,6 +155,9 @@ internal sealed partial class UserLibrary(string? path = null)
                 lists.Favourites.Add(tune);
             else if (!added && at >= 0)
                 lists.Favourites.RemoveAt(at);
+            else
+                return false;
+            return true;
         });
         return added;
     }
@@ -144,6 +176,7 @@ internal sealed partial class UserLibrary(string? path = null)
                 lists.Recent.Insert(0, tune);
                 if (lists.Recent.Count > RecentLimit)
                     lists.Recent.RemoveRange(RecentLimit, lists.Recent.Count - RecentLimit);
+                return true;
             }, played: tune);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -151,30 +184,44 @@ internal sealed partial class UserLibrary(string? path = null)
         }
     }
 
-    private static int IndexOf(List<LibraryTune> tunes, string file)
+    private static int IndexOf(List<LibraryTune> tunes, string file) => IndexOf(tunes, file, out _);
+
+    // A case alias or a relative path can appear or disappear without an
+    // edit to the list. Only remember a result independent of the filesystem.
+    private static int IndexOf(List<LibraryTune> tunes, string file, out bool stable)
     {
+        stable = true;
         for (int i = 0; i < tunes.Count; i++)
         {
             string path = tunes[i].Path;
-            if (Paths.SameFile(path, file))
+            if (path == file)
                 return i;
+            if (string.Equals(path, file, StringComparison.OrdinalIgnoreCase))
+            {
+                stable = false;
+                if (Paths.SameFile(path, file))
+                    return i;
+            }
             // A relative entry may have come online since the last read.
             // Only probe the filesystem for a plausible candidate.
             if (!Path.IsPathFullyQualified(path)
-                && Path.GetFileName(path.AsSpan()).Equals(Path.GetFileName(file.AsSpan()), StringComparison.OrdinalIgnoreCase)
-                && LibraryPath(path) is string resolved && Paths.SameFile(resolved, file))
-                return i;
+                && Path.GetFileName(path.AsSpan()).Equals(Path.GetFileName(file.AsSpan()), StringComparison.OrdinalIgnoreCase))
+            {
+                stable = false;
+                if (LibraryPath(path) is string resolved && Paths.SameFile(resolved, file))
+                    return i;
+            }
         }
         return -1;
     }
 
-    private void Change(Action<Lists> change, LibraryTune? played = null)
+    private void Change(Func<Lists, bool> change, LibraryTune? played = null)
     {
         lock (Writers)
             ChangeUnderLock(change, played);
     }
 
-    private void ChangeUnderLock(Action<Lists> change, LibraryTune? played)
+    private void ChangeUnderLock(Func<Lists, bool> change, LibraryTune? played)
     {
         using var guard = LockLibrary();
         // Restarting the same tune is common. Check under the writer lock.
@@ -186,30 +233,31 @@ internal sealed partial class UserLibrary(string? path = null)
         Guid revision = ReadRevision(guard.SafeFileHandle);
         bool same = played is not null && _lists is not null && _revision == revision && _stamp == Stamp();
         bool reuse = same && _digest is not null && MatchesDigest(_digest);
-        if (same && (reuse || _digest is null) && Unchanged(_lists))
+        if (reuse && Unchanged(_lists))
             return;
 
         // A non-player edit can leave the revision, time and size untouched.
         // Only a byte-verified snapshot can supply favourites for a new write.
         // Copy the short history so a failed replacement cannot mutate the UI.
+        byte[]? digest = null;
         Lists lists = reuse
             ? new Lists { Favourites = _lists!.Favourites, Recent = new List<LibraryTune>(_lists.Recent) }
-            : Read(locked: true);
-        byte[]? digest = null;
-        if (!Unchanged(lists))
+            : Read(out digest, locked: true);
+        if (!Unchanged(lists) && (change(lists) || lists.NeedsRepair))
         {
-            change(lists);
             // Publish the revision first. An interrupted write costs only an
             // extra read, and a successful replace remains the final operation.
             revision = Guid.NewGuid();
             Span<byte> token = stackalloc byte[16];
             revision.TryWriteBytes(token);
             RandomAccess.Write(guard.SafeFileHandle, token, 0);
-            if ((reuse || (lists.Favourites.Count > RecentLimit && lists.Favourites.TrueForAll(IsAbsolute)))
-                && lists.Recent.TrueForAll(IsAbsolute))
+            if ((reuse || lists.Favourites.TrueForAll(IsAbsolute)) && lists.Recent.TrueForAll(IsAbsolute))
                 AtomicFile.Write(FilePath, stream => digest = WriteWithDigest(lists, stream));
             else
+            {
                 AtomicFile.Write(FilePath, lists.WriteTo);
+                digest = null;
+            }
             lists.NeedsRepair = false;
         }
         _lists = lists;
@@ -259,18 +307,25 @@ internal sealed partial class UserLibrary(string? path = null)
     /// The lists on disk. A damaged file is moved aside, not written over. One that
     /// cannot be read throws, which keeps a change from replacing it.
     /// </summary>
-    private Lists Read(bool locked = false)
+    private Lists Read(out byte[]? digest, bool locked = false)
     {
+        digest = null;
         try
         {
             if (!File.Exists(FilePath))
                 return new Lists();
             using var stream = new FileStream(FilePath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
-            Lists? lists = JsonSerializer.Deserialize(stream, LibraryJson.Default.Lists);
+            // Even the first replay from a newly opened, small library must
+            // detect an external reorder that preserves size, time and revision.
+            using var hash = SHA256.Create();
+            using var reader = new CryptoStream(stream, hash, CryptoStreamMode.Read);
+            Lists? lists = JsonSerializer.Deserialize(reader, LibraryJson.Default.Lists);
             if (lists is { Favourites: not null, Recent: not null })
             {
                 lists.NeedsRepair = Normalize(lists.Favourites);
                 lists.NeedsRepair |= Normalize(lists.Recent);
+                if (!lists.NeedsRepair && lists.Favourites.TrueForAll(IsAbsolute) && lists.Recent.TrueForAll(IsAbsolute))
+                    digest = hash.Hash;
                 return lists;
             }
         }
@@ -282,7 +337,7 @@ internal sealed partial class UserLibrary(string? path = null)
         {
             // A writer may have repaired the file while we were reading it.
             using var guard = LockLibrary();
-            return Read(locked: true);
+            return Read(out digest, locked: true);
         }
         string backup = FilePath + ".bad";
         if (File.Exists(backup))

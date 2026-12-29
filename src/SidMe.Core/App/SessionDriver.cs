@@ -79,10 +79,10 @@ internal sealed class SessionDriver(PlayerSession session, StatusLine status) : 
                 && (session.Player.CurrentTime != TimeSpan.Zero || session.Player.CacheInfo.PlayingFromCache);
             if (!playing && !rewind && command is MediaCommand.Pause or MediaCommand.Stop)
             {
-                if (session.HasPendingFiles)
+                if (session.HasPendingPlayback)
                 {
                     ran = true;
-                    Run(session.CancelRender);
+                    Run(session.Pause);
                 }
                 continue;
             }
@@ -92,6 +92,7 @@ internal sealed class SessionDriver(PlayerSession session, StatusLine status) : 
                 MediaCommand.Next => session.StepFile(+1),
                 MediaCommand.Previous => session.StepFile(-1),
                 MediaCommand.Stop => session.Stop(),
+                MediaCommand.Pause => session.Pause(),
                 _ => session.TogglePlay(),
             }, needsTune: command is not (MediaCommand.Next or MediaCommand.Previous));
         }

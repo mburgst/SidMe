@@ -12,6 +12,10 @@ public sealed class SidPlayer : IDisposable
     private SidTuneInfo _currentInfo = SidTuneInfo.Empty;
     private volatile bool _disposed;
     private SidPlaybackSettings? _settings;
+    // The bridge's ABI 17 status buffer only holds 511 UTF-8 bytes.
+    // Pair each accepted destination with the native status of that job.
+    private readonly Lock _cacheInfoLock = new();
+    private string? _wavPath;
 
     /// <summary>Matches MaxSidDataLength in the bridge. libsidplayfp's own ceiling is 65662.</summary>
     internal const long MaxSidFileBytes = 1L << 20;
@@ -232,7 +236,15 @@ public sealed class SidPlayer : IDisposable
     public void StartCacheRender(TimeSpan targetLength, string? wavPath)
     {
         EnsureAlive();
-        ThrowIfNativeError(SidFpNative.sidfp_cache_start(_handle, TargetMs(targetLength), wavPath));
+        if (wavPath?.Contains('\0') == true)
+            throw new ArgumentException("A WAV path cannot contain a NUL character.", nameof(wavPath));
+        lock (_cacheInfoLock)
+        {
+            ThrowIfNativeError(SidFpNative.sidfp_cache_start(_handle, TargetMs(targetLength), wavPath));
+            // A memory-only request can reuse an attached or finished export.
+            if (!string.IsNullOrEmpty(wavPath))
+                _wavPath = wavPath;
+        }
     }
 
     private static uint TargetMs(TimeSpan length) => length <= TimeSpan.Zero
@@ -340,8 +352,15 @@ public sealed class SidPlayer : IDisposable
 
     private AudioCacheInfo GetCacheInfo()
     {
-        ThrowIfNativeError(SidFpNative.sidfp_cache_get_info(_handle, out NativeCacheInfo nativeInfo));
-        return nativeInfo.ToManaged();
+        lock (_cacheInfoLock)
+        {
+            ThrowIfNativeError(SidFpNative.sidfp_cache_get_info(_handle, out NativeCacheInfo nativeInfo));
+            // Only the worker knows whether a late cancellation preceded or
+            // followed the final rename. Also forget failed and replaced jobs.
+            if (nativeInfo.WavPath[0] == 0)
+                _wavPath = null;
+            return nativeInfo.ToManaged(_wavPath);
+        }
     }
 
     private AudioDebugInfo GetAudioDebugInfo()

@@ -38,7 +38,8 @@ public sealed record HvscTuneMetadata(
         {
             try
             {
-                songLengths = SongLengthDatabase.Lookup(songLengthsPath, sidFilePath, tuneInfo, loadedData, out fileKey);
+                songLengths = SongLengthDatabase.Lookup(songLengthsPath, sidFilePath, tuneInfo, loadedData, out fileKey,
+                    collection.LocalLengths ? collection.RelativePath : null);
             }
             catch (Exception ex)
             {

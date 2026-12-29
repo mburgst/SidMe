@@ -30,7 +30,7 @@ internal sealed partial class PlayerSession : IDisposable
 
     /// <summary>Whether the tune was playing when the loop last looked.</summary>
     private bool _wasPlaying;
-    private bool _reopened;
+    private bool _recordOnPlay;
 
     /// <summary>
     /// The song has reached its end while a WAV export was running. Moving on would
@@ -298,15 +298,11 @@ internal sealed partial class PlayerSession : IDisposable
         Hvsc = HvscTuneMetadata.Load(path, Player.CurrentInfo, Config.HvscRootFolder, Player.LoadedData);
         Header = SidHeader.Parse(Player.LoadedData.Span);
         Routine = MusicRoutines.Default.Identify(Player.LoadedData.Span);
-        _reopened = !play;
-        if (play)
-            Library.Played(CurrentTune(path));
+        _recordOnPlay = !play;
         _lastDirectory = Path.GetDirectoryName(path) ?? _lastDirectory;
-        Config.LastSidFile = path;
-        Config.LastSubtune = Player.CurrentInfo.CurrentSong;
-        Config.LastDirectory = _lastDirectory;
-        Config.ResumeSelected = play;
-        string? saveWarning = TrySaveConfig();
+        // A passive reopen can map 0 or an obsolete subtune to the start
+        // song. It must not publish that correction over another session.
+        string? saveWarning = play ? RecordSelection(path) : null;
         (TimeSpan targetLength, string? prerenderFailure) = TryStartPrerender();
 
         AudioCacheInfo cache = RenderBaseline ?? Player.CacheInfo;
@@ -359,19 +355,27 @@ internal sealed partial class PlayerSession : IDisposable
         }
     }
 
+    // The device can already be quiet after the final PCM block while Poll
+    // still owes the automatic advance. A media Pause must win that race.
+    internal bool HasPendingPlayback => _pendingFiles is not null || _recheckEnd || _advancePending
+        || (_wasPlaying && Player.CacheInfo.PlayingFromCache);
+
+    internal string Pause()
+    {
+        bool cancelling = _pendingFiles is not null || _recheckEnd;
+        CancelPendingFiles();
+        if (Player.IsPlaying)
+            Player.Pause();
+        _wasPlaying = false;
+        _advancePending = false;
+        return cancelling ? "File selection cancelled." : "Paused.";
+    }
+
     public string TogglePlay()
     {
-        CancelPendingFiles();
         if (PlaybackRequested)
-        {
-            if (Player.IsPlaying)
-                Player.Pause();
-            _wasPlaying = false;
-            // A pause while auto-advance waits for an export holds: the next
-            // song used to start by itself the moment the export finished.
-            _advancePending = false;
-            return "Paused.";
-        }
+            return Pause();
+        CancelPendingFiles();
 
         if (AtExtensionBoundary)
         {
@@ -379,21 +383,27 @@ internal sealed partial class PlayerSession : IDisposable
             return "Waiting for the longer PCM cache.";
         }
         StartPlayback();
-        if (_reopened && CurrentFile is string file)
-        {
-            // Opening at startup is passive. Only the first successful Play
-            // counts as a new choice, not every later pause and resume.
-            _reopened = false;
-            Library.Played(CurrentTune(file));
-            NoteSubtune();
-            return WithSaveWarning("Playing.", TrySaveConfig());
-        }
+        if (_recordOnPlay && CurrentFile is string file)
+            return WithSaveWarning("Playing.", RecordSelection(file));
         return "Playing.";
+    }
+
+    private string? RecordSelection(string path)
+    {
+        _recordOnPlay = false;
+        Library.Played(CurrentTune(path));
+        Config.LastSidFile = path;
+        Config.LastDirectory = _lastDirectory;
+        Config.LastSubtune = Player.CurrentInfo.CurrentSong;
+        Config.ResumeSelected = true;
+        return TrySaveConfig();
     }
 
     public string Stop()
     {
         Player.Stop();
+        // The next explicit start is a new choice. Pause leaves this alone.
+        _recordOnPlay = true;
         // Stop rewinds both caches to A. A pending switch must not undo
         // that choice at the next poll, even if B finishes in the meantime.
         ResetTransport(keepComparison: true);
@@ -460,7 +470,7 @@ internal sealed partial class PlayerSession : IDisposable
     /// </summary>
     public string StepFile(int delta)
     {
-        if (delta > 0 && _pendingFiles is { Playlist: null } draw)
+        if (_pendingFiles is { Playlist: null } draw && draw.GoingBack == (delta < 0))
             return OpenNext(draw);
         CancelPendingFiles(reconsiderEnd: true);
         string? anchor = _lastAttempted ?? CurrentFile;
@@ -479,23 +489,7 @@ internal sealed partial class PlayerSession : IDisposable
         if (delta > 0)
             return OpenNext(new PendingFiles(_queue.CandidatesAfter(CurrentFile ?? anchor)));
 
-        int skipped = 0;
-
-        while (_queue.TakePrevious() is string previous)
-        {
-            if (CurrentFile is string file && Paths.SameFile(previous, file))
-                continue;
-            try
-            {
-                LoadOutcome loaded = Load(previous, goingBack: true);
-                return Compose(SkippedNote(skipped), DescribeLoad(loaded));
-            }
-            catch (Exception ex) when (ex is InvalidOperationException or InvalidDataException or IOException or UnauthorizedAccessException)
-            {
-                skipped++;
-            }
-        }
-        return Compose(SkippedNote(skipped), "There is no earlier tune to go back to.");
+        return OpenNext(new PendingFiles(_queue.Previous(CurrentFile), goingBack: true));
     }
 
     /// <summary>The tunes dropped together or picked from a list, in order; empty while the folder is what plays.</summary>
@@ -545,14 +539,22 @@ internal sealed partial class PlayerSession : IDisposable
     public string ToggleFavourite() => CurrentFile is string file ? ToggleFavourite(CurrentTune(file)) : "Load a SID first.";
 
     /// <summary>Marks any tune, without loading it.</summary>
-    public string ToggleFavourite(string file)
+    public string ToggleFavourite(string file) => ToggleFavourite(LibraryEntryFor(file));
+
+    public string SetFavourite(string file, bool desired) =>
+        FavouriteStatus(file, Library.SetFavourite(LibraryEntryFor(file), desired));
+
+    private static LibraryTune LibraryEntryFor(string file)
     {
         FoundTune header = TuneIndex.ReadHeader(file, file, new byte[TuneIndex.HeaderLength]);
-        return ToggleFavourite(new LibraryTune(Path.GetFullPath(file), header.Title, header.Author));
+        return new LibraryTune(Path.GetFullPath(file), header.Title, header.Author);
     }
 
     private string ToggleFavourite(LibraryTune tune) =>
-        $"{Path.GetFileName(tune.Path)} is {(Library.ToggleFavourite(tune) ? "a favourite now" : "no longer a favourite")}.";
+        FavouriteStatus(tune.Path, Library.ToggleFavourite(tune));
+
+    private static string FavouriteStatus(string file, bool marked) =>
+        $"{Path.GetFileName(file)} is {(marked ? "a favourite now" : "no longer a favourite")}.";
 
     private HvscSearch? _search;
 
@@ -709,11 +711,7 @@ internal sealed partial class PlayerSession : IDisposable
             return null;
 
         if (Player.CacheInfo is { PlayingFromCache: true } stoppedCache)
-        {
-            if (Player.CurrentTime < stoppedCache.Total)
-                return $"Paused at {TimeFormat.Position(Player.CurrentTime, stoppedCache.Total)}. Space continues from here.";
-            return $"Reached the end of the PCM cache at {TimeFormat.Duration(Player.CurrentTime)}. Space plays it again.";
-        }
+            return StoppedCacheMessage(stoppedCache);
 
         // Live playback never ends by itself. The render thread stops it only when
         // libsidplayfp fails, for example on a tune that runs into an illegal
@@ -789,7 +787,7 @@ internal sealed partial class PlayerSession : IDisposable
     {
         if (order == PlayOrders.ShuffleHvsc && HvscSongLengthsPath is null)
             return "There is no HVSC collection to shuffle: D downloads it, H picks its folder.";
-        CancelPendingFiles(reconsiderEnd: true);
+        InvalidateDraw();
         Config.PlayOrder = order;
         return WithSaveWarning(PlayOrders.Describe(order), TrySaveConfig());
     }
@@ -1004,7 +1002,7 @@ internal sealed partial class PlayerSession : IDisposable
     /// <summary>Takes the collection's databases into use and saves the root. Returns why it could not be saved, or null.</summary>
     private string? UseHvscRoot(string root, bool rebuildSearch = false)
     {
-        CancelPendingFiles(reconsiderEnd: true);
+        InvalidateDraw();
         _search?.Dispose();
         _search = null;
         HvscDatabaseIndex.Invalidate();
