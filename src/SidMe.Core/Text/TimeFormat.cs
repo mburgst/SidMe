@@ -8,6 +8,15 @@ public static class TimeFormat
     /// <summary>mm:ss.t, the playback clock.</summary>
     public static string ClockTenths(TimeSpan time) => $"{(int)time.TotalMinutes:00}:{time.Seconds:00}.{time.Milliseconds / 100:0}";
 
+    // Match the precision of the main clock in status lines, including a
+    // position of zero on a short sound effect.
+    internal static string Position(TimeSpan time, TimeSpan? length, bool wholeSeconds = false) =>
+        length is TimeSpan end && end > TimeSpan.Zero && end < TimeSpan.FromSeconds(1)
+            ? $"{Clock(time)}.{time.Milliseconds:000}"
+            : wholeSeconds ? Clock(time) : ClockTenths(time);
+
+    internal static string Duration(TimeSpan time) => Position(time, time);
+
     /// <summary>mm:ss, the PCM cache positions.</summary>
     public static string Clock(TimeSpan time) => $"{(int)time.TotalMinutes:00}:{time.Seconds:00}";
 

@@ -182,6 +182,40 @@ internal static class ConfigChecks
             return true;
         }, "both save orders keep other changes, the latest edit wins and a subtune never attaches to the other player's file");
 
+        r.Check("normalising a vanished tune cannot clear another player's newer resume point", () =>
+        {
+            string path = Path.Combine(env.Scratch, "moved-resume.json");
+            string newer = Path.Combine(env.Scratch, "new-resume.sid");
+            File.WriteAllBytes(newer, Fixtures.SilentPsid());
+            foreach (bool reverse in new[] { false, true })
+            {
+                string folder = Directory.CreateDirectory(Path.Combine(env.Scratch, $"former-{reverse}")).FullName;
+                string older = Path.Combine(folder, "old.sid");
+                File.WriteAllBytes(older, Fixtures.SilentPsid());
+                AppConfigStore.SaveTo(path, new() { LastSidFile = older, LastSubtune = 2 });
+                var a = AppConfigStore.LoadFrom(path).Config;
+                var b = AppConfigStore.LoadFrom(path).Config;
+                Directory.Move(folder, folder + "-moved");
+                a.Volume = .6f;
+                b.LastSidFile = newer;
+                b.LastSubtune = 1;
+                AppConfigStore.SaveTo(path, reverse ? a : b);
+                AppConfigStore.SaveTo(path, reverse ? b : a);
+                a.WindowWidth = 1100;
+                AppConfigStore.SaveTo(path, a);
+                var saved = AppConfigStore.LoadFrom(path).Config;
+                if (saved.LastSidFile != newer || saved.LastSubtune != 1 || saved.LastDirectory != env.Scratch
+                    || saved.Volume != .6f || saved.WindowWidth != 1100)
+                    return false;
+                // An explicit choice to clear the file must still clear its subtune.
+                b.LastSidFile = null;
+                AppConfigStore.SaveTo(path, b);
+                if (AppConfigStore.LoadFrom(path).Config is not { LastSidFile: null, LastSubtune: 0 })
+                    return false;
+            }
+            return true;
+        }, "moving the old folder is not a song selection in either save order, a deliberate clear still wins");
+
         r.Check("a chosen A/B profile is a single choice, including when a player chooses its previous B again", () =>
         {
             string path = Path.Combine(env.Scratch, "comparison-settings.json");
@@ -246,6 +280,37 @@ internal static class ConfigChecks
             }
             return true;
         }, "both save orders leave an empty root and folder order");
+
+        r.Check("merging a shuffle choice requires the same catalogue as starting a shuffle", () =>
+        {
+            string path = Path.Combine(env.Scratch, "missing-catalogue.json");
+            (string root, _) = Fixtures.ShortTuneCollection(env.Scratch, "merge-collection", ["Tune.sid"], 1, "0:01");
+            string empty = Directory.CreateDirectory(Path.Combine(env.Scratch, "no-catalogue")).FullName;
+            // A database beside the executable is also a supported source.
+            string expected = HvscCollection.ConfiguredDatabases(empty).SongLengthsPath is null
+                ? PlayOrders.Folder : PlayOrders.ShuffleHvsc;
+            foreach (bool reverse in new[] { false, true })
+            {
+                AppConfigStore.SaveTo(path, new() { HvscRootFolder = root });
+                var a = AppConfigStore.LoadFrom(path).Config;
+                var b = AppConfigStore.LoadFrom(path).Config;
+                a.HvscRootFolder = empty;
+                b.PlayOrder = PlayOrders.ShuffleHvsc;
+                AppConfigStore.SaveTo(path, reverse ? b : a);
+                if (reverse && AppConfigStore.LoadFrom(path).Config.PlayOrder != PlayOrders.ShuffleHvsc)
+                    return false;
+                AppConfigStore.SaveTo(path, reverse ? a : b);
+                var saved = AppConfigStore.LoadFrom(path).Config;
+                if (saved.PlayOrder != expected || saved.HvscRootFolder != empty)
+                    return false;
+            }
+            // Even a no-op save must notice a catalogue that went away.
+            AppConfigStore.SaveTo(path, new() { HvscRootFolder = root, PlayOrder = PlayOrders.ShuffleHvsc });
+            var replay = AppConfigStore.LoadFrom(path).Config;
+            File.Move(Path.Combine(root, "DOCUMENTS", "Songlengths.md5"), Path.Combine(root, "moved.md5"));
+            AppConfigStore.SaveTo(path, replay);
+            return AppConfigStore.LoadFrom(path).Config.PlayOrder == expected;
+        }, "both save orders and an unchanged save respect the available Songlengths database");
 
         r.Check("an externally removed playback group stays reset apart from a new setting", () =>
         {

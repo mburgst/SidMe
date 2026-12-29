@@ -104,6 +104,7 @@ namespace sidfp::detail
         /// blocks. Caller holds mutex_. <paramref name="reserve"/> is how many samples a
         /// render that is still running must be ahead.
         int switchTo(PcmCache& target, float ownGain, float otherGain, bool fade, uint64_t reserve, const char* name);
+        void switchAtBoundary();
 
         /// The change itself, by the device callback or, with the device standing still,
         /// by the caller.
@@ -122,6 +123,9 @@ namespace sidfp::detail
         /// Reopens an output device that plays in slow motion or not at all; for the render
         /// thread, with mutex_ not held.
         void watchDevice();
+
+        /// Prepare the live source before starting or switching to it.
+        int primeLive();
 
         /// Renders one live chunk. Must be called with mutex_ held. On failure the
         /// reason has been written to error.
@@ -195,6 +199,9 @@ namespace sidfp::detail
         std::thread pcmThread_;
         std::atomic<bool> pcmThreadRun_{false};
         std::atomic<uint64_t> underrunCount_{0};
+        std::atomic<uint32_t> pcmWaits_{0};
+        std::atomic<uint32_t> pcmUnderruns_{0};
+        std::atomic<uint32_t> pcmEnds_{0};
         // Raised when playback runs out on its own. The device callback must never
         // call ma_device_stop itself; miniaudio documents that as a deadlock.
         std::atomic<bool> endOfStream_{false};
@@ -243,7 +250,7 @@ namespace sidfp::detail
         // to whoever holds it: the caller while None, the callback once it is Taken.
         enum class SwitchState { None, Asked, Taken };
         std::atomic<SwitchState> switchState_{SwitchState::None};
-        PcmCache* switchTarget_ = nullptr;
+        PcmCache* switchTarget_ = nullptr; // null selects the primed live engine
         float switchOwnGain_ = 1.0f;
         float switchOtherGain_ = 1.0f;
         bool switchFade_ = false;

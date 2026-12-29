@@ -69,7 +69,7 @@ internal sealed class SessionDriver(PlayerSession session, StatusLine status) : 
         bool ran = false;
         while (_pressed.TryDequeue(out MediaCommand command))
         {
-            bool playing = session.Player.IsPlaying;
+            bool playing = session.PlaybackRequested;
             if (command == MediaCommand.Play && playing || command == MediaCommand.Pause && !playing)
                 continue;
             // Stop also rewinds a paused tune and leaves cache playback.
@@ -93,7 +93,7 @@ internal sealed class SessionDriver(PlayerSession session, StatusLine status) : 
         if (_media is null)
             return;
         SidTuneInfo info = session.Player.CurrentInfo;
-        NowPlaying now = !session.HasTune ? NowPlaying.Nothing : new NowPlaying(true, session.Player.IsPlaying,
+        NowPlaying now = !session.HasTune ? NowPlaying.Nothing : new NowPlaying(true, session.PlaybackRequested,
             Known(info.Title) ?? Path.GetFileNameWithoutExtension(session.CurrentFile) ?? "SidMe",
             Known(info.Author) ?? string.Empty, session.CurrentSongLength ?? TimeSpan.Zero);
         if (now != _shown)

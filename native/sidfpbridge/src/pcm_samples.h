@@ -61,7 +61,20 @@ namespace sidfp::detail
         bool empty() const noexcept { return size_ == 0; }
         size_t size() const noexcept { return size_; }
 
-        /// Sample storage allocated so far, excluding the directory itself.
+        /// Adopt the first target_ samples from a complete, longer mix.
+        /// Prepare this (empty) directory before taking the callback lock.
+        /// Free the old directory and surplus blocks after releasing it.
+        void takePrefix(PcmSamples& longer) noexcept
+        {
+            assert(empty() && target_ < longer.size());
+            for (size_t i = 0; i < blocks_.size(); ++i)
+                blocks_[i].swap(longer.blocks_[i]);
+            size_ = staged_ = target_;
+            longer.size_ = longer.staged_ = 0;
+        }
+
+        /// Usable sample storage allocated so far, excluding the directory and
+        /// any unused tail of the last block after shortening a complete mix.
         size_t capacity() const noexcept
         {
             size_t allocated = 0;

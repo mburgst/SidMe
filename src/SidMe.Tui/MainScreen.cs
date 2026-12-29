@@ -167,7 +167,7 @@ internal sealed class MainScreen
 
         SidPlayer player = session.Player;
         TimeSpan currentTime = player.CurrentTime;
-        bool playing = player.IsPlaying;
+        bool playing = session.PlaybackRequested;
 
         if (playing != _playingDrawn)
         {
@@ -386,7 +386,7 @@ internal sealed class MainScreen
             bool hasTune = player.HasTune;
             return new Snapshot(
                 hasTune,
-                player.IsPlaying,
+                session.PlaybackRequested,
                 hasTune ? player.CurrentTime : TimeSpan.Zero,
                 player.AudioDebug,
                 player.Settings,

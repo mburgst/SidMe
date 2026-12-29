@@ -86,18 +86,38 @@ internal sealed partial class PlayerSession
     private static string WithPrerenderNote(string status, string? prerenderFailure) =>
         prerenderFailure is null ? status : $"{status} PCM cache not started: {prerenderFailure}";
 
+    // At an old cache boundary the device can already be idle. An explicit
+    // pause must still be able to withdraw the request to carry on.
+    public bool PlaybackRequested => Player.IsPlaying || WaitingForExtension;
+    private bool WaitingForExtension => _wasPlaying && AtExtensionBoundary;
+    private bool AtExtensionBoundary => _resizeAfterExport && HasTune
+        && Player.CacheInfo is { PlayingFromCache: true } cache
+        && cache.Position == cache.Total && cache.Total < CacheFiles.TargetLength(Hvsc, Player.CurrentInfo);
+
     // A different collection can supply a different length for the same
     // external SID. Let an existing WAV finish against its original length.
-    private void RefreshRenderLength()
+    private void RefreshRenderLength(bool held = false)
     {
         if (ExportInProgress is not null)
         {
             _resizeAfterExport = true;
             return;
         }
-        if (TryStartPrerender().Failure is string error)
+        if (RestartMix(held) is string error)
             throw new InvalidOperationException($"PCM cache not started: {error}");
+    }
+
+    private string? RestartMix(bool held = false)
+    {
+        AudioCacheInfo? old = _resizeAfterExport && _wasPlaying ? Player.CacheInfo : null;
+        string? failure = TryStartPrerender().Failure;
         RestartComparison();
+        // Check the cursor after the switch, so reaching the old boundary
+        // between reading the cache and starting its replacement is safe too.
+        if (failure is null && old is { PlayingFromCache: true } && !Player.IsPlaying
+            && (held || Player.CurrentTime == old.Total) && Player.CurrentTime < Player.CacheInfo.Total)
+            StartPlayback();
+        return failure;
     }
 
     private string? FinishDeferredResize()
@@ -116,6 +136,15 @@ internal sealed partial class PlayerSession
         if (_resizeAfterExport && ExportInProgress is string writing)
             return $"Still writing {writing}. The new song length takes effect afterwards.";
 
+        // A new export belongs to the current file, even if a shuffle or a
+        // drop yielded between batches. Let auto-advance wait for the export.
+        if (_pendingFiles?.Ended is not null)
+        {
+            _endHandled = false;
+            _advancePending = true;
+        }
+        CancelPendingFiles();
+        FinishDeferredResize();
         TimeSpan targetLength = CacheFiles.TargetLength(Hvsc, Player.CurrentInfo);
         string folder = CacheFiles.DefaultFolder;
         Directory.CreateDirectory(folder);
@@ -132,7 +161,7 @@ internal sealed partial class PlayerSession
         {
             return cache.Complete
                 ? $"Writing the PCM cache to {wavPath}"
-                : $"Rendering {TimeFormat.ClockTenths(cache.Total)} to {wavPath}";
+                : $"Rendering {TimeFormat.Duration(cache.Total)} to {wavPath}";
         }
 
         // Finished before this could look: a tiny tune, or a write that failed at once.
@@ -147,12 +176,18 @@ internal sealed partial class PlayerSession
         AudioCacheInfo cache = Player.CacheInfo;
         if (cache.PlayingFromCache)
         {
+            bool resume = WaitingForExtension;
             Player.SetCachePlayback(false);
+            if (resume && !Player.IsPlaying)
+                StartPlayback();
+            // M can arrive just after the last PCM block and before Poll.
+            // That natural end must not be reported as a live engine error.
+            SyncPlaybackState();
             CancelPendingSwitch();
             // The live engine stands still while the cache plays and cannot seek,
             // so it carries on from where it was when the cache took over. Say so,
             // or the jump sounds like a fault.
-            return $"Playback source: live SID emulation, resuming at {TimeFormat.ClockTenths(Player.CurrentTime)}.";
+            return $"Playback source: live SID emulation, resuming at {TimeFormat.Position(Player.CurrentTime, CurrentSongLength)}.";
         }
 
         if (RestartIdlePrerender(cache, needed: null) is string restarted)
@@ -183,7 +218,7 @@ internal sealed partial class PlayerSession
             return ex.Message;
         }
 
-        return $"Playback source: PCM cache at {TimeFormat.ClockTenths(Player.CacheInfo.Position)}. Use ←/→ to seek.";
+        return $"Playback source: PCM cache at {TimeFormat.Position(Player.CacheInfo.Position, cache.Total)}. Use ←/→ to seek.";
     }
 
     /// <summary>The file a WAV export is being written to, or null when none is.</summary>
@@ -217,6 +252,11 @@ internal sealed partial class PlayerSession
     /// <summary>X ends a comparison first, then a download, then an export or the automatic render.</summary>
     public string CancelRender()
     {
+        if (_pendingFiles is not null)
+        {
+            CancelPendingFiles();
+            return "File selection cancelled.";
+        }
         if (Compared is not null)
             return EndCompare();
         if (!HvscDownload.Running)
@@ -233,16 +273,15 @@ internal sealed partial class PlayerSession
         if (!Player.CacheInfo.Rendering)
             return "No PCM cache render is running.";
 
-        bool pending = _resizeAfterExport;
-        RenderChanged();
         bool held = Player.CancelAndCheckForPause();
-        if (held)
-            SyncPlaybackState();
-        if (pending)
+        if (_resizeAfterExport)
         {
-            RefreshRenderLength();
+            RefreshRenderLength(held);
             return "WAV export cancelled. Rendering the new song length.";
         }
+        RenderChanged();
+        if (held)
+            SyncPlaybackState();
         if (Player.CacheInfo.Complete)
             return "PCM cache ready. The export has stopped.";
         if (held)
@@ -260,6 +299,7 @@ internal sealed partial class PlayerSession
     /// <summary>Seeks the PCM cache by <paramref name="delta"/> from the position heard.</summary>
     public string Seek(TimeSpan delta)
     {
+        CancelPendingFiles();
         AudioCacheInfo cache = Player.CacheInfo;
 
         // Offset from where the user is actually listening. cache.Position only
@@ -280,9 +320,10 @@ internal sealed partial class PlayerSession
         {
             if (cache.RenderedSamples == 0 || (delta > TimeSpan.Zero && cache.Rendered <= current))
                 return cache.Rendering ? "Still rendering. Try again in a moment."
-                    : $"The PCM cache ends at {TimeFormat.ClockTenths(cache.Rendered)}. Staying live.";
+                    : $"The PCM cache ends at {TimeFormat.Duration(cache.Rendered)}. Staying live.";
         }
 
+        bool resume = WaitingForExtension;
         // Positioned before switching, so the first buffer comes from the target.
         // No Play() afterwards. A running device switches to the cache by itself,
         // and play() rewinds a cache that is at its end, so a seek that reached the
@@ -292,12 +333,14 @@ internal sealed partial class PlayerSession
         AudioCacheInfo after = Player.CacheInfo;
         TimeSpan reached = after.Position;
         Player.SetCachePlayback(true);
+        if (resume && reached < after.Total)
+            StartPlayback();
 
         bool catchingUp = _compared is not null && Player.CompareInfo is { HeardOther: true } other
             ? other.Rendering && reached > other.Rendered
             : after.Rendering && reached > after.Rendered;
         if (catchingUp)
-            return $"Seeked PCM cache to {TimeFormat.ClockTenths(reached)}. The new mix is still rendering.";
-        return $"Seeked PCM cache to {TimeFormat.ClockTenths(reached)}.";
+            return $"Seeked PCM cache to {TimeFormat.Position(reached, after.Total)}. The new mix is still rendering.";
+        return $"Seeked PCM cache to {TimeFormat.Position(reached, after.Total)}.";
     }
 }

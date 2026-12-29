@@ -24,6 +24,7 @@ namespace sidfp::detail
 
     /// Clamps every field into the range libsidplayfp accepts.
     SidFpSettings normalizeSettings(SidFpSettings settings);
+    bool sameSettings(const SidFpSettings& a, const SidFpSettings& b);
 
     /// A fresh SIDLite or ReSIDfp builder for settings.emulationEngine, with the
     /// ReSIDfp filter and DAC tunables applied when it is ReSIDfp.

@@ -163,7 +163,7 @@ U          voices: mute them or play one alone (in the window: all on again)
 M          toggle playback source between live emulation and the PCM cache
 ←/→        seek 5 s within the PCM cache, rendering it again if it was cancelled
 ↑/↓        seek 30 s within the PCM cache
-X          end A/B first, otherwise cancel an HVSC download, then a WAV export or cache render
+X          cancel a pending file selection, end A/B, or cancel a download, WAV or PCM render
 I          HVSC info screen (STIL text, song lengths) for the loaded tune
 H          pick the HVSC root folder
 D          download the HVSC, or update the collection to the current release
@@ -192,11 +192,15 @@ The window and terminal can share the same settings. Each saves only the
 values it has changed, keeping the tune and subtune together. If both change
 the same value, the last change saved wins. A settings file that becomes
 unreadable or invalid while the player is open is left untouched.
-If saving fails on exit, you can retry, keep the player open or quit anyway.
+If a temporary error prevents saving on exit, you can retry, keep the player
+open or quit anyway. A session that started with protected settings cannot
+write them. Restart the player after repairing the file.
 The last profile selected for B is saved as a whole. Applying unchanged
 settings keeps the playback position, comparison and any running WAV export.
 SIDLite ignores ReSIDfp-only options in a comparison. Edits to those
-options are saved for the next switch to ReSIDfp.
+options are saved for the next switch to ReSIDfp, even when keeping B during
+a SIDLite comparison. A third SID address that duplicates the tune's own
+second SID can be saved for later tunes without interrupting playback.
 
 The browser has two views, and each remembers its folder: Files shows any folder
 of the computer, HVSC the collection from its root down. `G` changes over. Both
@@ -286,6 +290,10 @@ again with `H` or the folder picker. The next search rebuilds its index.
 Switching or clearing the collection releases the previous search. A download
 that finishes later leaves your newer choice in place. If the new collection
 changes the song length, both A and B update after any WAV export finishes.
+If playback reaches the old end first, it continues into the longer version
+unless you pause, stop or select a different tune. A shorter version can
+reuse the beginning of a finished PCM cache. The search checks that STIL
+comments belong to the same catalogue as the song lengths.
 
 Technical words ask about the file, alone or beside others:
 
@@ -352,10 +360,12 @@ Choosing another favourite in the same list keeps the current shuffle round.
 If all other playable tunes in a small HVSC are in the recent history,
 shuffle can play the least recently heard one again. Removing the collection
 while shuffling HVSC switches to folder order.
-A rejected drop leaves the playlist, browser view and filter intact.
-During shuffle, PgDn can skip a broken file in the same draw. Dropping
-a folder tries the next tune if the first is unreadable. Picking a title
-in a filtered playlist restores the whole playlist in its original order.
+A failed manual selection leaves the current playlist and navigation intact.
+When a drop, shuffle or automatic advance encounters many damaged files,
+the player checks up to 20 candidates per pass and continues where it left
+off. Press `X` to cancel the selection. Picking a title in a filtered playlist
+restores the whole playlist in its original order. Unfinished subtune
+numbers and slider gestures expire when the song changes.
 The window and terminal pick up favourites saved by the other player.
 
 Messages appear on the status line above the key hints. A window of 21 rows or
@@ -364,8 +374,9 @@ more gives the status two lines, so a long message wraps instead of being cut of
 `M` switches to the PCM cache at the very sample being played: the device
 callback makes the switch between two blocks, and the cache holds the same
 samples as the live stream, so nothing repeats or drops. Going back to live
-emulation resumes where the live engine was when the cache took over, because the
-emulator cannot seek; the status line says where that is.
+emulation resumes where the live engine was when the cache took over. The
+player fills the live buffer before switching back. The status line names
+the position because the emulator cannot seek.
 
 The PCM cache grows in blocks of up to 128 KiB as rendering progresses.
 After cancelling an unfinished render, seek beyond its current end or request
@@ -375,7 +386,10 @@ ending the comparison waits for A to reach the same position. Choosing a new
 draft for B also waits for A before replacing the mix you are hearing.
 Switching back to live with `M` cancels any pending A/B handover.
 You can still use `E` to return to the comparison. Requesting the same
-PCM render again leaves any attached WAV export running.
+PCM render again leaves any attached WAV export running. A second request
+for a different WAV destination on that same job is rejected while the
+original file is being written. If writing fails, the finished PCM cache
+remains playable and its status also shows the WAV failure.
 
 WAV exports use the song length down to milliseconds, with whole sample
 frames and a maximum of one hour. The filename keeps up to 64 UTF-16 units
@@ -412,10 +426,10 @@ Do not redistribute Commodore ROMs unless you have the rights to do so.
 
 ## Building
 
-SidMe 1.5.6 uses bridge ABI 16. Rebuild the native bridge before the
-.NET projects. The audio diagnostics now include the longest live render
-and the longest gap between device callbacks during playback, in microseconds.
-The native build scripts run the PCM block and WAV cancellation checks via CTest.
+SidMe 1.5.7 uses bridge ABI 17. Rebuild the native bridge before the
+.NET projects. The audio diagnostics count live underruns, PCM underruns,
+callbacks waiting for a seek and normal PCM endings separately.
+The native build scripts run the PCM, live buffer and WAV checks via CTest.
 
 Everywhere: the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0),
 git, cmake, ninja, a C++ compiler, pkg-config, the autotools and `xa65`, which
@@ -558,7 +572,7 @@ checks `Avalonia.Headless`.
 
 ## Notes
 
-- The realtime audio callback stays native. In live mode it does no locking, allocation or emulation: a render thread fills a lock-free ring buffer and the callback only copies out of it, so a UI frame can never stall the audio device. In PCM-cache mode it copies from the prerendered buffer under the cache's mutex, which the UI and the render worker only ever hold briefly. Underruns are counted in live mode and shown on the debug line. Once the device has about half a second in hand, the render thread pauses between chunks, so the debug line, which shares its lock, keeps updating while it refills the buffer after a load. The clock never takes the render thread's lock: in live mode it reads, with no lock at all, the count of samples the device has taken from the ring, and in cache mode it reads the cache's cursor under the cache's mutex, one of those brief holds.
+- The realtime audio callback stays native. In live mode it copies samples from a lock-free ring buffer. The render thread fills the buffer and yields between chunks once the device has enough samples in reserve. The live clock counts samples consumed by the device. In PCM mode the callback copies from the prerendered cache and reads its cursor under the cache mutex. Playback does not require the callback to run the emulator.
 - If no audio device can be opened, miniaudio's null backend plays silently in real time, and the Audio row says so; otherwise it names the backend in use (WASAPI, PulseAudio, ALSA, ...). Every start of playback tries the real backends again, and a device that fails to start, for example after the Windows Audio service or the PulseAudio or PipeWire server restarted, is reopened and started once more.
 - When live emulation fails, for example on a tune that runs into an illegal opcode, the audio already rendered plays out first, and the status line then says what failed instead of showing a silent pause.
 - Loading a file libsidplayfp cannot read leaves the tune that is playing loaded and playing, with its PCM cache. Only a file that parses but then fails to start in the engine unloads it.

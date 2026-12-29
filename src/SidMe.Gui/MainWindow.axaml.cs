@@ -105,7 +105,10 @@ internal sealed partial class MainWindow : Window
 
         _timer.Tick += (_, _) =>
         {
+            long drops = player.Session.DropGeneration;
             player.Tick();
+            if (player.Session.DropGeneration != drops)
+                ShowDroppedFiles();
             if (DetailTabs.SelectedIndex == SheetPage)
                 player.RefreshSheet();
         };
@@ -456,11 +459,16 @@ internal sealed partial class MainWindow : Window
     {
         if (paths.Count == 0 || !_player.PlayDropped(paths))
             return;
+        ShowDroppedFiles();
+    }
+
+    private void ShowDroppedFiles()
+    {
         LibraryTabs.SelectedIndex = 0;
         if (_player.Session.Playlist.Count > 0)
             _player.Library.ShowPlaylist(_player.Session.Playlist);
         else
-            _player.Library.Open(paths.Count == 1 && Directory.Exists(paths[0]) ? paths[0] : _player.Session.SidBrowserStart);
+            _player.Library.Open(_player.Session.SidBrowserStart);
     }
 
     // ---- buttons -----------------------------------------------------------
@@ -530,7 +538,7 @@ internal sealed partial class MainWindow : Window
                 QuitFile.Text = failure;
                 if (wav is not null)
                     QuitFile.Text = $"Closing SidMe now discards {wav}. {failure}".TrimEnd();
-                RetrySave.IsVisible = failure is not null;
+                RetrySave.IsVisible = failure is not null && _player.Session.ConfigWritable;
                 QuitAnyway.Content = failure is null ? "Discard it and quit" : "Quit anyway";
                 QuitQuestion.IsVisible = true;
                 KeepRunning.Focus();

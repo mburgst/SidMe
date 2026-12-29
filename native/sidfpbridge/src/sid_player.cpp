@@ -133,8 +133,8 @@ namespace sidfp::detail
         // From here on the old tune is replaced, and a failure leaves none loaded.
         // The device stops first: clearing the cache switches the source back to
         // the live ring, and a callback in between played its stale audio.
-        stopDevice();
         const CallerLock guard(*this);
+        stopDevice();
         clearCaches();
 
         resetRuntimeState();
@@ -238,6 +238,22 @@ namespace sidfp::detail
         return 0;
     }
 
+    int SidFpPlayer::primeLive()
+    {
+        // After a CPU halt only samples already in the ring are usable.
+        // Another play(cycles) can otherwise emit frozen SID registers.
+        if (liveExhausted_.load(std::memory_order_acquire))
+            return pcmRing_.available() != 0 ? 0
+                : fail("Live playback stopped after an emulation error. Press S to start the tune again.", -32);
+
+        if (pcmRing_.prime(PcmPrimeSamples, [this](auto& chunk) { return renderLive(chunk, liveError_); }))
+            return 0;
+
+        liveExhausted_.store(true, std::memory_order_release);
+        lastError_.set(liveError_);
+        return -32;
+    }
+
     int SidFpPlayer::play()
     {
         {
@@ -255,7 +271,7 @@ namespace sidfp::detail
                 if (resume != 0)
                 {
                     CacheRenderJob job = makeRenderJob();
-                    if (!setRenderLength(job, resume) || !cache_.start(std::move(job)))
+                    if (!setRenderLength(job, resume) || cache_.start(std::move(job)) != PcmCache::Start::Ready)
                         return fail("Could not resume the PCM cache render.", -85);
                 }
                 else if (!heard->hasSamples() && !heard->extent().growing)
@@ -266,42 +282,8 @@ namespace sidfp::detail
                 // Start it over instead, as the live engine does after S.
                 heard->rewindIfFinished();
             }
-            else if (liveExhausted_.load(std::memory_order_acquire))
-            {
-                // Live rendering failed earlier. Play out what is still buffered,
-                // but never prime again: after a halt the emulated CPU is never
-                // rescheduled, so a new render would succeed and play frozen SID
-                // registers as though the tune were still going.
-                if (pcmRing_.available() == 0)
-                    return fail("Live playback stopped after an emulation error. Press S to start the tune again.", -32);
-            }
-            else
-            {
-                // Prime the ring synchronously before the device starts. One chunk
-                // is only about 20 ms and the first few callbacks drained it before
-                // the render thread had woken, which showed up as startup
-                // underruns. Fill to PcmPrimeSamples instead.
-                //
-                // This is also where a dead engine is caught: if libsidplayfp is
-                // not producing PCM, play() fails here rather than reporting
-                // Playing while the device emits silence.
-                std::vector<int16_t> primer;
-                while (pcmRing_.available() < PcmPrimeSamples)
-                {
-                    if (!renderLive(primer, liveError_))
-                    {
-                        // The rule the render thread follows on a failure: what was
-                        // primed may still play, but this engine renders nothing more
-                        // until it is reset or reloaded. Without it the next Space
-                        // primed again, and a halted CPU then "rendered" fine.
-                        liveExhausted_.store(true, std::memory_order_release);
-                        lastError_.set(liveError_);
-                        return -32;
-                    }
-                    if (pcmRing_.write(primer.data(), primer.size()) < primer.size())
-                        break;
-                }
-            }
+            else if (const int result = primeLive(); result < 0)
+                return result;
 
             playing_.store(true, std::memory_order_release);
         }
@@ -319,14 +301,15 @@ namespace sidfp::detail
 
     int SidFpPlayer::pause()
     {
+        const CallerLock guard(*this);
         stopDevice();
         return 0;
     }
 
     int SidFpPlayer::stop()
     {
-        stopDevice();
         const CallerLock guard(*this);
+        stopDevice();
         clearQueue();
         for (PcmCache* cache : {&cache_, &other_})
         {
@@ -418,13 +401,15 @@ namespace sidfp::detail
         if (source == nullptr)
             return fail("SidFpSettings source was null.", -71);
 
-        // Restarting is the caller's, as after a subtune change. Done here, a
-        // restart that failed read as settings that had failed, though they were
-        // in force, and the app saved and prerendered nothing.
-        stopDevice();
         const CallerLock guard(*this);
+        const auto normalized = normalizeSettings(*source);
+        if (sameSettings(settings_, normalized))
+            return 0; // keep the current position, both mixes and any export
+
+        // Restarting is the caller's, as after a subtune change.
+        stopDevice();
         clearCaches();
-        settings_ = normalizeSettings(*source);
+        settings_ = normalized;
         clearQueue();
 
         if (tune_ && tuneLoaded_)
@@ -464,7 +449,10 @@ namespace sidfp::detail
         if (!setRenderLength(job, targetMs))
             return fail("Invalid PCM cache target length.", -81);
 
-        if (!cache_.start(std::move(job)))
+        const auto started = cache_.start(std::move(job));
+        if (started == PcmCache::Start::ExportBusy)
+            return fail("Another WAV destination is already being written. Wait for it or cancel the export first.", -89);
+        if (started != PcmCache::Start::Ready)
             return fail("Could not start the PCM cache render thread.", -85);
 
         lastError_.clear();
@@ -510,6 +498,7 @@ namespace sidfp::detail
 
     int SidFpPlayer::cancelCache()
     {
+        const CallerLock guard(*this);
         // An ordinary partial render still plays to the end of its prefix.
         // A cancelled voice change outside that prefix instead holds the
         // cursor until Play resumes it. Never jump back to live or stop B.
@@ -547,12 +536,36 @@ namespace sidfp::detail
 
     int SidFpPlayer::setCachePlayback(int enabled)
     {
+        const CallerLock guard(*this);
         if (enabled == 0)
-            other_.setPlayback(false);
+        {
+            if (heardCache() == nullptr)
+                return 0;
+
+            // The producer sleeps during cache playback. Keep that source
+            // selected until the live ring has enough samples for the first
+            // device blocks. A failed prime leaves the cache playing. While
+            // paused, Play will prime before it starts the device instead.
+            const bool wasPlaying = playing_.load(std::memory_order_acquire);
+            if (wasPlaying)
+            {
+                if (const int result = primeLive(); result < 0)
+                    return result;
+            }
+            switchTarget_ = nullptr;
+            switchAtBoundary();
+
+            // A short cache may have ended while we were priming. The device
+            // is still open: the producer can only consume its stop request
+            // under our lock. Respect a pause or an end *before* M was pressed.
+            if (wasPlaying && endOfStream_.exchange(false, std::memory_order_acq_rel))
+                playing_.store(true, std::memory_order_release);
+            return 0;
+        }
         else if (other_.playbackActive())
             return 0;   // already from a cache, the one with the other settings
 
-        if (!cache_.setPlayback(enabled != 0))
+        if (!cache_.setPlayback(true))
             return fail("PCM cache is empty. Start cache rendering first.", -84);
 
         return 0;
@@ -612,7 +625,12 @@ namespace sidfp::detail
         switchOwnGain_ = ownGain;
         switchOtherGain_ = otherGain;
         switchFade_ = fade;
+        switchAtBoundary();
+        return 0;
+    }
 
+    void SidFpPlayer::switchAtBoundary()
+    {
         if (playing_.load(std::memory_order_acquire))
         {
             // The device callback switches at a block boundary, so the first sample
@@ -624,7 +642,8 @@ namespace sidfp::detail
             // resolution each of those can last 15.6 ms, which made a stalled
             // device hold the UI for about four seconds.
             const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
-            while (switchState_.load(std::memory_order_acquire) == SwitchState::Asked && std::chrono::steady_clock::now() < deadline)
+            while (switchState_.load(std::memory_order_acquire) == SwitchState::Asked
+                && playing_.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < deadline)
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
 
             // None only once the switch is complete: anything read after this
@@ -634,19 +653,25 @@ namespace sidfp::detail
             {
                 while (switchState_.load(std::memory_order_acquire) != SwitchState::None)
                     std::this_thread::yield();
-                return 0;
+                return;
             }
             // No callback for a quarter of a second: the device has stalled, and
             // there is nothing being heard to stay in step with.
         }
 
         performSwitch();
-        return 0;
     }
 
     void SidFpPlayer::performSwitch()
     {
         PcmCache* from = heardCache();
+        if (!switchTarget_)
+        {
+            fadeLeft_.store(0, std::memory_order_release);
+            if (from != nullptr)
+                from->setPlayback(false);
+            return;
+        }
         const uint64_t position = heardPosition();
 
         if (switchFade_ && playing_.load(std::memory_order_acquire))
@@ -692,7 +717,7 @@ namespace sidfp::detail
             return fail("Invalid PCM cache target length.", -81);
         if (other_.playbackActive() && !other_.canRemix(job))
             return fail("Select A before replacing the settings of B.", -103);
-        if (!other_.start(std::move(job)))
+        if (other_.start(std::move(job)) != PcmCache::Start::Ready)
             return fail("Could not start the PCM cache render thread.", -85);
 
         // A voice change restarts both renders without another selectCompared.
@@ -788,7 +813,10 @@ namespace sidfp::detail
         // Where the player's own render cannot go on, its live engine does, from
         // where it was left.
         if (other_.playbackActive() && selectCompared(false) < 0)
-            other_.setPlayback(false);
+        {
+            if (const int result = setCachePlayback(0); result < 0)
+                return result;
+        }
 
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
         while (playing_.load(std::memory_order_acquire) && fadeLeft_.load(std::memory_order_acquire) > 0
@@ -868,6 +896,9 @@ namespace sidfp::detail
         target->deviceRestarts = deviceRestarts_.load(std::memory_order_acquire);
         target->maxCallbackGapUs = maxCallbackGapUs_.load(std::memory_order_relaxed);
         target->maxLiveRenderUs = maxLiveRenderUs_;
+        target->pcmWaits = pcmWaits_.load(std::memory_order_relaxed);
+        target->pcmUnderruns = pcmUnderruns_.load(std::memory_order_relaxed);
+        target->pcmEnds = pcmEnds_.load(std::memory_order_relaxed);
         // While a live failure is playing out, or once it has, its reason is what
         // the debug line must show. It has its own slot because lastError_ is
         // cleared by the next successful call, and the prerender that follows
@@ -929,7 +960,15 @@ namespace sidfp::detail
 
         if (PcmCache* heard = heardCache())
         {
-            const size_t filled = heard->fill(out, requestedSamples, volume, playing_, endOfStream_);
+            const auto block = heard->fill(out, requestedSamples, volume, playing_, endOfStream_);
+            switch (block.status)
+            {
+                case PcmCache::Fill::Normal: break;
+                case PcmCache::Fill::Waiting: pcmWaits_.fetch_add(1, std::memory_order_relaxed); break;
+                case PcmCache::Fill::Underrun: pcmUnderruns_.fetch_add(1, std::memory_order_relaxed); break;
+                case PcmCache::Fill::End: pcmEnds_.fetch_add(1, std::memory_order_relaxed); break;
+            }
+            const size_t filled = block.samples;
             if (const size_t left = fadeLeft_.load(std::memory_order_acquire); left > 0)
             {
                 fadeFrom_->fadeOut(out, filled, fadePosition_, volume * fadeGain_, left, static_cast<size_t>(format_.msToSamples(SwitchFadeMs)));
@@ -1182,11 +1221,11 @@ namespace sidfp::detail
                 // Release the output device once playback has ended by itself.
                 // Without this it stayed in the started state forever, holding the
                 // stream open and, on Windows, the raised timer resolution.
-                if (endOfStream_.exchange(false, std::memory_order_acq_rel)
-                    && !playing_.load(std::memory_order_acquire))
+                if (endOfStream_.load(std::memory_order_acquire))
                 {
                     std::lock_guard<std::recursive_mutex> guard(mutex_);
-                    if (!playing_.load(std::memory_order_acquire))
+                    if (endOfStream_.exchange(false, std::memory_order_acq_rel)
+                        && !playing_.load(std::memory_order_acquire))
                         stopDevice();
                 }
             }
@@ -1373,6 +1412,7 @@ namespace sidfp::detail
     {
         playing_.store(false, std::memory_order_release);
         audio_.stop();
+        endOfStream_.store(false, std::memory_order_release);
         lastCallbackUs_.store(0, std::memory_order_relaxed);
 
         // The callback that would zero it on seeing playing_ false normally never
@@ -1400,6 +1440,9 @@ namespace sidfp::detail
         callbackCount_.store(0, std::memory_order_release);
         renderChunkCount_.store(0, std::memory_order_release);
         underrunCount_.store(0, std::memory_order_release);
+        pcmWaits_.store(0, std::memory_order_relaxed);
+        pcmUnderruns_.store(0, std::memory_order_relaxed);
+        pcmEnds_.store(0, std::memory_order_relaxed);
         lastPlayFrames_.store(0, std::memory_order_release);
         lastMixedSamples_.store(0, std::memory_order_release);
         lastBufferBytes_.store(0, std::memory_order_release);

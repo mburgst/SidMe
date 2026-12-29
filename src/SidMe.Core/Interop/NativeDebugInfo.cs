@@ -27,6 +27,10 @@ internal struct NativeDebugInfo
     // Appended in ABI 16.
     public uint MaxCallbackGapUs;
     public uint MaxLiveRenderUs;
+    // Appended in ABI 17.
+    public uint PcmWaits;
+    public uint PcmUnderruns;
+    public uint PcmEnds;
 
     public readonly AudioDebugInfo ToManaged() => new(
         CallbackCount,
@@ -45,5 +49,8 @@ internal struct NativeDebugInfo
     {
         MaxCallbackGapUs = MaxCallbackGapUs,
         MaxLiveRenderUs = MaxLiveRenderUs,
+        PcmWaits = PcmWaits,
+        PcmUnderruns = PcmUnderruns,
+        PcmEnds = PcmEnds,
     };
 }

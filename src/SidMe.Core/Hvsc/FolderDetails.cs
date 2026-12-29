@@ -66,10 +66,12 @@ internal static class FolderDetails
     private sealed record Metadata(string Folder, HvscCollection Collection, HvscPathMap<TimeSpan?[]>? Lengths, HvscPathMap<long>? Stil);
 
     /// <summary>Resolve each directory once and deliver results in the caller's order.</summary>
-    public static IEnumerable<IReadOnlyList<TuneDetails>> Read(IReadOnlyList<string> files, string? hvscRoot, CancellationToken cancel)
+    public static IEnumerable<IReadOnlyList<TuneDetails>> Read(IReadOnlyList<string> files, string? hvscRoot, CancellationToken cancel,
+        string? currentFile = null)
     {
         cancel.ThrowIfCancellationRequested();
         var folders = new Dictionary<string, Metadata?>(StringComparer.Ordinal);
+        var headers = new Dictionary<string, HvscPathMap<long>>(StringComparer.Ordinal);
         var options = new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = cancel };
         foreach (string[] batch in files.Chunk(BatchSize))
         {
@@ -82,7 +84,7 @@ internal static class FolderDetails
                 {
                     string directory = Path.GetDirectoryName(file) ?? string.Empty;
                     if (!folders.TryGetValue(directory, out data[i]) && File.Exists(file))
-                        data[i] = folders[directory] = Collection(file, hvscRoot, cancel);
+                        data[i] = folders[directory] = Collection(file, hvscRoot, headers, cancel);
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
                 {
@@ -91,12 +93,14 @@ internal static class FolderDetails
             }
 
             var details = new TuneDetails[batch.Length];
-            Parallel.For(0, batch.Length, options, i => details[i] = ReadOne(batch[i], data[i]));
+            Parallel.For(0, batch.Length, options, i => details[i] = ReadOne(batch[i], data[i],
+                files.Count == 1 || string.Equals(batch[i], currentFile, OperatingSystem.IsWindows()
+                    ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal), files.Count <= BatchSize));
             yield return details;
         }
     }
 
-    private static TuneDetails ReadOne(string file, Metadata? data)
+    private static TuneDetails ReadOne(string file, Metadata? data, bool current, bool checkCopies)
     {
         byte[] header = new byte[TuneIndex.HeaderLength];
         FoundTune tune = TuneIndex.ReadHeader(file, file, header);
@@ -110,18 +114,30 @@ internal static class FolderDetails
         if (data is not null)
         {
             string path = data.Folder + Path.GetFileName(file);
-            if (songs > 0 && data.Lengths is { } lengths && lengths.TryGetValue(path, out var all) && start <= all.Length)
+            TimeSpan?[]? all = null;
+            if (songs > 0 && data.Lengths is { } lengths && lengths.TryGetValue(path, out all) && start <= all.Length)
                 length = all[start - 1];
-            // Only a second, incomplete collection needs an identity check.
-            // Ordinary folder reads continue to use a single slice per folder.
+            // Verify the current row even if a different SID used to be at
+            // that path. Look up unlisted copies in small listings as well.
+            // Never turn a large local collection into a full-file scan.
             HvscCollection source = data.Collection;
-            if (songs > 0 && !source.LocalLengths && source.SongLengthsPath is string fallback)
-                length = ByHash(fallback, file)?.GetLengthForSubtune(start);
+            SongLengthInfo? identity = null;
+            if (songs > 0 && source.SongLengthsPath is string database &&
+                (!source.LocalLengths || current || (checkCopies && all is null)))
+            {
+                identity = ByHash(database, file);
+                if (identity is not null)
+                    length = identity.GetLengthForSubtune(start);
+            }
             if (data.Stil is { } entries)
             {
-                string? key = source.LocalStil ? path :
-                    source.StilLengthsPath is string paired ? ByHash(paired, file)?.HvscPath : null;
-                stil = key is not null && entries.TryGetValue(key, out _);
+                stil = source.LocalStil && entries.TryGetValue(path, out _);
+                if (!stil && source.StilLengthsPath is string paired)
+                {
+                    if (paired != source.SongLengthsPath)
+                        identity = ByHash(paired, file);
+                    stil = identity?.HvscPath is string key && entries.TryGetValue(key, out _);
+                }
             }
         }
         return new TuneDetails(tune.Title, tune.Author, tune.Released, songs, length, stil);
@@ -133,7 +149,8 @@ internal static class FolderDetails
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
     }
 
-    private static Metadata? Collection(string file, string? hvscRoot, CancellationToken cancel)
+    private static Metadata? Collection(string file, string? hvscRoot,
+        Dictionary<string, HvscPathMap<long>> headers, CancellationToken cancel)
     {
         HvscCollection collection = HvscCollection.Resolve(file, hvscRoot);
         if (collection.RelativePath is not string relative)
@@ -166,7 +183,8 @@ internal static class FolderDetails
         {
             try
             {
-                stil = HvscDatabaseIndex.GetStilHeaders(stilPath, cancel);
+                if (!headers.TryGetValue(stilPath, out stil))
+                    stil = headers[stilPath] = HvscDatabaseIndex.GetStilHeaders(stilPath, cancel);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {

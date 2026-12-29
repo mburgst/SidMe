@@ -14,6 +14,8 @@ namespace SidMe.Checks.Sections;
 /// <summary>File identity, visible selections and the order followed after a choice.</summary>
 internal static class LibraryChecks
 {
+    private static readonly JsonSerializerOptions Indented = new() { WriteIndented = true };
+
     internal static void Lists(CheckRunner r, TestEnv env)
     {
         r.Check("a relative star for an existing tune is the same star when loading its full path", () =>
@@ -31,6 +33,101 @@ internal static class LibraryChecks
             var saved = new UserLibrary(file);
             return saved.Favourites.SequenceEqual([offline]) && saved.Recent.SequenceEqual([full]);
         }, "one click removes the intended star, one history entry remains and an offline relative path stays relative");
+
+        r.Check("a relative star follows a tune that comes online after the list was read", () =>
+        {
+            string file = Path.Combine(env.Scratch, "reconnected.json");
+            string original = Environment.CurrentDirectory;
+            try
+            {
+                // The build and scratch folders may be on different drives.
+                Environment.CurrentDirectory = env.Scratch;
+                var relative = new LibraryTune("reconnected.sid", "Reconnected", "");
+                string sid = Path.GetFullPath(relative.Path);
+                File.WriteAllText(file, JsonSerializer.Serialize(new { Favourites = new[] { relative } }));
+                var library = new UserLibrary(file);
+                if (library.Favourites.Single().Path != relative.Path || library.IsFavourite(sid))
+                    return false;
+                File.WriteAllBytes(sid, Fixtures.SilentPsid());
+                return library.IsFavourite(sid) && library.IsFavourite(relative.Path)
+                    && !library.ToggleFavourite(relative with { Path = sid }) && new UserLibrary(file).Favourites.Count == 0;
+            }
+            finally { Environment.CurrentDirectory = original; }
+        }, "both spellings regain the same star, the first click removes it");
+
+        r.Check("library keys accept different casing and unknown fields survive in a backup", () =>
+        {
+            string file = Path.Combine(env.Scratch, "cased-library.json");
+            var a = new LibraryTune(Path.Combine(env.Scratch, "Lower.sid"), "Über", "Composer");
+            var b = new LibraryTune(Path.Combine(env.Scratch, "Upper.sid"), "Two", "");
+            File.WriteAllText(file, JsonSerializer.Serialize(new { favourites = new[] { new { path = a.Path, title = a.Title, author = a.Author } }, recent = new[] { a } }));
+            var library = new UserLibrary(file);
+            library.Played(b);
+            var saved = new UserLibrary(file);
+            if (!saved.Favourites.SequenceEqual([a]) || !saved.Recent.SequenceEqual([b, a]) || File.Exists(file + ".bad"))
+                return false;
+            string unknown = JsonSerializer.Serialize(new { futureList = new[] { a } });
+            File.WriteAllText(file, unknown);
+            new UserLibrary(file).Played(b);
+            return File.Exists(file + ".bad") && File.ReadAllText(file + ".bad") == unknown;
+        }, "case changes retain titles and order, an unrecognised format is never silently lost");
+
+        r.Check("a replay sees a second library writer even with matching size and time", () =>
+        {
+            string file = Path.Combine(env.Scratch, "coarse-clock.json");
+            var one = new UserLibrary(file);
+            var two = new UserLibrary(file);
+            var a = new LibraryTune(Path.Combine(env.Scratch, "One.sid"), "One", "");
+            var b = new LibraryTune(Path.Combine(env.Scratch, "Two.sid"), "Two", "");
+            one.Played(a);
+            one.Played(b);
+            var stamp = File.GetLastWriteTimeUtc(file);
+            long size = new FileInfo(file).Length;
+            two.Played(a);
+            File.SetLastWriteTimeUtc(file, stamp);
+            if (File.GetLastWriteTimeUtc(file) != stamp || new FileInfo(file).Length != size)
+                return false;
+            one.Played(b);
+            return one.Recent.SequenceEqual([b, a]) && new UserLibrary(file).Recent.SequenceEqual([b, a]);
+        }, "a changed order on disk invalidates the unchanged-replay shortcut");
+
+        r.Check("streaming a library preserves the original JSON bytes and a failed replacement leaves them intact", () =>
+        {
+            string dir = Directory.CreateDirectory(Path.Combine(env.Scratch, "streaming-library")).FullName;
+            string file = Path.Combine(dir, "library.json");
+            var a = new LibraryTune(Path.Combine(dir, "El Niño.sid"), "Café \"A\"", "Søren");
+            var library = new UserLibrary(file);
+            library.ToggleFavourite(a);
+            library.Played(a);
+            byte[] expected = JsonSerializer.SerializeToUtf8Bytes(new { Favourites = new[] { a }, Recent = new[] { a } }, Indented);
+            if (!File.ReadAllBytes(file).SequenceEqual(expected))
+                return false;
+            try
+            {
+                AtomicFile.Write(file, stream =>
+                {
+                    new UserLibrary.Lists { Recent = [a] }.WriteTo(stream);
+                    throw new IOException("injected before replacement");
+                });
+                return false;
+            }
+            catch (IOException ex) when (ex.Message == "injected before replacement") { }
+            return File.ReadAllBytes(file).SequenceEqual(expected) && !Directory.EnumerateFiles(dir, "*.tmp").Any();
+        }, "UTF-8 including escapes is byte-identical, failure leaves the old library and no temporary file");
+
+        r.Check("writing a large library streams JSON without allocating another copy of the document", () =>
+        {
+            var lists = new UserLibrary.Lists();
+            for (int i = 0; i < 3000; i++)
+                lists.Favourites.Add(new LibraryTune($"Group {i % 5}/Track_{i:D4}.sid", $"Track {i:D4}", "Müller"));
+            using var sample = new MemoryStream();
+            lists.WriteTo(sample);
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            lists.WriteTo(Stream.Null);
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            Console.WriteLine($"          {sample.Length:N0} B of JSON, {allocated:N0} B allocated when writing");
+            return sample.Length > 256 * 1024 && allocated < 64 * 1024;
+        }, "over 256 KiB written, under 64 KiB allocated after warmup excluding the destination");
 
         r.Check("replaying the first recent tune avoids rewriting a large unchanged library but retains repairs and external edits", () =>
         {

@@ -68,6 +68,7 @@ internal sealed class PlayerApp : IDialogHost
     // 1 or the start of 14 or 140, so it waits a moment for the next digit.
     private static readonly TimeSpan SubtuneDigitWait = TimeSpan.FromMilliseconds(700);
     private string _subtuneDigits = string.Empty;
+    private long _digitSong;
     private DateTime _subtuneDigitUtc;
 
     public PlayerApp(PlayerSession session, string? firstStatus, Exception? firstError, StartRequest? start = null)
@@ -325,7 +326,9 @@ internal sealed class PlayerApp : IDialogHost
         if (_session.SavePendingSettings() is string failure)
         {
             _saveQuestion = true;
-            return _quitQuestion = $"Settings not saved. R retries, Y quits anyway, any other key stays. {failure}";
+            return _quitQuestion = _session.ConfigWritable
+                ? $"Settings not saved. R retries, Y quits anyway, any other key stays. {failure}"
+                : $"Settings not saved. Y quits anyway, any other key stays. {failure}";
         }
         _quit = true;
         return null;
@@ -478,6 +481,11 @@ internal sealed class PlayerApp : IDialogHost
     /// </summary>
     private string? TypeSubtuneDigit(char digit)
     {
+        if (_digitSong != _session.SongGeneration)
+        {
+            _subtuneDigits = string.Empty;
+            _digitSong = _session.SongGeneration;
+        }
         int width = _session.Player.CurrentInfo.Songs switch { < 10 => 1, < 100 => 2, _ => 3 };
         _subtuneDigits += digit;
         if (_subtuneDigits.Length >= width)
@@ -494,6 +502,8 @@ internal sealed class PlayerApp : IDialogHost
     /// <summary>Applies a shorter number when the wait for another digit has passed.</summary>
     private void ApplyTypedSubtune()
     {
+        if (_digitSong != _session.SongGeneration)
+            _subtuneDigits = string.Empty;
         if (_subtuneDigits.Length == 0 || DateTime.UtcNow - _subtuneDigitUtc < SubtuneDigitWait)
             return;
 
@@ -552,6 +562,8 @@ internal sealed class PlayerApp : IDialogHost
         {
             if (_saveQuestion && key == ConsoleKey.Y)
                 _quit = true;
+            else if (_saveQuestion && !_session.ConfigWritable)
+                _status.Set("Still running. Settings are read-only for this session.");
             else if (_saveQuestion && key != ConsoleKey.R)
                 _status.Set("Still running. Quit again to retry saving.");
             else if (Quit() is string failure)
@@ -655,7 +667,7 @@ internal sealed class PlayerApp : IDialogHost
             SidPlayer player = _session.Player;
             SidTuneInfo info = player.CurrentInfo;
             string song = info.Songs > 1 ? $"  song {info.CurrentSong}/{info.Songs}" : string.Empty;
-            return $"{(player.IsPlaying ? "Playing" : "Stopped/Paused")}  {Path.GetFileName(file)}{song}  "
+            return $"{(_session.PlaybackRequested ? "Playing" : "Stopped/Paused")}  {Path.GetFileName(file)}{song}  "
                 + PlayerText.Time(player.CurrentTime, _session.CurrentSongLength);
         }
     }

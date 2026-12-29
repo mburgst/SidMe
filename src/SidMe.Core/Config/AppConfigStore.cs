@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
+using SidMe.Hvsc;
 using SidMe.Model;
 
 namespace SidMe.Config;
@@ -176,29 +177,31 @@ public static partial class AppConfigStore
         yield return "/mnt/c/C64/C64Music";
     }
 
-    internal static AppConfiguration Normalize(AppConfiguration configuration)
+    internal static AppConfiguration Normalize(AppConfiguration configuration, bool validateResume = true)
     {
         configuration.Playback = SidPlaybackSettings.Normalize(configuration.Playback);
         if (configuration.Compared is SidPlaybackSettings compared)
             configuration.Compared = SidPlaybackSettings.Normalize(compared);
         configuration.Volume = float.IsFinite(configuration.Volume) ? Math.Clamp(configuration.Volume, 0.0f, 1.5f) : 1.0f;
 
-        if (string.IsNullOrWhiteSpace(configuration.LastDirectory) || !Directory.Exists(configuration.LastDirectory))
-            configuration.LastDirectory = null;
-
-        if (string.IsNullOrWhiteSpace(configuration.LastSidFile) || !File.Exists(configuration.LastSidFile))
-            configuration.LastSidFile = null;
-
-        if (configuration.LastSidFile is null || configuration.LastSubtune < 0)
-            configuration.LastSubtune = 0;
-
         configuration.PlayOrder = PlayOrders.Normalize(configuration.PlayOrder);
-
-        if (configuration.LastSidFile is not null)
+        if (validateResume)
         {
-            string? sidDirectory = Path.GetDirectoryName(configuration.LastSidFile);
-            if (!string.IsNullOrWhiteSpace(sidDirectory) && Directory.Exists(sidDirectory))
-                configuration.LastDirectory = sidDirectory;
+            if (string.IsNullOrWhiteSpace(configuration.LastDirectory) || !Directory.Exists(configuration.LastDirectory))
+                configuration.LastDirectory = null;
+
+            if (string.IsNullOrWhiteSpace(configuration.LastSidFile) || !File.Exists(configuration.LastSidFile))
+                configuration.LastSidFile = null;
+
+            if (configuration.LastSidFile is null || configuration.LastSubtune < 0)
+                configuration.LastSubtune = 0;
+
+            if (configuration.LastSidFile is not null)
+            {
+                string? sidDirectory = Path.GetDirectoryName(configuration.LastSidFile);
+                if (!string.IsNullOrWhiteSpace(sidDirectory) && Directory.Exists(sidDirectory))
+                    configuration.LastDirectory = sidDirectory;
+            }
         }
 
         // Do not restore the default here. Clearing the root is something the UI
@@ -336,7 +339,14 @@ public static partial class AppConfigStore
 
     internal static void SaveTo(string path, AppConfiguration configuration)
     {
-        JsonObject local = Snapshot(Normalize(configuration));
+        // Check the user's selection before probing the filesystem. If an old
+        // file has moved, clearing it here would look like an explicit edit and
+        // erase a newer resume point saved by the other player.
+        bool validateResume = configuration.SavedValues is not { } saved
+            || saved[nameof(AppConfiguration.LastSidFile)]?.GetValue<string>() != configuration.LastSidFile
+            || saved[nameof(AppConfiguration.LastSubtune)]?.GetValue<int>() != configuration.LastSubtune
+            || saved[nameof(AppConfiguration.LastDirectory)]?.GetValue<string>() != configuration.LastDirectory;
+        JsonObject local = Snapshot(Normalize(configuration, validateResume));
         using var guard = LockSettings(path);
         JsonObject result = local;
         bool write = true;
@@ -387,8 +397,12 @@ public static partial class AppConfigStore
         configuration.ComparedSelected = false;
     }
 
+    internal static string? SongLengthsForShuffle(string? folder) =>
+        HvscDatabaseLocator.NormalizeExistingDirectory(folder) is string root
+            ? HvscCollection.ConfiguredDatabases(root).SongLengthsPath : null;
+
     private static bool MissingCollection(string order, string? root) =>
-        order == PlayOrders.ShuffleHvsc && !Directory.Exists(root);
+        order == PlayOrders.ShuffleHvsc && SongLengthsForShuffle(root) is null;
 
     private static bool HasDuplicateAddress(SidPlaybackSettings? s) =>
         s is { SecondSidAddress: > 0 } && s.SecondSidAddress == s.ThirdSidAddress;

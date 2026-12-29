@@ -49,9 +49,7 @@ internal static class PlayerText
     {
         if (length is not TimeSpan end)
             return TimeFormat.ClockTenths(time);
-        if (end > TimeSpan.Zero && end < TimeSpan.FromSeconds(1))
-            return $"{TimeFormat.Clock(time)}.{time.Milliseconds:000} / {TimeFormat.Clock(end)}.{end.Milliseconds:000}";
-        return $"{TimeFormat.ClockTenths(time)} / {TimeFormat.ClockTenths(end)}";
+        return $"{TimeFormat.Position(time, end)} / {TimeFormat.Duration(end)}";
     }
 
     public static string Hex16(ushort value) => $"${value:X4}";

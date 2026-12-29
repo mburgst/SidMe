@@ -42,6 +42,23 @@ namespace sidfp::detail
 
         size_t space() const { return capacity() - available(); }
 
+        /// Fill the shortfall before handing a cold ring to the device.
+        /// Budget only the initial gap: a redundant Play while already live
+        /// must never chase the reader indefinitely. Serialise with the producer.
+        template <class Render>
+        bool prime(size_t target, Render render)
+        {
+            std::vector<int16_t> chunk;
+            size_t needed = target - std::min(target, available());
+            while (needed != 0)
+            {
+                if (!render(chunk) || chunk.empty() || write(chunk.data(), chunk.size()) != chunk.size())
+                    return false;
+                needed -= std::min(needed, chunk.size());
+            }
+            return true;
+        }
+
         /// Samples the consumer has taken since the last clear(): how far into the
         /// rendered stream the device has played. The ring is cleared with the
         /// engine, so for the live ring this is the position since the tune started.

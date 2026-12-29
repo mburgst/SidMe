@@ -43,8 +43,10 @@ namespace sidfp::detail
         PcmCache(const PcmCache&) = delete;
         PcmCache& operator=(const PcmCache&) = delete;
 
+        enum class Start { Ready, ExportBusy, ThreadFailure };
+
         /// Reuses a matching active or complete render, otherwise starts a new
-        /// worker. Returns false if the thread could not be started.
+        /// worker. A second destination cannot replace an attached export.
         ///
         /// A job with a WAV path whose tune, subtune, settings and length match the
         /// cache already complete in memory only writes that cache out: the samples,
@@ -54,7 +56,7 @@ namespace sidfp::detail
         /// A job that differs from the cache only in its muted voices does not
         /// interrupt playback either: the samples playing stay until the new ones
         /// have passed the cursor.
-        bool start(CacheRenderJob job);
+        Start start(CacheRenderJob job);
 
         /// A comparison may remix voices or adjust duration while B plays, but
         /// replacing its settings would discard its cursor and its audio.
@@ -114,14 +116,17 @@ namespace sidfp::detail
         };
         Extent extent() const;
 
+        enum class Fill { Normal, Waiting, Underrun, End };
+        struct Block { size_t samples; Fill status; };
+
         /// Device-callback side. Copies scaled samples into out and advances the
         /// cursor; anything not written is left for the caller's silence. When
         /// every rendered sample has been played and no more are coming, clears
         /// playing and raises endOfStream while still holding the lock: a seek and
         /// play that slipped in after an unlocked end-of-stream decision would
-        /// otherwise be undone by it. Returns the number of samples written.
-        size_t fill(int16_t* out, size_t requestedSamples, float volume,
-                    std::atomic<bool>& playing, std::atomic<bool>& endOfStream);
+        /// otherwise be undone by it.
+        Block fill(int16_t* out, size_t requestedSamples, float volume,
+                   std::atomic<bool>& playing, std::atomic<bool>& endOfStream);
 
         /// Mixes this cache's samples from <paramref name="sample"/> on into a block that
         /// another source has filled, fading them out: <paramref name="left"/> of
@@ -156,8 +161,9 @@ namespace sidfp::detail
         /// Whether the new render may take over from previous_. Caller holds mutex_.
         bool caughtUp() const;
         const PcmSamples& active() const { return playPrevious_ ? previous_ : samples_; }
-        bool startExport(CacheRenderJob job);
-        bool spawn(void (PcmCache::*body)(CacheRenderJob), CacheRenderJob job);
+        void shorten(const CacheRenderJob& job);
+        Start startExport(CacheRenderJob job);
+        Start spawn(void (PcmCache::*body)(CacheRenderJob), CacheRenderJob job);
 
         void workerMain(CacheRenderJob job);
         void exportMain(CacheRenderJob job);
@@ -187,6 +193,7 @@ namespace sidfp::detail
         PcmSamples previous_;
         bool playPrevious_ = false;
         bool resumeOnPlay_ = false;
+        bool waitingForSeek_ = false; // seek or explicit resume ahead of available audio
         uint64_t seekLimit_ = 0;
         uint64_t cursor_ = 0;
         uint64_t targetSamples_ = 0;

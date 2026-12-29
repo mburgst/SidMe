@@ -116,7 +116,7 @@ internal static class HvscDatabaseIndex
     private static readonly Lock CacheGate = new();
     private static int _generation;
     private static readonly PerFile<SongIndex> SongLengths = new(IndexSongLengths);
-    private static readonly PerFile<HvscPathMap<long>> StilHeaders = new(IndexStil);
+    private static readonly PerFile<StilIndex> StilHeaders = new(IndexStil);
     private static readonly PerFile<HvscPathList> PathLists = new(ListPaths);
 
     /// <summary>Also forget unchanged timestamps on an explicit rescan.</summary>
@@ -240,7 +240,13 @@ internal static class HvscDatabaseIndex
         }
 
         string? line;
-        do { line = reader.ReadLine()?.Trim(); } while (line is "");
+        do
+        {
+            line = reader.ReadLine()?.Trim();
+            if (line is [';', ..] && line.AsSpan(1).TrimStart().StartsWith('/'))
+                return null; // a different path now occupies this range
+        }
+        while (line is "" or [';', ..]);
         int separator = line?.IndexOf('=') ?? -1;
         if (line is null || separator <= 0
             || !line.AsSpan(0, separator).Trim().Equals(expected, StringComparison.OrdinalIgnoreCase))
@@ -257,8 +263,16 @@ internal static class HvscDatabaseIndex
     {
         for (int attempt = 0; attempt < 2; attempt++)
         {
-            if (header.Length == 0 || !StilHeaders.Get(stilPath).TryGetValue(header, out long offset, out string? matched))
+            if (header.Length == 0)
                 break;
+            var index = StilHeaders.Get(stilPath);
+            if (!index.Headers.TryGetValue(header, out long offset, out string? matched))
+            {
+                if (attempt != 0 || index.Matches(stilPath))
+                    break;
+                Invalidate();
+                continue;
+            }
 
             using var reader = OpenAt(stilPath, offset);
             string? first = reader.ReadLine();
@@ -277,10 +291,16 @@ internal static class HvscDatabaseIndex
     }
 
     /// <summary>Whether STIL has an entry headed <paramref name="header"/>, a tune's HVSC path.</summary>
-    public static bool HasStilEntry(string stilPath, string header) => StilHeaders.Get(stilPath).TryGetValue(header, out _);
+    public static bool HasStilEntry(string stilPath, string header) => GetStilHeaders(stilPath, default).TryGetValue(header, out _);
 
-    internal static HvscPathMap<long> GetStilHeaders(string stilPath, CancellationToken cancel) =>
-        StilHeaders.Get(stilPath, cancel);
+    internal static HvscPathMap<long> GetStilHeaders(string stilPath, CancellationToken cancel)
+    {
+        var index = StilHeaders.Get(stilPath, cancel);
+        if (index.Matches(stilPath))
+            return index.Headers;
+        Invalidate();
+        return StilHeaders.Get(stilPath, cancel).Headers;
+    }
 
     /// <summary>
     /// Read just the runs of a folder's entries. Some folders recur later in
@@ -333,6 +353,8 @@ internal static class HvscDatabaseIndex
             if (line[0] == (byte)';')
             {
                 ReadOnlySpan<byte> comment = TrimLatin1(line[1..]);
+                if (comment is not [(byte)'/', ..])
+                    continue;
                 path = null;
                 if (comment.Length > folder.Length && comment.LastIndexOf((byte)'/') == folder.Length - 1)
                 {
@@ -343,7 +365,8 @@ internal static class HvscDatabaseIndex
             }
             else if (path is not null)
             {
-                found.Add((path, SidCharset.HvscDocuments.GetString(line)));
+                if (line.Contains((byte)'='))
+                    found.Add((path, SidCharset.HvscDocuments.GetString(line)));
                 path = null;
             }
         }
@@ -358,11 +381,14 @@ internal static class HvscDatabaseIndex
             string line = SidCharset.HvscDocuments.GetString(TrimLatin1(songLengths.AsSpan(start, length)));
             if (line.StartsWith(';'))
             {
-                path = line[1..].Trim();
+                string comment = line[1..].Trim();
+                if (comment.StartsWith('/'))
+                    path = comment;
             }
             else if (path is not null && line.Length > 0)
             {
-                yield return (path, line);
+                if (line.Contains('='))
+                    yield return (path, line);
                 path = null;
             }
         }
@@ -410,10 +436,8 @@ internal static class HvscDatabaseIndex
             if (line.IsEmpty)
                 continue;
 
-            // A comment describes only the next nonblank row. Consume it
-            // even if that row is malformed or another comment follows.
-            long thisPath = pathComment;
-            pathComment = -1;
+            // Notes can intervene. Only a new path or a non-comment line
+            // consumes the previous path, even if the data is malformed.
             if (line[0] == (byte)';')
             {
                 ReadOnlySpan<byte> comment = TrimLatin1(line[1..]);
@@ -434,6 +458,8 @@ internal static class HvscDatabaseIndex
                 continue;
             }
 
+            long thisPath = pathComment;
+            pathComment = -1;
             int separator = line.IndexOf((byte)'=');
             if (separator <= 0)
                 continue;
@@ -451,8 +477,31 @@ internal static class HvscDatabaseIndex
         return new SongIndex(entries, folders);
     }
 
-    /// <summary>Where each STIL entry starts, by its header. Only the headers are kept, so only they are decoded.</summary>
-    private static HvscPathMap<long> IndexStil(byte[] bytes, CancellationToken cancel)
+    // A replacement may preserve size and timestamp. Hits already verify the
+    // header at the stored offset. On misses and before listing a folder,
+    // check the ends as well. Limit I/O to 4 KiB even for a multi-MB STIL.
+    // Explicit rescans still cover in-place edits anywhere in the file.
+    private sealed record StilIndex(HvscPathMap<long> Headers, byte[] Head, byte[] Tail)
+    {
+        public const int Sample = 2048;
+
+        public bool Matches(string path)
+        {
+            using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, bufferSize: 0);
+            Span<byte> data = stackalloc byte[Sample];
+            if (file.ReadAtLeast(data[..Head.Length], Head.Length, throwOnEndOfStream: false) != Head.Length
+                || !data[..Head.Length].SequenceEqual(Head) || file.Length < Head.Length + Tail.Length)
+                return false;
+            if (Tail.Length == 0)
+                return true;
+            file.Seek(-Tail.Length, SeekOrigin.End);
+            return file.ReadAtLeast(data[..Tail.Length], Tail.Length, throwOnEndOfStream: false) == Tail.Length
+                && data[..Tail.Length].SequenceEqual(Tail);
+        }
+    }
+
+    /// <summary>Where each STIL entry starts, by its header. Only the headers are decoded.</summary>
+    private static StilIndex IndexStil(byte[] bytes, CancellationToken cancel)
     {
         var headers = new Dictionary<string, long>(bytes.Length / 200, StringComparer.Ordinal);
         foreach ((int start, int length) in Lines(bytes))
@@ -461,7 +510,8 @@ internal static class HvscDatabaseIndex
             if (length > 0 && bytes[start] == (byte)'/')
                 headers.TryAdd(SidCharset.HvscDocuments.GetString(TrimLatin1(bytes.AsSpan(start, length))), start);
         }
-        return new HvscPathMap<long>(headers);
+        int head = Math.Min(bytes.Length, StilIndex.Sample);
+        return new StilIndex(new HvscPathMap<long>(headers), bytes[..head], bytes[Math.Max(head, bytes.Length - StilIndex.Sample)..]);
     }
 
     /// <summary>Each line's start and length in <paramref name="bytes"/>, split the way StreamReader.ReadLine splits.</summary>

@@ -1,4 +1,5 @@
 #include "bridge_common.h"
+#include "pcm_ring.h"
 
 using namespace sidfp::detail;
 
@@ -16,5 +17,24 @@ int main()
     // Pause or a switch to PCM releases the worker even with an empty ring.
     if (!a.defer(true, 0) || a.defer(false, 0) || a.defer(true, LiveReserve::low))
         return 4;
+    // The device's first block after switching from a cache must be
+    // available before the producer wakes. Priming doesn't move the clock.
+    PcmRing ring(PcmRingCapacity);
+    size_t calls = 0;
+    auto render = [&](auto& data) {
+        ++calls;
+        data.assign(1900, static_cast<int16_t>(calls));
+        return true;
+    };
+    if (!ring.prime(PcmPrimeSamples, render) || ring.readCount() != 0 || ring.available() < PcmPrimeSamples)
+        return 5;
+    const auto cold = calls;
+    if (!ring.prime(PcmPrimeSamples, render) || calls != cold)
+        return 6;
+    std::vector<int16_t> first(PcmPrimeSamples);
+    if (ring.read(first.data(), first.size()) != first.size() || first.front() != 1 || first.back() != static_cast<int16_t>(cold))
+        return 7;
+    if (ring.prime(PcmPrimeSamples, [](auto&) { return false; }))
+        return 8;
     return 0;
 }

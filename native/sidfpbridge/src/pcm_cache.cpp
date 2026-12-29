@@ -56,42 +56,6 @@ namespace sidfp::detail
         return resumeOnPlay_ ? targetMs_ : 0;
     }
 
-    namespace
-    {
-        // Field by field rather than memcmp, so a padding byte or a future field
-        // cannot make two different configurations look alike unnoticed. A NaN
-        // never compares equal, which only costs a re-render.
-        bool sameSettings(const SidFpSettings& a, const SidFpSettings& b)
-        {
-            return a.emulationEngine == b.emulationEngine
-                && a.defaultC64Model == b.defaultC64Model
-                && a.forceC64Model == b.forceC64Model
-                && a.defaultSidModel == b.defaultSidModel
-                && a.forceSidModel == b.forceSidModel
-                && a.digiBoost == b.digiBoost
-                && a.ciaModel == b.ciaModel
-                && a.samplingMethod == b.samplingMethod
-                && a.powerOnDelay == b.powerOnDelay
-                && a.secondSidAddress == b.secondSidAddress
-                && a.thirdSidAddress == b.thirdSidAddress
-                && a.filter6581Curve == b.filter6581Curve
-                && a.filter6581Range == b.filter6581Range
-                && a.filter8580Curve == b.filter8580Curve
-                && a.caps6581 == b.caps6581
-                && a.combinedWaveformsStrength == b.combinedWaveformsStrength
-                && a.dacLeakage == b.dacLeakage
-                && a.offset6581 == b.offset6581
-                && a.dcbRes == b.dcbRes
-                && a.noiseLevel == b.noiseLevel
-                && a.strongPulseSaw == b.strongPulseSaw
-                && a.filterEnabled == b.filterEnabled
-                && a.clearXyBeforeInit == b.clearXyBeforeInit;
-        }
-
-        // Every field is listed above. A new one has to be added there as well.
-        static_assert(sizeof(SidFpSettings) == 112, "SidFpSettings changed - update sameSettings");
-    }
-
     bool PcmCache::sameSource(const CacheRenderJob& job) const
     {
         return job.mutedVoices == source_.mutedVoices && job.totalSamples == source_.totalSamples && sameTune(job);
@@ -112,7 +76,7 @@ namespace sidfp::detail
             && sameSettings(job.settings, source_.settings);
     }
 
-    bool PcmCache::spawn(void (PcmCache::*body)(CacheRenderJob), CacheRenderJob job)
+    PcmCache::Start PcmCache::spawn(void (PcmCache::*body)(CacheRenderJob), CacheRenderJob job)
     {
         cancel_.store(false, std::memory_order_release);
         rendering_.store(true, std::memory_order_release);
@@ -126,13 +90,13 @@ namespace sidfp::detail
             // Without this the flag stays true forever and the UI reports a render
             // that is not running.
             rendering_.store(false, std::memory_order_release);
-            return false;
+            return Start::ThreadFailure;
         }
 
-        return true;
+        return Start::Ready;
     }
 
-    bool PcmCache::startExport(CacheRenderJob job)
+    PcmCache::Start PcmCache::startExport(CacheRenderJob job)
     {
         {
             std::lock_guard<std::mutex> guard(mutex_);
@@ -150,7 +114,33 @@ namespace sidfp::detail
         return sameTune(job);
     }
 
-    bool PcmCache::start(CacheRenderJob job)
+    // Only the length has changed. Reuse whole blocks and one partial
+    // block without replaying the emulation or copying the audio. The worker
+    // has been joined and threadMutex_ protects source_ throughout.
+    void PcmCache::shorten(const CacheRenderJob& job)
+    {
+        PcmSamples prefix;
+        prefix.prepare(static_cast<size_t>(job.totalSamples));
+        std::lock_guard<std::mutex> guard(mutex_);
+        prefix.takePrefix(samples_);
+        prefix.swap(samples_);
+        source_.totalSamples = targetSamples_ = job.totalSamples;
+        targetMs_ = job.targetMs;
+        cursor_ = std::min(cursor_, targetSamples_);
+        seekLimit_ = std::min(seekLimit_, targetSamples_);
+        waitingForSeek_ = false;
+
+        // Only whole 100 ms steps contribute to A/B loudness.
+        const size_t step = static_cast<size_t>(std::max(1, format_.sampleRate / 10)) * format_.channels;
+        steps_.resize(std::min(steps_.size(), samples_.size() / step));
+        ++generation_;
+        wavPath_.clear(); // the old WAV covered a different duration
+        wavPathTaken_ = false;
+        std::memset(error_, 0, sizeof(error_));
+        lastResult_.store(0, std::memory_order_release);
+    }
+
+    PcmCache::Start PcmCache::start(CacheRenderJob job)
     {
         std::lock_guard<std::mutex> threadGuard(threadMutex_);
 
@@ -159,7 +149,7 @@ namespace sidfp::detail
         // the resume path below. Read rendering first: publish sets it last.
         if (job.wavPath.empty() && sameSource(job)
             && (rendering_.load(std::memory_order_acquire) || complete_.load(std::memory_order_acquire)))
-            return true;
+            return Start::Ready;
 
         // A worker already busy with this very cache. Checked under the lock,
         // which the worker takes to read its path.
@@ -174,7 +164,9 @@ namespace sidfp::detail
             // done. Falling through cancelled the write and started it over. A
             // failed or cancelled write clears the path, so it never matches.
             if (wavPath_ == job.wavPath)
-                return true;
+                return Start::Ready;
+            if (!wavPath_.empty() && rendering_.load(std::memory_order_acquire))
+                return Start::ExportBusy;
 
             // K while the prerender is still running: hand it the WAV path to
             // write when it finishes. Starting the same render over threw away the
@@ -184,11 +176,20 @@ namespace sidfp::detail
             if (!complete_.load(std::memory_order_acquire) && !wavPathTaken_)
             {
                 wavPath_ = job.wavPath;
-                return true;
+                return Start::Ready;
             }
         }
 
+        const bool canShorten = !rendering_.load(std::memory_order_acquire)
+            && complete_.load(std::memory_order_acquire)
+            && job.totalSamples < source_.totalSamples && job.mutedVoices == source_.mutedVoices
+            && sameTune(job);
         cancelLocked();
+        if (canShorten)
+        {
+            shorten(job);
+            return job.wavPath.empty() ? Start::Ready : startExport(std::move(job));
+        }
 
         // K used to throw away a cache identical to the one it was about to
         // render: the user waited for the whole tune a second time, M and the
@@ -236,6 +237,7 @@ namespace sidfp::detail
                 ++generation_;
             }
             cursor_ = playOn ? std::min(cursor_, job.totalSamples) : 0;
+            waitingForSeek_ = playOn && (waitingForSeek_ || resumeOnPlay_) && cursor_ >= active().size();
             resumeOnPlay_ = false;
             targetMs_ = job.targetMs;
             targetSamples_ = job.totalSamples;
@@ -265,6 +267,7 @@ namespace sidfp::detail
             playPrevious_ = false;
             resumeOnPlay_ = false;
             seekLimit_ = 0;
+            waitingForSeek_ = false;
             ++generation_;
             playback_.store(false, std::memory_order_release);
             complete_.store(false, std::memory_order_release);
@@ -323,6 +326,7 @@ namespace sidfp::detail
             resumeOnPlay_ = false;
         if (playPrevious_ && caughtUp())
             playPrevious_ = false;
+        waitingForSeek_ = cursor_ >= active().size() && cursor_ < targetSamples_;
         return true;
     }
 
@@ -330,6 +334,7 @@ namespace sidfp::detail
     {
         std::lock_guard<std::mutex> guard(mutex_);
         cursor_ = 0;
+        waitingForSeek_ = false;
     }
 
     bool PcmCache::rewindIfFinished()
@@ -341,6 +346,7 @@ namespace sidfp::detail
             return false;
 
         cursor_ = 0;
+        waitingForSeek_ = false;
         return true;
     }
 
@@ -358,6 +364,7 @@ namespace sidfp::detail
             playback_.store(false, std::memory_order_release);
             playPrevious_ = false;
             resumeOnPlay_ = false;
+            waitingForSeek_ = false;
             return true;
         }
 
@@ -380,6 +387,7 @@ namespace sidfp::detail
         playPrevious_ = false;
         resumeOnPlay_ = false;
         cursor_ = std::min(sample, rendered - (rendered % channels));
+        waitingForSeek_ = false;
         lastGain_ = gain();   // the source switch itself already has a crossfade
         playback_.store(true, std::memory_order_release);
         return true;
@@ -393,14 +401,14 @@ namespace sidfp::detail
         return Extent{ static_cast<uint64_t>(samples_.size()), targetSamples_, !finished, steps_.size(), generation_, releasedSolo_ };
     }
 
-    size_t PcmCache::fill(int16_t* out, size_t requestedSamples, float volume,
-                          std::atomic<bool>& playing, std::atomic<bool>& endOfStream)
+    PcmCache::Block PcmCache::fill(int16_t* out, size_t requestedSamples, float volume,
+                                   std::atomic<bool>& playing, std::atomic<bool>& endOfStream)
     {
         size_t written = 0;
         std::lock_guard<std::mutex> guard(mutex_);
         const float targetGain = gain();
         if (resumeOnPlay_)
-            return 0; // the device is stopping at this position
+            return {0, Fill::Normal}; // the device is stopping at this position
         const PcmSamples& source_samples = active();
         const uint64_t end = std::min<uint64_t>(source_samples.size(), targetSamples_);
         while (written < requestedSamples)
@@ -417,8 +425,9 @@ namespace sidfp::detail
                 {
                     playing.store(false, std::memory_order_release);
                     endOfStream.store(true, std::memory_order_release);
+                    return {written, Fill::End};
                 }
-                break;
+                return {written, waitingForSeek_ ? Fill::Waiting : Fill::Underrun};
             }
 
             const size_t available = static_cast<size_t>(std::min<uint64_t>(
@@ -450,11 +459,12 @@ namespace sidfp::detail
                 lastGain_ = targetGain;
             }
 
+            waitingForSeek_ = false;
             cursor_ += available;
             written += available;
         }
 
-        return written;
+        return {written, Fill::Normal};
     }
 
     void PcmCache::fadeOut(int16_t* out, size_t count, uint64_t sample, float volume, size_t left, size_t total) const

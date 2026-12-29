@@ -71,5 +71,21 @@ int main()
     const bool match = input && written == pcm && input.peek() == std::char_traits<char>::eof();
     input.close();
     fs::remove(file);
-    return match ? 0 : 1;
+    if (!match)
+        return 1;
+
+    // A cut inside a block, at a boundary and just before a boundary.
+    // No PCM is copied and no sample beyond the new end is exposed.
+    const auto* start = samples.read(0, 1).data;
+    for (size_t count : {block + 2, block, block - 2})
+    {
+        PcmSamples shorter;
+        shorter.prepare(count);
+        shorter.takePrefix(samples);
+        shorter.swap(samples);
+        if (samples.size() != count || samples.capacity() != count
+            || samples.read(0, 1).data != start || samples[count - 1] != pcm[count - 1])
+            return 1;
+    }
+    return 0;
 }

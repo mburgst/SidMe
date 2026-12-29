@@ -204,10 +204,11 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
             CancellationToken token = cancel.Token;
             string[] files = [.. tunes.Select(tune => tune.Path)];
             string? root = player.Session.Config.HvscRootFolder;
+            string? current = player.Session.CurrentFile;
             await Task.Run(() =>
             {
                 int next = 0;
-                foreach (IReadOnlyList<TuneDetails> batch in FolderDetails.Read(files, root, token))
+                foreach (IReadOnlyList<TuneDetails> batch in FolderDetails.Read(files, root, token, current))
                 {
                     int first = next;
                     next += batch.Count;

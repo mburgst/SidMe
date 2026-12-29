@@ -385,10 +385,11 @@ public static class FileBrowser
 
             CancellationToken cancel = (_cancel = new CancellationTokenSource()).Token;
             string? root = session.Config.HvscRootFolder;
+            string? current = session.CurrentFile;
             _ = Task.Run(() =>
             {
                 int next = 0;
-                foreach (IReadOnlyList<TuneDetails> batch in FolderDetails.Read(files, root, cancel))
+                foreach (IReadOnlyList<TuneDetails> batch in FolderDetails.Read(files, root, cancel, current))
                 {
                     foreach (TuneDetails details in batch)
                         known[files[next++]] = details;

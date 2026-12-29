@@ -46,6 +46,152 @@ internal static class CacheChecks
             return Fixtures.WaitWhileRendering(player, TimeSpan.FromSeconds(30)).Total == TimeSpan.FromSeconds(1);
         }, "the export finishes at the reported default rate, a ready cursor is retained, a different length replaces it");
 
+        r.Check("a running export keeps its destination and position when the same settings are reapplied", () =>
+        {
+            using var player = new SidPlayer(env.Roms);
+            player.LoadSidFile(env.TunePath);
+            var position = TimeSpan.FromMilliseconds(250);
+            player.StartCacheRender(TimeSpan.FromSeconds(1), null);
+            if (!Fixtures.WaitWhileRendering(player, TimeSpan.FromSeconds(30)).Complete)
+                return false;
+            player.SeekCache(position);
+            player.SetCachePlayback(true);
+
+            string first = Path.Combine(env.Scratch, "keep-destination.wav");
+            string second = Path.Combine(env.Scratch, "wrong-destination.wav");
+            var length = TimeSpan.FromSeconds(8);
+            player.StartCacheRender(length, first);
+            player.ApplySettings(player.Settings);
+            player.StartCacheRender(length, first);
+            if (player.CurrentTime != position || !player.CacheInfo.PlayingFromCache || !player.CacheInfo.Rendering)
+                return false;
+            try
+            {
+                player.StartCacheRender(length, second);
+                return false;
+            }
+            catch (InvalidOperationException ex) when (ex.Message.Contains("destination", StringComparison.Ordinal)) { }
+
+            var done = Fixtures.WaitWhileRendering(player, TimeSpan.FromSeconds(60));
+            return done is { Complete: true, LastResult: 0 } && done.WavPath == first
+                && player.CurrentTime == position && File.Exists(first) && !File.Exists(second);
+        }, "a different WAV path is rejected and the original file completes at the same paused position");
+
+        r.Check("shortening complete PCM keeps exact frames and the cursor across output formats", () =>
+        {
+            string tune = Path.Combine(env.Scratch, "shorten.sid");
+            File.WriteAllBytes(tune, Fixtures.ThreeVoicePsid());
+            foreach (var (rate, stereo) in new[] { (44_100, true), (48_000, false) })
+            {
+                using var player = new SidPlayer(env.Roms, rate, stereo);
+                player.LoadSidFile(tune);
+                var longer = TimeSpan.FromSeconds(2);
+                var shorter = TimeSpan.FromMilliseconds(1005);
+                string original = Path.Combine(env.Scratch, $"original-{rate}.wav");
+                string cut = Path.Combine(env.Scratch, $"cut-{rate}.wav");
+                player.StartCacheRender(longer, original);
+                if (!Fixtures.WaitWhileRendering(player, TimeSpan.FromSeconds(60)).Complete)
+                    return false;
+                player.SetCachePlayback(true);
+                var position = TimeSpan.FromMilliseconds(500);
+                player.SeekCache(position);
+                player.StartCacheRender(shorter, cut);
+                if (!player.CacheInfo.Complete || player.CurrentTime != position)
+                    return false;
+                var result = Fixtures.WaitWhileRendering(player, TimeSpan.FromSeconds(30));
+                int count = rate * 1005 / 1000 * (stereo ? 2 : 1);
+                var prefix = Fixtures.WavSamples(cut);
+                if (result.LastResult != 0 || result.Total != shorter || result.RenderedSamples != (ulong)count
+                    || prefix.Length != count || !prefix.Any(x => x != 0)
+                    || !prefix.AsSpan().SequenceEqual(Fixtures.WavSamples(original).AsSpan(0, count)))
+                    return false;
+
+                var tiny = TimeSpan.FromMilliseconds(375);
+                player.StartCacheRender(tiny, null);
+                if (player.CacheInfo is not { Complete: true, Rendering: false, PlayingFromCache: true, WavPath.Length: 0 }
+                    || player.CurrentTime != tiny)
+                    return false;
+
+                player.SetMutedVoices(15);
+                string muted = Path.Combine(env.Scratch, $"muted-{rate}.wav");
+                player.StartCacheRender(TimeSpan.FromMilliseconds(250), muted);
+                if (!Fixtures.WaitWhileRendering(player, TimeSpan.FromSeconds(30)).Complete
+                    || Fixtures.WavSamples(muted).AsSpan().SequenceEqual(prefix.AsSpan(0, rate / 4 * (stereo ? 2 : 1))))
+                    return false;
+            }
+            return true;
+        }, "no new render, exact 1005 ms prefix, clamp a later cursor, discard old WAV status and re-render a changed mix");
+
+        r.Check("switching from A or B to a cold live engine provides the first device block", () =>
+        {
+            using var player = new SidPlayer(env.Roms);
+            player.SetVolume(0);
+            player.LoadSidFile(env.TunePath);
+            var length = TimeSpan.FromSeconds(3);
+            player.StartCacheRender(length, null);
+            player.StartCompare(player.Settings with { ForceSidModel = true, DefaultSidModel = 1 }, length);
+            if (!SpinWait.SpinUntil(() => player.CacheInfo.Complete && player.CompareInfo.Complete, TimeSpan.FromSeconds(60)))
+                return false;
+            foreach (bool other in new[] { false, true })
+            {
+                player.Stop();
+                player.SetCachePlayback(true);
+                if (other && !player.SelectCompared(true))
+                    return false;
+                player.SeekCache(TimeSpan.FromSeconds(1));
+                player.Play();
+                if (!SpinWait.SpinUntil(() => player.CurrentTime.TotalMilliseconds > 1050, TimeSpan.FromSeconds(10)))
+                    return false;
+                var cold = player.AudioDebug;
+                player.SetCachePlayback(false);
+                var ready = player.AudioDebug;
+                if (!SpinWait.SpinUntil(() => player.CurrentTime.TotalMilliseconds >= 50, TimeSpan.FromSeconds(10)))
+                    return false;
+                var after = player.AudioDebug;
+                Console.WriteLine($"          from {(other ? 'B' : 'A')}, ring {cold.QueueSamples} to {ready.QueueSamples}, underruns +{after.Underruns - cold.Underruns}");
+                if (cold.QueueSamples != 0 || ready.RenderChunkCount <= cold.RenderChunkCount
+                    || player.CacheInfo.PlayingFromCache || !player.IsPlaying || env.RealtimeAudio && after.Underruns != cold.Underruns)
+                    return false;
+            }
+            // M can arrive just before the cache ends. A short tail may
+            // finish while priming or even before the call on a slow host.
+            // Once priming actually began, the live source must be running.
+            player.Stop();
+            player.SetCachePlayback(true);
+            player.Play();
+            var before = player.AudioDebug;
+            player.SeekCache(length - TimeSpan.FromMilliseconds(50));
+            player.SetCachePlayback(false);
+            if (player.AudioDebug.RenderChunkCount > before.RenderChunkCount && !player.IsPlaying)
+                return false;
+
+            player.Stop();
+            player.SetCachePlayback(true);
+            player.SeekCache(TimeSpan.FromSeconds(1));
+            player.SetCachePlayback(false);
+            return !player.IsPlaying && player.CurrentTime == TimeSpan.Zero && player.AudioDebug.QueueSamples == 0;
+        }, "M primes a cold ring before unmuting live output, but a paused switch leaves the engine idle");
+
+        r.Check("waiting at a seek ahead of a growing mix is separate from starvation and natural ends", () =>
+        {
+            using var player = new SidPlayer(env.Roms);
+            player.LoadSidFile(env.TunePath);
+            player.StartCacheRender(TimeSpan.FromSeconds(1), null);
+            if (!Fixtures.WaitWhileRendering(player, TimeSpan.FromSeconds(30)).Complete)
+                return false;
+            player.SetCachePlayback(true);
+            player.StartCacheRender(TimeSpan.FromMinutes(10), null);
+            var position = TimeSpan.FromMinutes(9);
+            player.SeekCache(position);
+            player.Play();
+            if (!SpinWait.SpinUntil(() => player.AudioDebug.PcmWaits > 1, TimeSpan.FromSeconds(10)))
+                return false;
+            player.Pause();
+            var debug = player.AudioDebug;
+            return debug is { PcmWaits: > 1, PcmUnderruns: 0, PcmEnds: 0, Underruns: 0 }
+                && player.CurrentTime == position && player.CacheInfo.Rendering;
+        }, "the cursor waits for its requested audio and only the PCM wait counter advances");
+
         r.Check("a short render completes, seeks, and writes a WAV", () =>
         {
             using var player = new SidPlayer(env.Roms);
@@ -335,6 +481,9 @@ internal static class CacheChecks
             player.StartCacheRender(TimeSpan.FromSeconds(2), Path.Combine(blocker, "x.wav"));
             AudioCacheInfo failed = Fixtures.WaitWhileRendering(player, TimeSpan.FromSeconds(60));
             Console.WriteLine($"          result {failed.LastResult}: {failed.LastError}");
+            player.StartCacheRender(TimeSpan.FromSeconds(2), null);
+            if (!player.CacheInfo.ExportFailed || player.CacheInfo.LastError != failed.LastError)
+                return false;
 
             // A complete cache is exported from memory, complete from the first look.
             string wav = Path.Combine(env.Scratch, "retry.wav");
@@ -344,7 +493,7 @@ internal static class CacheChecks
 
             return failed.LastResult < 0 && failed.LastError.Length > 0
                 && failed.Complete && string.IsNullOrEmpty(failed.WavPath)
-                && fromMemory && written.LastResult == 0 && written.WavPath == wav && File.Exists(wav);
+                && fromMemory && !written.ExportFailed && written.LastResult == 0 && written.WavPath == wav && File.Exists(wav);
         }, "the export fails with its reason and names no file; the cache stays complete, and the next K writes it from memory");
 
         r.Check("Space plays a PCM cache again once it has played to its end", () =>
@@ -364,6 +513,9 @@ internal static class CacheChecks
             while (player.IsPlaying && DateTime.UtcNow < deadline)
                 Thread.Sleep(20);
             bool ended = !player.IsPlaying && player.CurrentTime >= TimeSpan.FromMilliseconds(990);
+            if (!SpinWait.SpinUntil(() => player.AudioDebug.PcmEnds == 1, TimeSpan.FromSeconds(2))
+                || player.AudioDebug is not { PcmWaits: 0, PcmUnderruns: 0 })
+                return false;
 
             player.Play();
             Thread.Sleep(200);
@@ -396,15 +548,15 @@ internal static class CacheChecks
             long expected = 44 + (long)ready.RenderedSamples * sizeof(short);
             bool written = File.Exists(wav) && new FileInfo(wav).Length == expected && !Directory.EnumerateFiles(env.Scratch, "*.part").Any();
 
-            // A different length is a different cache, so that one is rendered.
-            player.StartCacheRender(TimeSpan.FromSeconds(3), Path.Combine(env.Scratch, "other.wav"));
+            // A longer mix needs samples that are not in the existing cache.
+            player.StartCacheRender(TimeSpan.FromSeconds(5), Path.Combine(env.Scratch, "other.wav"));
             AudioCacheInfo other = player.CacheInfo;
             player.CancelCacheRender();
 
             return during.Complete && during.PlayingFromCache && during.RenderedSamples == ready.RenderedSamples
                 && done.Complete && done.LastResult == 0 && done.WavPath == wav && done.PlayingFromCache
                 && written && !other.Complete;
-        }, "playing from the complete cache throughout, the WAV holds exactly its samples, and a new length re-renders");
+        }, "playing from the complete cache throughout, the WAV holds exactly its samples, and a longer duration requires rendering");
 
         r.Check("K while the prerender runs lets that render write the WAV, keeping its samples and cache playback", () =>
         {
@@ -678,11 +830,12 @@ internal static class CacheChecks
             TimeSpan after = player.CurrentTime;
             var pcm = player.AudioDebug;
             Console.WriteLine($"          live {first:0.00} s and {second:0.00} s, cache {cached:0.00} s; clock {before.TotalSeconds:0.0} to {after.TotalSeconds:0.0} s");
-            Console.WriteLine($"          underruns: warmup {warm.Underruns}, mute +{unmuted.Underruns - warm.Underruns}, prerender +{live.Underruns - unmuted.Underruns}, PCM +{pcm.Underruns - live.Underruns}");
+            Console.WriteLine($"          underruns: warmup {warm.Underruns}, mute +{unmuted.Underruns - warm.Underruns}, prerender +{live.Underruns - unmuted.Underruns}, PCM +{pcm.PcmUnderruns - live.PcmUnderruns}, waits +{pcm.PcmWaits - live.PcmWaits}");
             Console.WriteLine($"          longest device interval {pcm.MaxCallbackGapUs} us, live render {pcm.MaxLiveRenderUs} us");
             return pcm.MaxCallbackGapUs > 0 && pcm.MaxLiveRenderUs > 0
                 && first < 3 && second < 2 && cached < 30 && playsOn && player.IsPlaying && player.CacheInfo.PlayingFromCache
                 && live.CallbackCount > warm.CallbackCount && (!env.RealtimeAudio || pcm.Underruns == warm.Underruns)
+                && pcm.PcmUnderruns == live.PcmUnderruns && pcm.PcmWaits == live.PcmWaits
                 && after >= before && after < before + TimeSpan.FromSeconds(cached + 2);
         }, "the level falls and returns, and the cache's clock runs on from the same place");
 

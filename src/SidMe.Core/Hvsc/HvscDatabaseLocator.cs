@@ -29,6 +29,21 @@ public sealed record HvscCollection(string? Root, string? RelativePath, string? 
         return (FindDatabase(configured, configured, "Songlengths.md5").Path, FindDatabase(configured, configured, "STIL.txt").Path);
     }
 
+    // Local STIL names files in this root. If only STIL came from elsewhere,
+    // its paths belong to the catalogue beside it, just as in Resolve.
+    internal static string? StilCatalogue(string root, string lengths, string stil)
+    {
+        if (InCollection(root, "STIL.txt").Contains(stil, StringComparer.Ordinal)
+            || Path.GetDirectoryName(stil) == Path.GetDirectoryName(lengths))
+            return lengths;
+
+        string beside = Path.Combine(Path.GetDirectoryName(stil) ?? string.Empty, "Songlengths.md5");
+        if (File.Exists(beside))
+            return beside;
+        return BesideExecutable("STIL.txt").Contains(stil, StringComparer.Ordinal)
+            ? BesideExecutable("Songlengths.md5").FirstOrDefault(File.Exists) : null;
+    }
+
     /// <summary>The file for an HVSC path such as /MUSICIANS/H/Hubbard_Rob/Commando.sid in a collection.</summary>
     internal static string FilePath(string? root, string hvscPath) =>
         Path.Combine(root ?? string.Empty, hvscPath.TrimStart('/').Replace('/', Path.DirectorySeparatorChar));

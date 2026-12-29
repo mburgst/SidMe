@@ -16,15 +16,15 @@ internal sealed partial class PlayerSession : IDisposable
     public const float VolumeStep = 0.05f;
     private static readonly TimeSpan SeekStep = TimeSpan.FromSeconds(5);
 
-    private readonly bool _configWritable;
+    public bool ConfigWritable { get; }
+    public long SongGeneration { get; private set; }
     private readonly RomSet _activeRoms;
     private readonly PlayQueue _queue;
     private string _lastDirectory;
 
     /// <summary>
-    /// The file the last load was attempted for, loaded or not. PgUp/PgDn step
-    /// from here, so a file that would not load is stepped over instead of being
-    /// tried again on every key press.
+    /// The last loaded file or a neighbour tried explicitly with PgUp/PgDn.
+    /// A rejected manual selection must not redirect either key.
     /// </summary>
     private string? _lastAttempted;
 
@@ -73,7 +73,7 @@ internal sealed partial class PlayerSession : IDisposable
         Player = player;
         Config = config;
         Roms = _activeRoms = roms;
-        _configWritable = configWritable;
+        ConfigWritable = configWritable;
         _queue = new PlayQueue(config);
         _lastDirectory = Paths.FirstExistingDirectory(Paths.DirectoryOf(config.LastSidFile), config.LastDirectory);
         Volume = Math.Clamp(config.Volume, 0.0f, MaxVolume);
@@ -131,9 +131,7 @@ internal sealed partial class PlayerSession : IDisposable
     /// The Songlengths.md5 of the configured root, which the search reads; null
     /// without a root that holds one.
     /// </summary>
-    public string? HvscSongLengthsPath =>
-        HvscDatabaseLocator.NormalizeExistingDirectory(Config.HvscRootFolder) is string root
-            ? HvscCollection.ConfiguredDatabases(root).SongLengthsPath : null;
+    public string? HvscSongLengthsPath => AppConfigStore.SongLengthsForShuffle(Config.HvscRootFolder);
 
     /// <summary>The file for an HVSC path such as /MUSICIANS/H/Hubbard_Rob/Commando.sid, under the configured root.</summary>
     public string HvscFilePath(string hvscPath) =>
@@ -158,7 +156,7 @@ internal sealed partial class PlayerSession : IDisposable
         // Startup promised to leave an unreadable file alone. Saving used to keep
         // that promise only until the first command, which then wrote this
         // session's defaults over the user's tunables and HVSC root.
-        if (!_configWritable)
+        if (!ConfigWritable)
             return "settings.json could not be read or backed up at startup. This session leaves it as it is.";
 
         try
@@ -197,12 +195,12 @@ internal sealed partial class PlayerSession : IDisposable
         }
         else if (loaded.CacheComplete)
         {
-            outcome = $"SID loaded, playing; PCM cache ready ({TimeFormat.ClockTenths(loaded.CacheLength)}).";
+            outcome = $"SID loaded, playing; PCM cache ready ({TimeFormat.Duration(loaded.CacheLength)}).";
             hint = "M plays from it, ←/→ seek.";
         }
         else
         {
-            outcome = $"SID loaded, playing; PCM cache rendering ({TimeFormat.ClockTenths(loaded.CacheLength)}).";
+            outcome = $"SID loaded, playing; PCM cache rendering ({TimeFormat.Duration(loaded.CacheLength)}).";
             hint = "K writes a WAV.";
         }
 
@@ -232,10 +230,7 @@ internal sealed partial class PlayerSession : IDisposable
     private LoadOutcome Load(string path, int subtune = 0, bool play = true, bool goingBack = false,
         IReadOnlyList<string>? playlist = null)
     {
-        // A failed PgDn still advances through broken files. A rejected
-        // replacement list, however, must leave the old navigation intact.
-        if (playlist is null && !goingBack)
-            _lastAttempted = path;
+        CancelPendingFiles();
         string? abandoned = AbandonedExportNote();
 
         // No managed Stop or cache cancel first: the bridge's load already cancels
@@ -244,6 +239,13 @@ internal sealed partial class PlayerSession : IDisposable
         try
         {
             Player.LoadSidFile(path, subtune);
+            // A suppressed address was saved for future files. Load first so
+            // that an invalid selection cannot disturb the current playback.
+            if (_deferredSettings is { } pending && pending.ThirdSidAddress != Player.Settings.ThirdSidAddress)
+            {
+                Player.ApplySettings(pending);
+                _deferredSettings = null;
+            }
         }
         catch
         {
@@ -320,6 +322,8 @@ internal sealed partial class PlayerSession : IDisposable
 
     private void ResetTransport(bool keepComparison = false)
     {
+        SongGeneration++;
+        CancelPendingFiles();
         CancelPendingSwitch();
         if (!keepComparison)
             _compared = null;
@@ -351,9 +355,11 @@ internal sealed partial class PlayerSession : IDisposable
 
     public string TogglePlay()
     {
-        if (Player.IsPlaying)
+        CancelPendingFiles();
+        if (PlaybackRequested)
         {
-            Player.Pause();
+            if (Player.IsPlaying)
+                Player.Pause();
             _wasPlaying = false;
             // A pause while auto-advance waits for an export holds: the next
             // song used to start by itself the moment the export finished.
@@ -361,6 +367,11 @@ internal sealed partial class PlayerSession : IDisposable
             return "Paused.";
         }
 
+        if (AtExtensionBoundary)
+        {
+            _wasPlaying = true;
+            return "Waiting for the longer PCM cache.";
+        }
         StartPlayback();
         return "Playing.";
     }
@@ -413,7 +424,7 @@ internal sealed partial class PlayerSession : IDisposable
         if (target == info.CurrentSong)
             return $"Subtune {target} is the one loaded. S, then Space, start it over.";
 
-        bool wasPlaying = Player.IsPlaying;
+        bool wasPlaying = PlaybackRequested;
         string? abandoned = AbandonedExportNote();
         Player.SetSubtune(target);
         ResetTransport();
@@ -434,36 +445,26 @@ internal sealed partial class PlayerSession : IDisposable
     /// </summary>
     public string StepFile(int delta)
     {
+        if (delta > 0 && _pendingFiles is { Playlist: null } draw)
+            return OpenNext(draw);
+        CancelPendingFiles();
         string? anchor = _lastAttempted ?? CurrentFile;
         if (anchor is null)
             return "Load a SID first.";
 
         if (!PlayOrders.IsShuffle(Config.PlayOrder))
         {
-            return _queue.Beside(anchor, delta) is string file ? LoadTune(file)
-                : Playlist.Count > 0 ? "There is no other tune in the playlist."
-                : "There is no other .sid file in this folder.";
+            if (_queue.Beside(anchor, delta) is not string file)
+                return Playlist.Count > 0 ? "There is no other tune in the playlist."
+                    : "There is no other .sid file in this folder.";
+            _lastAttempted = file;
+            return LoadTune(file);
         }
 
-        int skipped = 0;
         if (delta > 0)
-        {
-            // A fresh draw can keep presenting the same broken tune ahead of
-            // the history. Continue this draw, including its history fallback.
-            foreach (string next in _queue.After(CurrentFile ?? anchor).Take(MaxShuffleAttempts))
-            {
-                try
-                {
-                    string loaded = LoadTune(next);
-                    return Compose(SkippedNote(skipped), loaded);
-                }
-                catch (Exception ex) when (ex is InvalidOperationException or InvalidDataException or IOException or UnauthorizedAccessException)
-                {
-                    skipped++;
-                }
-            }
-            return Compose(SkippedNote(skipped), "There is no other tune to shuffle to.");
-        }
+            return OpenNext(new PendingFiles(_queue.After(CurrentFile ?? anchor)));
+
+        int skipped = 0;
 
         while (_queue.TakePrevious() is string previous)
         {
@@ -497,6 +498,7 @@ internal sealed partial class PlayerSession : IDisposable
 
     public string PlayDropped(IReadOnlyList<string> paths, out bool accepted)
     {
+        CancelPendingFiles();
         accepted = false;
         if (paths.Count == 1 && !Directory.Exists(paths[0]))
         {
@@ -514,26 +516,9 @@ internal sealed partial class PlayerSession : IDisposable
         if (files.Count == 0)
             return "There is no .sid file in there.";
 
-        int skipped = 0;
-        foreach (string file in files)
-        {
-            try
-            {
-                string loaded = DescribeLoad(Load(file, playlist: folder ? [] : files));
-                accepted = true;
-                if (folder)
-                    return Compose(SkippedNote(skipped), loaded);
-                return Compose($"Playlist of {files.Count:N0} {(files.Count == 1 ? "tune" : "tunes")}.", SkippedNote(skipped), loaded);
-            }
-            catch (Exception ex) when (ex is InvalidOperationException or InvalidDataException or IOException or UnauthorizedAccessException)
-            {
-                skipped++;
-                if (skipped == MaxShuffleAttempts)
-                    break;
-            }
-        }
-
-        throw new InvalidOperationException("None of the dropped files would load.");
+        string result = OpenNext(new PendingFiles(files, playlist: folder ? [] : files));
+        accepted = _pendingFiles is null;
+        return result;
     }
 
     /// <summary>Plays a tune out of a list, which is what plays on after it.</summary>
@@ -622,6 +607,8 @@ internal sealed partial class PlayerSession : IDisposable
 
     public string ToggleAutoAdvance()
     {
+        if (_pendingFiles?.Ended is not null)
+            CancelPendingFiles();
         Config.AutoAdvance = !Config.AutoAdvance;
         string? saveWarning = TrySaveConfig();
         return WithSaveWarning(Config.AutoAdvance
@@ -650,6 +637,9 @@ internal sealed partial class PlayerSession : IDisposable
         if (FinishDeferredResize() is string export)
             return export;
 
+        if (_pendingFiles is { } request)
+            return OpenNext(request);
+
         if (WatchComparison() is string compared)
             return compared;
 
@@ -660,6 +650,10 @@ internal sealed partial class PlayerSession : IDisposable
         }
 
         bool playing = Player.IsPlaying;
+        // The device stopped at the old end while an export still owns the
+        // shorter cache. Keep the play request until the extended cache takes over.
+        if (!playing && WaitingForExtension)
+            return null;
         bool stoppedByItself = _wasPlaying && !playing;
         _wasPlaying = playing;
 
@@ -681,12 +675,12 @@ internal sealed partial class PlayerSession : IDisposable
                     if (_advancePending)
                         return null;
                     _advancePending = true;
-                    return $"End of song ({TimeFormat.ClockTenths(songLength)}). Moving on once the WAV export has finished.";
+                    return $"End of song ({TimeFormat.Duration(songLength)}). Moving on once the WAV export has finished.";
                 }
 
                 // The export it waited for has finished. Say how: the advance
                 // replaces the cache, and nothing else would ever report it.
-                string ended = $"End of song ({TimeFormat.ClockTenths(songLength)}).";
+                string ended = $"End of song ({TimeFormat.Duration(songLength)}).";
                 return Advance(_advancePending ? Compose(ExportOutcome(cache), ended) : ended);
             }
         }
@@ -695,7 +689,7 @@ internal sealed partial class PlayerSession : IDisposable
             return null;
 
         if (Player.CacheInfo.PlayingFromCache)
-            return $"Reached the end of the PCM cache at {TimeFormat.ClockTenths(Player.CurrentTime)}. Space plays it again.";
+            return $"Reached the end of the PCM cache at {TimeFormat.Duration(Player.CurrentTime)}. Space plays it again.";
 
         // Live playback never ends by itself. The render thread stops it only when
         // libsidplayfp fails, for example on a tune that runs into an illegal
@@ -754,41 +748,8 @@ internal sealed partial class PlayerSession : IDisposable
                 prerenderFailure is null ? null : $"PCM cache not started: {prerenderFailure}");
         }
 
-        int skipped = 0;
-        if (CurrentFile is string current)
-        {
-            // Bound the cost of trying unreadable files in a large shuffle.
-            foreach (string nextFile in _queue.After(current).Take(PlayOrders.IsShuffle(Config.PlayOrder) ? MaxShuffleAttempts : int.MaxValue))
-            {
-                try
-                {
-                    LoadOutcome loaded = Load(nextFile);
-                    return Compose(
-                        ended,
-                        SkippedNote(skipped),
-                        $"Now {Path.GetFileName(nextFile)}.",
-                        loaded.PlayFailure is null ? null : $"It could not start: {loaded.PlayFailure}",
-                        loaded.PrerenderFailure is null ? null : $"PCM cache not started: {loaded.PrerenderFailure}",
-                        SaveNote(loaded.SaveWarning));
-                }
-                catch (Exception ex) when (ex is InvalidOperationException or InvalidDataException or IOException or UnauthorizedAccessException)
-                {
-                    // A broken file in the folder must not end the session's
-                    // listening; the next one gets its turn.
-                    skipped++;
-                }
-            }
-        }
-
-        // Nothing left: stop, rather than let the last song loop on past its end.
-        if (HasTune)
-            Stop();
-        return Compose(ended, SkippedNote(skipped), Config.PlayOrder == PlayOrders.Folder
-            ? $"That was the last tune in the {(Playlist.Count > 0 ? "playlist" : "folder")}; stopped."
-            : "No other tune would load; stopped.");
+        return OpenNext(new PendingFiles(CurrentFile is string current ? _queue.After(current) : [], ended));
     }
-
-    private const int MaxShuffleAttempts = 20;
 
     /// <summary>Z: the next play order; the one over all of HVSC only with a collection to draw from.</summary>
     public string CyclePlayOrder() => SetPlayOrder(Config.PlayOrder switch
@@ -803,6 +764,7 @@ internal sealed partial class PlayerSession : IDisposable
     {
         if (order == PlayOrders.ShuffleHvsc && HvscSongLengthsPath is null)
             return "There is no HVSC collection to shuffle: D downloads it, H picks its folder.";
+        CancelPendingFiles();
         Config.PlayOrder = order;
         return WithSaveWarning(PlayOrders.Describe(order), TrySaveConfig());
     }
@@ -840,8 +802,7 @@ internal sealed partial class PlayerSession : IDisposable
         string? abandoned = AbandonedExportNote();
         Player.SetMutedVoices(voices.Muted);
         Voices = voices;
-        string? failure = TryStartPrerender().Failure;
-        RestartComparison();
+        string? failure = RestartMix();
         AudioCacheInfo cache = RenderBaseline ?? Player.CacheInfo;
         bool later = cache.PlayingFromCache && cache.Rendered < cache.Position;
         return WithPrerenderNote(Compose(abandoned, voices.Describe(), later ? "Heard once the PCM cache is rendered up to here." : null), failure);
@@ -918,10 +879,14 @@ internal sealed partial class PlayerSession : IDisposable
             SaveNote(loaded.SaveWarning));
     }
 
-    // An edit to an inactive SIDLite option belongs in the next engine
-    // configuration. Applying it to the current engine would rewind the tune.
+    // Applying an inactive option to the current engine would rewind the tune.
     private SidPlaybackSettings? _deferredSettings;
     public SidPlaybackSettings PlaybackSettings => _deferredSettings is { } pending ? pending with { } : Player.Settings;
+
+    // The bridge suppresses a third chip over a file's own second chip.
+    private SidPlaybackSettings ForCurrentTune(SidPlaybackSettings settings) =>
+        HasTune && Player.CurrentInfo is { SidChips: >= 2, SidBase2: > 0 } info && settings.ThirdSidAddress == info.SidBase2
+            ? settings with { ThirdSidAddress = 0 } : settings;
 
     /// <param name="edited">The config screen's result: null when nothing changed.</param>
     public string ApplySettings(SidPlaybackSettings? edited)
@@ -932,15 +897,19 @@ internal sealed partial class PlayerSession : IDisposable
         SidPlaybackSettings applied = PlaybackSettings;
         if (edited == applied)
             return "Config unchanged.";
-        if (applied.EmulationEngine == 1 && edited.EmulationEngine == 1
-            && ConfigOptions.Difference(applied, edited).Length == 0)
+        var before = ForCurrentTune(applied);
+        var after = ForCurrentTune(edited);
+        if (before == after || (applied.EmulationEngine == 1 && edited.EmulationEngine == 1
+            && ConfigOptions.Difference(before, after).Length == 0))
         {
             _deferredSettings = edited;
             Config.Playback = edited with { };
-            return WithSaveWarning("Options updated for ReSIDfp. SIDLite playback is unchanged.", TrySaveConfig());
+            return WithSaveWarning(applied.ThirdSidAddress != edited.ThirdSidAddress
+                ? "SID address updated for other tunes. This tune already supplies that chip."
+                : "Options updated for ReSIDfp. SIDLite playback is unchanged.", TrySaveConfig());
         }
 
-        bool wasPlaying = Player.IsPlaying;
+        bool wasPlaying = PlaybackRequested;
         string? abandoned = AbandonedExportNote();
         Player.ApplySettings(edited);
         _deferredSettings = null;
@@ -1006,6 +975,7 @@ internal sealed partial class PlayerSession : IDisposable
     /// <summary>Takes the collection's databases into use and saves the root. Returns why it could not be saved, or null.</summary>
     private string? UseHvscRoot(string root, bool rebuildSearch = false)
     {
+        CancelPendingFiles();
         _search?.Dispose();
         _search = null;
         HvscDatabaseIndex.Invalidate();
@@ -1049,6 +1019,7 @@ internal sealed partial class PlayerSession : IDisposable
 
     public void Dispose()
     {
+        CancelPendingFiles();
         DropSheet();
         HvscDownload.Dispose();
         _search?.Dispose();

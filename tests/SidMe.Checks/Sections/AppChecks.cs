@@ -977,6 +977,7 @@ internal static class AppChecks
             return;
 
         LibraryChecks.Navigation(r, env);
+        SessionTransitionChecks.Run(r, env);
 
         r.Check("rejected drops and favourites keep the original playlist and navigation", () =>
         {
@@ -990,7 +991,7 @@ internal static class AppChecks
                 new AppConfiguration { HvscRootFolder = root, AutoAdvance = false }, env.Roms);
             session.PlayDropped(tunes);
             foreach (Func<string> drop in new Func<string>[]
-                { () => session.PlayDropped([bad, alsoBad]), () => session.PlayDropped([bad]), () => session.PlayFromList([bad], bad) })
+                { () => session.PlayDropped([bad, alsoBad]), () => session.PlayDropped([bad]), () => session.PlayFromList([bad], bad), () => session.LoadTune(bad) })
             {
                 try { drop(); return false; }
                 catch (Exception ex) when (ex is InvalidOperationException or InvalidDataException) { }

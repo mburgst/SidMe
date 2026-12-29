@@ -71,7 +71,7 @@ typedef struct SidFpDebugInfo
     int32_t playing;
     uint32_t installedSids;
     uint32_t queueSamples;   // samples buffered in the PCM ring
-    uint32_t underruns;      // device callbacks that found too little buffered audio
+    uint32_t underruns;      // live callbacks that found too little buffered audio
     char lastError[256];
     // Appended in ABI 6: the largest sample magnitude in the last block handed to
     // the device, after volume scaling. 0 when paused or silent.
@@ -82,6 +82,10 @@ typedef struct SidFpDebugInfo
     // ABI 16: lifetime maxima in microseconds, excluding intentional pauses.
     uint32_t maxCallbackGapUs;
     uint32_t maxLiveRenderUs;
+    // ABI 17: cache playback, counted separately from the live ring.
+    uint32_t pcmWaits;        // callbacks waiting for a seek or resumed mix
+    uint32_t pcmUnderruns;    // other short blocks while audio is still rendering
+    uint32_t pcmEnds;         // stops at the cache's end, including a final partial cache
 } SidFpDebugInfo;
 
 typedef struct SidFpCacheInfo
@@ -170,6 +174,7 @@ typedef struct SidFpSettings
 //   -70..-72   settings
 //   -80..-87   PCM cache API (-86: the cache has not reached the live position
 //              yet; -87: it ends, or will end, before that position)
+//   -89        another WAV destination is already attached to this render
 //   -100..-103 comparison of two settings (-101: none was started; -86 and -87 as for
 //              the cache)
 //   -200       a C++ exception was caught at the ABI boundary
@@ -186,7 +191,7 @@ typedef struct SidFpSettings
 // ABI handshake. Bumped whenever a struct passed across this boundary changes
 // shape or an export is added. The managed side checks it once at startup so a stale bridge DLL next
 // to the executable fails loudly instead of reading past the end of a struct.
-#define SIDFP_ABI_VERSION 16
+#define SIDFP_ABI_VERSION 17
 
 SIDFP_API int32_t sidfp_abi_version(void);
 
@@ -242,6 +247,8 @@ SIDFP_API int32_t sidfp_set_settings(SidFpHandle handle, const SidFpSettings* se
 // Zero requests the three-minute default. Positive durations use whole
 // frames, up to one hour. A restart of the same interrupted job reuses its
 // prefix and keeps the playback position, including when adding a WAV.
+// Repeating the same destination is a no-op. A second destination on
+// the same running job fails with -89 and leaves the original export intact.
 SIDFP_API int32_t sidfp_cache_start(SidFpHandle handle, uint32_t targetMs, const char* wavPath);
 // If the old mix is still playing beyond the new mix's end, cancellation
 // pauses there and returns 1. Play resumes the new render at the saved cursor.

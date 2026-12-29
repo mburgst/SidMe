@@ -234,7 +234,12 @@ internal sealed class PlayerViewModel : ViewModel
 
     /// <summary>Seconds. The timer sets it; while <see cref="IsScrubbing"/>, only the slider does.</summary>
     public double Position { get => _position; set => Set(ref _position, value); }
-    public bool IsScrubbing { get; set; }
+    private long? _scrubSong;
+    public bool IsScrubbing
+    {
+        get => _scrubSong == Session.SongGeneration;
+        set => _scrubSong = value ? Session.SongGeneration : null;
+    }
 
     /// <summary>Per cent, two-way: a move of the slider goes to the session in its own steps.</summary>
     public double Volume
@@ -301,7 +306,7 @@ internal sealed class PlayerViewModel : ViewModel
         {
             SidPlayer player = Session.Player;
             HasTune = player.HasTune;
-            IsPlaying = HasTune && player.IsPlaying;
+            IsPlaying = HasTune && Session.PlaybackRequested;
             TimeSpan time = HasTune ? player.CurrentTime : TimeSpan.Zero;
             Time = PlayerText.Time(time, Session.CurrentSongLength);
             if (!IsScrubbing)

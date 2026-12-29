@@ -83,6 +83,36 @@ internal static class GuiChecks
             return opened && subtune && paused && next && advance;
         }, "A.sid playing and marked in its folder; N, Space, PgDn and A each did their part");
 
+        Check("a song change cancels a pending slider seek", () =>
+        {
+            (PlayerViewModel player, MainWindow window) = Open(new StartRequest.PlayFile(tunes[0], 0));
+            using PlayerSession session = player.Session;
+            try
+            {
+                player.IsScrubbing = true;
+                player.NextSubtune();
+                if (player.IsScrubbing)
+                    return false;
+                player.IsScrubbing = true;
+                player.NextFile();
+                return !player.IsScrubbing && session.CurrentFile == tunes[1] && !session.Player.CacheInfo.PlayingFromCache;
+            }
+            finally { window.Close(); }
+        }, "releasing the old drag cannot seek in a different song");
+
+        Check("startup protection offers no retry when closing the window", () =>
+        {
+            using var session = new PlayerSession(new SidPlayer(env.Roms), new AppConfiguration(), env.Roms, configWritable: false);
+            var player = new PlayerViewModel(session, null, null);
+            var window = new MainWindow(player, new StartRequest.Nothing());
+            window.Show();
+            player.VolumeDown();
+            window.Close();
+            bool warned = window.QuitQuestion.IsVisible && !window.RetrySave.IsVisible;
+            window.QuitAnyway.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            return warned && !window.IsVisible;
+        }, "the window offers only stay and quit for permanent protection");
+
         Check("closing reports late settings damage and retry writes pending changes after repair", () =>
         {
             string? previous = Environment.GetEnvironmentVariable(AppConfigStore.ConfigDirectoryVariable);

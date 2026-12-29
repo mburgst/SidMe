@@ -46,7 +46,7 @@ internal sealed class HvscSearch(string root, string songLengthsPath, string? st
         try
         {
             TuneIndex index = _index is { StilError: not null } previous && stilPath is not null
-                ? previous.RetryStil(stilPath, _cancel.Token)
+                ? previous.RetryStil(root, songLengthsPath, stilPath, _cancel.Token)
                 : TuneIndex.Load(root, songLengthsPath, stilPath, done => Volatile.Write(ref _progress, done), _cancel.Token, rebuild: rebuild);
             lock (_gate)
             {

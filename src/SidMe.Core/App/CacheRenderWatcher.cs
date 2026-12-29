@@ -50,7 +50,7 @@ internal sealed class CacheRenderWatcher
         // An export names its file: K's own message gave the path, and this is
         // the only other place it is shown.
         if (now.Complete && !string.IsNullOrWhiteSpace(now.WavPath))
-            return $"WAV written: {now.WavPath} ({TimeFormat.ClockTenths(now.Rendered)}).";
+            return $"WAV written: {now.WavPath} ({TimeFormat.Duration(now.Rendered)}).";
 
         return null;
     }

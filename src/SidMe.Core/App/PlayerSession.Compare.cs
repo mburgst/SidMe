@@ -65,11 +65,15 @@ internal sealed partial class PlayerSession
             return "Load a SID first.";
         other = SidPlaybackSettings.Normalize(other);
         SidPlaybackSettings current = PlaybackSettings;
-        string difference = ConfigOptions.Difference(current, other);
+        string difference = ConfigOptions.Difference(ForCurrentTune(current), ForCurrentTune(other));
         if (difference.Length == 0)
+        {
+            if (current.ThirdSidAddress != other.ThirdSidAddress)
+                return "Nothing to compare. The tune already supplies that SID.";
             return current.EmulationEngine == 1 && current != other
                 ? "Nothing to compare. SIDLite ignores the changed options."
                 : "Nothing to compare: these are the settings in use.";
+        }
 
         // The bridge drops B's samples when a draft replaces it. Switch
         // safely to A first, even if its render was previously cancelled.
@@ -101,8 +105,25 @@ internal sealed partial class PlayerSession
     }
 
     /// <summary>Takes B's settings for the player's own, as if they had been set in the configuration.</summary>
-    public string KeepCompared() =>
-        Compared is SidPlaybackSettings other ? ApplySettings(other) : "There is no comparison running; E starts one.";
+    public string KeepCompared()
+    {
+        if (Compared is not SidPlaybackSettings other)
+            return "There is no comparison running; E starts one.";
+
+        // A SIDLite comparison cannot audition ReSIDfp-only options. In
+        // particular keep edits made to them while B was rendering or playing.
+        if (other.EmulationEngine == 1 && _deferredSettings is { EmulationEngine: 1 } pending)
+            other = other with
+            {
+                DigiBoost = pending.DigiBoost, SamplingMethod = pending.SamplingMethod,
+                Filter6581Curve = pending.Filter6581Curve, Filter6581Range = pending.Filter6581Range,
+                Filter8580Curve = pending.Filter8580Curve, Caps6581 = pending.Caps6581,
+                CombinedWaveformsStrength = pending.CombinedWaveformsStrength, StrongPulseSaw = pending.StrongPulseSaw,
+                DacLeakage = pending.DacLeakage, Offset6581 = pending.Offset6581,
+                DcbRes = pending.DcbRes, NoiseLevel = pending.NoiseLevel,
+            };
+        return ApplySettings(other);
+    }
 
     public string EndCompare()
     {
@@ -132,7 +153,8 @@ internal sealed partial class PlayerSession
             throw new InvalidOperationException($"PCM cache not started: {failure}");
     }
 
-    private bool IsDifferent(SidPlaybackSettings other) => ConfigOptions.Difference(PlaybackSettings, other).Length > 0;
+    private bool IsDifferent(SidPlaybackSettings other) =>
+        ConfigOptions.Difference(ForCurrentTune(PlaybackSettings), ForCurrentTune(other)).Length > 0;
 
     /// <summary>The first thing anybody wants to hear: the tune on the other SID.</summary>
     private SidPlaybackSettings WithOtherChip() => PlaybackSettings with

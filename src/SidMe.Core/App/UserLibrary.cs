@@ -21,9 +21,15 @@ internal sealed partial class UserLibrary(string? path = null)
         public List<LibraryTune> Favourites { get; set; } = [];
         public List<LibraryTune> Recent { get; set; } = [];
         internal bool NeedsRepair { get; set; }
+
+        internal void WriteTo(Stream destination) =>
+            JsonSerializer.Serialize(destination, this, LibraryJson.Default.Lists);
     }
 
-    [JsonSourceGenerationOptions(WriteIndented = true)]
+    // Understand older spellings. Rescue an unfamiliar schema with the same
+    // backup path as damaged JSON instead of silently dropping its contents.
+    [JsonSourceGenerationOptions(WriteIndented = true, PropertyNameCaseInsensitive = true,
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow, AllowDuplicateProperties = false)]
     [JsonSerializable(typeof(Lists))]
     private sealed partial class LibraryJson : JsonSerializerContext;
 
@@ -31,6 +37,7 @@ internal sealed partial class UserLibrary(string? path = null)
     private string FilePath => _file.FullName;
     private Lists? _lists;
     private (long Size, DateTime Written) _stamp;
+    private Guid _revision;
     private int _version;
 
     private (long Size, DateTime Written) Stamp()
@@ -115,8 +122,22 @@ internal sealed partial class UserLibrary(string? path = null)
         }
     }
 
-    private static int IndexOf(List<LibraryTune> tunes, string file) =>
-        tunes.FindIndex(tune => Paths.SameFile(tune.Path, file));
+    private static int IndexOf(List<LibraryTune> tunes, string file)
+    {
+        for (int i = 0; i < tunes.Count; i++)
+        {
+            string path = tunes[i].Path;
+            if (Paths.SameFile(path, file))
+                return i;
+            // A relative entry may have come online since the last read.
+            // Only probe the filesystem for a plausible candidate.
+            if (!Path.IsPathFullyQualified(path)
+                && Path.GetFileName(path.AsSpan()).Equals(Path.GetFileName(file.AsSpan()), StringComparison.OrdinalIgnoreCase)
+                && LibraryPath(path) is string resolved && Paths.SameFile(resolved, file))
+                return i;
+        }
+        return -1;
+    }
 
     private void Change(Action<Lists> change, LibraryTune? played = null)
     {
@@ -125,17 +146,28 @@ internal sealed partial class UserLibrary(string? path = null)
         // and never use the cached lists as the basis for an actual edit.
         bool Unchanged(Lists? view) => played is not null
             && view is { NeedsRepair: false, Recent.Count: > 0 and <= RecentLimit } && view.Recent[0] == played;
-        if (Unchanged(_lists) && _stamp == Stamp())
+        // Moving an existing tune to the top changes no file size and can
+        // fall in the same filesystem clock tick. Cooperating writers leave
+        // a revision in the existing lock file so a replay still sees it.
+        Span<byte> token = stackalloc byte[16];
+        Guid revision = RandomAccess.Read(guard.SafeFileHandle, token, 0) == token.Length ? new Guid(token) : Guid.Empty;
+        if (Unchanged(_lists) && _revision == revision && _stamp == Stamp())
             return;
 
         Lists lists = Read(locked: true);
         if (!Unchanged(lists))
         {
             change(lists);
-            AtomicFile.WriteText(FilePath, JsonSerializer.Serialize(lists, LibraryJson.Default.Lists));
+            // Publish the revision first. An interrupted write costs only an
+            // extra read, and a successful replace remains the final operation.
+            revision = Guid.NewGuid();
+            revision.TryWriteBytes(token);
+            RandomAccess.Write(guard.SafeFileHandle, token, 0);
+            AtomicFile.Write(FilePath, lists.WriteTo);
             lists.NeedsRepair = false;
         }
         _lists = lists;
+        _revision = revision;
         _stamp = Stamp();
         _version++;
     }

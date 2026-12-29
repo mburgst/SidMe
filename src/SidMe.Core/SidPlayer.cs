@@ -213,6 +213,7 @@ public sealed class SidPlayer : IDisposable
         SidFpNative.sidfp_set_volume(_handle, Math.Clamp(volume, 0f, 1.5f));
     }
 
+    /// <summary>Applies a changed configuration. Identical settings preserve playback, caches and any export.</summary>
     public void ApplySettings(SidPlaybackSettings settings)
     {
         EnsureAlive();
@@ -223,6 +224,11 @@ public sealed class SidPlayer : IDisposable
         RefreshAfter(SidFpNative.sidfp_set_settings(_handle, in nativeSettings));
     }
 
+    /// <summary>
+    /// Starts or reuses a PCM render. A matching shorter mix can use the completed
+    /// prefix. A memory-only request leaves the last export result available.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">A different destination is already attached to this render.</exception>
     public void StartCacheRender(TimeSpan targetLength, string? wavPath)
     {
         EnsureAlive();
