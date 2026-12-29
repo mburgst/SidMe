@@ -46,10 +46,11 @@ internal static class LibraryChecks
                 string sid = Path.GetFullPath(relative.Path);
                 File.WriteAllText(file, JsonSerializer.Serialize(new { Favourites = new[] { relative } }));
                 var library = new UserLibrary(file);
-                if (library.Favourites.Single().Path != relative.Path || library.IsFavourite(sid))
+                if (library.Favourites.Single().Path != relative.Path || library.IsFavourite(sid)
+                    || library.Snapshot(sid).IsFavourite || library.Snapshot(sid).IsFavourite)
                     return false;
                 File.WriteAllBytes(sid, Fixtures.SilentPsid());
-                return library.IsFavourite(sid) && library.IsFavourite(relative.Path)
+                return library.Snapshot(sid).IsFavourite && library.IsFavourite(sid) && library.IsFavourite(relative.Path)
                     && !library.ToggleFavourite(relative with { Path = sid }) && new UserLibrary(file).Favourites.Count == 0;
             }
             finally { Environment.CurrentDirectory = original; }
@@ -174,22 +175,18 @@ internal static class LibraryChecks
             return true;
         });
 
-        r.Check("a cached star follows the title and rechecks offline and case-dependent matches", () =>
+        r.Check("a cached star follows the title and rechecks case-dependent matches", () =>
         {
             string path = Path.Combine(env.Scratch, "star-snapshot.json");
-            string target = Path.Combine(env.Scratch, "star-later.sid");
+            string unmarked = Path.Combine(env.Scratch, "unmarked.sid");
             string alias = Path.Combine(env.Scratch, "Star-Case.sid");
             string otherCase = Path.Combine(env.Scratch, "STAR-CASE.sid");
-            var relative = new LibraryTune(Path.GetRelativePath(Environment.CurrentDirectory, target), "Later", "");
             var absolute = new LibraryTune(alias, "Case", "");
-            AtomicFile.Write(path, new UserLibrary.Lists { Favourites = [relative, absolute] }.WriteTo);
+            AtomicFile.Write(path, new UserLibrary.Lists { Favourites = [absolute] }.WriteTo);
             var library = new UserLibrary(path);
             int version = library.Version;
-            if (!library.Snapshot(alias).IsFavourite || library.Snapshot(otherCase).IsFavourite
-                || library.Snapshot(target).IsFavourite || library.Snapshot(target).IsFavourite)
-                return false;
-            File.WriteAllBytes(target, Fixtures.SilentPsid());
-            if (!library.Snapshot(target).IsFavourite || library.Snapshot(otherCase).IsFavourite)
+            if (!library.Snapshot(alias).IsFavourite || library.Snapshot(unmarked).IsFavourite
+                || library.Snapshot(unmarked).IsFavourite || library.Snapshot(otherCase).IsFavourite)
                 return false;
             File.WriteAllBytes(alias, Fixtures.SilentPsid());
             if (library.Snapshot(otherCase).IsFavourite != Paths.SameFile(alias, otherCase))
