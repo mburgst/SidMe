@@ -58,8 +58,9 @@ internal sealed class PlayQueue(AppConfiguration config)
     {
         if (Playlist.Count != files.Count)
             return false;
+        Paths.NameScan? scan = null;
         for (int i = 0; i < files.Count; i++)
-            if (Playlist[i] != files[i] && !Paths.SameFile(Path.GetFullPath(Playlist[i]), Path.GetFullPath(files[i])))
+            if (Playlist[i] != files[i] && !Paths.SameFile(Path.GetFullPath(Playlist[i]), Path.GetFullPath(files[i]), scan ??= new()))
                 return false;
         return true;
     }
@@ -201,7 +202,9 @@ internal sealed class PlayQueue(AppConfiguration config)
 
     private IEnumerable<string> ShuffledCollection(string current)
     {
-        if (HvscCollection.ConfiguredDatabases(config.HvscRootFolder).SongLengthsPath is not string songLengths)
+        // A metadata-only database beside the player cannot supply files.
+        if (HvscDatabaseLocator.NormalizeExistingDirectory(config.HvscRootFolder) is not string root
+            || HvscCollection.ConfiguredDatabases(root).SongLengthsPath is not string songLengths)
             yield break;
         HvscPathList list = HvscDatabaseIndex.GetPathList(songLengths);
         if (list.Count == 0)
@@ -219,7 +222,7 @@ internal sealed class PlayQueue(AppConfiguration config)
             int draw = Dice.Next(left);
             int index = moved.GetValueOrDefault(draw, draw);
             moved[draw] = moved.GetValueOrDefault(left - 1, left - 1);
-            string file = HvscCollection.FilePath(config.HvscRootFolder, list[index]);
+            string file = HvscCollection.FilePath(root, list[index]);
             if (Paths.SameFile(current, file) || !seen.Add(file) || !File.Exists(file))
                 continue;
             int rank = _history.FindLastIndex(item => Paths.SameFile(item, file));

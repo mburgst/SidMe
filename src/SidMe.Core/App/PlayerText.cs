@@ -45,8 +45,14 @@ internal static class PlayerText
     /// The clock, followed by the song's HVSC length when there is one. The length
     /// was only on the Song length info row, which an 80x25 terminal does not show.
     /// </summary>
-    public static string Time(TimeSpan time, TimeSpan? length) =>
-        length is TimeSpan l ? $"{TimeFormat.ClockTenths(time)} / {TimeFormat.ClockTenths(l)}" : TimeFormat.ClockTenths(time);
+    public static string Time(TimeSpan time, TimeSpan? length)
+    {
+        if (length is not TimeSpan end)
+            return TimeFormat.ClockTenths(time);
+        if (end > TimeSpan.Zero && end < TimeSpan.FromSeconds(1))
+            return $"{TimeFormat.Clock(time)}.{time.Milliseconds:000} / {TimeFormat.Clock(end)}.{end.Milliseconds:000}";
+        return $"{TimeFormat.ClockTenths(time)} / {TimeFormat.ClockTenths(end)}";
+    }
 
     public static string Hex16(ushort value) => $"${value:X4}";
     public static string HexSidBase(ushort value) => value == 0 ? "-" : Hex16(value);

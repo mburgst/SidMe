@@ -52,7 +52,7 @@ internal static class Paths
     /// on Windows or macOS. Inspect the differing components only when a pair
     /// of spellings collides. Keep both when the files cannot be checked.
     /// </summary>
-    public static bool SameFile(string left, string right)
+    public static bool SameFile(string left, string right, NameScan? scan = null)
     {
         if (left == right)
             return true;
@@ -67,17 +67,8 @@ internal static class Paths
             while (left != right && Path.GetDirectoryName(left) is string parent && Path.GetDirectoryName(right) is string other)
             {
                 string a = Path.GetFileName(left), b = Path.GetFileName(right);
-                if (a != b)
-                {
-                    int matches = 0;
-                    foreach (string entry in Directory.EnumerateFileSystemEntries(parent))
-                    {
-                        if (string.Equals(Path.GetFileName(entry), a, StringComparison.OrdinalIgnoreCase) && ++matches > 1)
-                            return false;
-                    }
-                    if (matches == 0)
-                        return false;
-                }
+                if (a != b && !(scan?.IsUnique(parent, a) ?? IsUnique(parent, a)))
+                    return false;
                 (left, right) = (parent, other);
             }
             return true;
@@ -85,6 +76,37 @@ internal static class Paths
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             return false;
+        }
+    }
+
+    private static bool IsUnique(string parent, string name)
+    {
+        int matches = 0;
+        foreach (string entry in Directory.EnumerateFileSystemEntries(parent))
+            if (string.Equals(Path.GetFileName(entry), name, StringComparison.OrdinalIgnoreCase) && ++matches > 1)
+                return false;
+        return matches == 1;
+    }
+
+    /// <summary>One directory pass per spelling, scoped to a single playlist comparison.</summary>
+    internal sealed class NameScan
+    {
+        private readonly Dictionary<string, Dictionary<string, bool>> _folders = new(StringComparer.Ordinal);
+
+        public bool IsUnique(string parent, string name)
+        {
+            if (!_folders.TryGetValue(parent, out var unique))
+            {
+                unique = new(StringComparer.OrdinalIgnoreCase);
+                foreach (string entry in Directory.EnumerateFileSystemEntries(parent))
+                {
+                    string child = Path.GetFileName(entry);
+                    if (!unique.TryAdd(child, true))
+                        unique[child] = false;
+                }
+                _folders.Add(parent, unique);
+            }
+            return unique.GetValueOrDefault(name);
         }
     }
 

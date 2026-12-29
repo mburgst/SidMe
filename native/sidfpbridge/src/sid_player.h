@@ -158,6 +158,7 @@ namespace sidfp::detail
         // That lead, and the underruns it was last judged by: a machine too busy for
         // it gets a longer one.
         size_t voiceLead_ = PcmVoiceLead;
+        bool voiceLeadFilled_ = false;
         uint64_t voiceUnderruns_ = 0;
         unsigned int currentSubtune_ = 0;
         SidFpSettings settings_ = defaultSettings();
@@ -219,6 +220,9 @@ namespace sidfp::detail
         } difference_;
 
         std::atomic<uint64_t> callbackCount_{0};
+        std::atomic<int64_t> lastCallbackUs_{0};
+        std::atomic<uint32_t> maxCallbackGapUs_{0};
+        uint32_t maxLiveRenderUs_ = 0; // guarded by mutex_
         std::atomic<uint32_t> deviceRestarts_{0};
         // The render thread's own: see watchDevice().
         std::atomic<uint64_t> framesRequested_{0};

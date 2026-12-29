@@ -21,6 +21,12 @@ internal sealed class HvscPathMap<T>
     }
 
     public bool TryGetValue(string key, [MaybeNullWhen(false)] out T value) =>
-        _exact.TryGetValue(key, out value)
-        || (_aliases.TryGetValue(key, out string? alias) && alias is not null && _exact.TryGetValue(alias, out value));
+        TryGetValue(key, out value, out _);
+
+    public bool TryGetValue(string key, [MaybeNullWhen(false)] out T value, out string? matched)
+    {
+        matched = key;
+        return _exact.TryGetValue(key, out value)
+            || (_aliases.TryGetValue(key, out matched) && matched is not null && _exact.TryGetValue(matched, out value));
+    }
 }

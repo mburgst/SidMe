@@ -50,6 +50,22 @@ namespace sidfp::detail
     // second at 48 kHz stereo, increasing it under pressure.
     constexpr size_t PcmVoiceLead = 2 * PcmPrimeSamples;
 
+    // One instance per background renderer. Once the device consumes its
+    // reserve faster than the live producer can replenish it, wait for a
+    // higher watermark before competing for CPU and the shared filter again.
+    struct LiveReserve
+    {
+        static constexpr size_t low = PcmVoiceLead * 3 / 4;
+        static constexpr size_t recovered = PcmVoiceLead * 7 / 8;
+        bool waiting = false;
+
+        bool defer(bool live, size_t samples)
+        {
+            waiting = live && samples < (waiting ? recovered : low);
+            return waiting;
+        }
+    };
+
     // How long a comparison takes to fade from one setting to the other.
     constexpr uint32_t SwitchFadeMs = 10;
 

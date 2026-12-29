@@ -74,6 +74,19 @@ internal static class MeasureChecks
                 && !rows.Any(row => row.Value.Contains("main program", StringComparison.Ordinal));
         }, "init, timing and processor rows agree about the stopped CPU");
 
+        r.Check("a jam during play only counts complete play periods", () =>
+        {
+            byte[] sid = Fixtures.SilentPsid();
+            sid[0x7f] = 0x02;
+            var first = TuneMeter.Measure(sid, 1, TimeSpan.FromSeconds(1));
+            var later = TuneMeter.Measure(Fixtures.JamPsid(), 1, TimeSpan.FromSeconds(3));
+            return first is { InitReturns: true, Jammed: true, PlayInterrupted: true, CallsPerSecond: 0, AverageCycles: 0, MostCycles: 0 }
+                && first.Rows().Single(row => row.Key == "Play calls").Value == "first play call did not return"
+                && later is { Jammed: true, PlayInterrupted: true, CallsPerSecond: > 50 and < 50.2 }
+                && later.AverageCycles == later.MostCycles && later.MostCycles > 0
+                && later.Rows().Single(row => row.Key == "Play calls").Value.Contains("before play stopped", StringComparison.Ordinal);
+        }, "no rate for the first failed call, about 50.1 Hz when 63 PAL calls succeeded");
+
         r.Check("the sheet includes gate-off waveforms and separates init writes from the playback rate", () =>
         {
             byte[] sid = Fixtures.SilentPsid();

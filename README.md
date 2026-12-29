@@ -154,7 +154,7 @@ PgDn/PgUp  next / previous .sid file (in the shuffle orders PgUp goes back)
 Space      play / pause
 S          stop and reset to tune start
 N/P        next / previous subtune (a tune with one subtune is left playing)
-0-9        pick a subtune by number; two digits from subtune 10 on
+0-9        pick a subtune by number (up to three digits)
 A          auto-advance on / off
 Z          play order: folder, loop folder, shuffle folder, shuffle all of HVSC
 +/-        volume, saved with the settings a second after the last change
@@ -192,6 +192,11 @@ The window and terminal can share the same settings. Each saves only the
 values it has changed, keeping the tune and subtune together. If both change
 the same value, the last change saved wins. A settings file that becomes
 unreadable or invalid while the player is open is left untouched.
+If saving fails on exit, you can retry, keep the player open or quit anyway.
+The last profile selected for B is saved as a whole. Applying unchanged
+settings keeps the playback position, comparison and any running WAV export.
+SIDLite ignores ReSIDfp-only options in a comparison. Edits to those
+options are saved for the next switch to ReSIDfp.
 
 The browser has two views, and each remembers its folder: Files shows any folder
 of the computer, HVSC the collection from its root down. `G` changes over. Both
@@ -201,6 +206,11 @@ Going up lands on the folder just left, and the tune playing is marked.
 In a playlist each file gets the length and STIL information from its own
 folder. The player remembers the byte ranges for each folder in the length
 database, so browsing another folder only reads the relevant entries.
+When a second collection lacks its own database, a matching file hash
+is required before borrowing metadata from another collection. The
+search can retry a database that was temporarily locked. Its first load
+after upgrading checks old index entries for misread text and unsupported
+file versions.
 
 In the terminal's browser Enter plays a tune and closes the browser, Space plays
 it and stays, and `V` marks it as a favourite. `/` filters the folder by file
@@ -218,13 +228,16 @@ use the SID data loaded by the player. If you edit a tune on disk, open it
 again to hear and inspect the new version. If your settings add SID chips,
 the details show the installed addresses alongside those in the file.
 Each SID address is used only once.
+For effects shorter than a second the clock shows milliseconds. The seek
+and render bars span the actual length of the effect.
 
 `U` in the terminal, or the buttons 1, 2, 3 and Digi under the transport in the
 window, mute a voice; Digi is the samples played through the volume register.
 Shift-click or a right click, `S` in the terminal, plays one voice alone. A voice
 falls silent with its next note. The live engine then aims for half a second
 of buffered audio at 48 kHz stereo, increasing the reserve if necessary.
-If the live buffer runs low, background rendering slows down to let it refill.
+If the live buffer runs low, background rendering yields in short intervals
+and returns to normal speed after the buffer has recovered.
 The previous mix plays until the new one catches up. You can still seek within
 the previous range after several changes. Playback may wait at the requested
 position while the new mix renders. The next tune starts with all voices.
@@ -340,6 +353,9 @@ If all other playable tunes in a small HVSC are in the recent history,
 shuffle can play the least recently heard one again. Removing the collection
 while shuffling HVSC switches to folder order.
 A rejected drop leaves the playlist, browser view and filter intact.
+During shuffle, PgDn can skip a broken file in the same draw. Dropping
+a folder tries the next tune if the first is unreadable. Picking a title
+in a filtered playlist restores the whole playlist in its original order.
 The window and terminal pick up favourites saved by the other player.
 
 Messages appear on the status line above the key hints. A window of 21 rows or
@@ -357,6 +373,9 @@ a WAV to resume rendering. The samples already available and the PCM playback
 position are kept. If you cancel A while listening to B, switching back or
 ending the comparison waits for A to reach the same position. Choosing a new
 draft for B also waits for A before replacing the mix you are hearing.
+Switching back to live with `M` cancels any pending A/B handover.
+You can still use `E` to return to the comparison. Requesting the same
+PCM render again leaves any attached WAV export running.
 
 WAV exports use the song length down to milliseconds, with whole sample
 frames and a maximum of one hour. The filename keeps up to 64 UTF-16 units
@@ -393,8 +412,9 @@ Do not redistribute Commodore ROMs unless you have the rights to do so.
 
 ## Building
 
-SidMe 1.5.5 uses bridge ABI 15. Rebuild the native bridge before the
-.NET projects to include the PCM cache and subtune fixes.
+SidMe 1.5.6 uses bridge ABI 16. Rebuild the native bridge before the
+.NET projects. The audio diagnostics now include the longest live render
+and the longest gap between device callbacks during playback, in microseconds.
 The native build scripts run the PCM block and WAV cancellation checks via CTest.
 
 Everywhere: the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0),

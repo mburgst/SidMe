@@ -29,6 +29,8 @@ internal static class GuiChecks
 
         using HeadlessUnitTestSession headless = HeadlessUnitTestSession.StartNew(typeof(HeadlessApp));
 
+        LibraryChecks.Window(r, env, headless);
+
         void Check(string title, Func<bool> body, string expected) =>
             r.Check(title, () => headless.Dispatch(body, CancellationToken.None).GetAwaiter().GetResult(), expected);
 
@@ -80,6 +82,79 @@ internal static class GuiChecks
             window.Close();
             return opened && subtune && paused && next && advance;
         }, "A.sid playing and marked in its folder; N, Space, PgDn and A each did their part");
+
+        Check("closing reports late settings damage and retry writes pending changes after repair", () =>
+        {
+            string? previous = Environment.GetEnvironmentVariable(AppConfigStore.ConfigDirectoryVariable);
+            string dir = Directory.CreateDirectory(Path.Combine(env.Scratch, "gui-quit")).FullName;
+            Environment.SetEnvironmentVariable(AppConfigStore.ConfigDirectoryVariable, dir);
+            try
+            {
+                (PlayerViewModel player, MainWindow window) = Open(new StartRequest.Nothing());
+                using PlayerSession session = player.Session;
+                player.VolumeDown();
+                File.WriteAllText(AppConfigStore.ConfigPath, "{broken");
+                window.Close();
+                bool warned = window.IsVisible && window.QuitQuestion.IsVisible && window.RetrySave.IsVisible
+                    && File.ReadAllText(AppConfigStore.ConfigPath) == "{broken";
+                Press(window, PhysicalKey.Escape);
+                bool stayed = window.IsVisible && !window.QuitQuestion.IsVisible;
+                window.Close();
+                File.WriteAllText(AppConfigStore.ConfigPath, "{}");
+                if (window.IsVisible)
+                    window.RetrySave.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                return warned && stayed && !window.IsVisible && AppConfigStore.Load().Config.Volume == session.Volume;
+            }
+            finally { Environment.SetEnvironmentVariable(AppConfigStore.ConfigDirectoryVariable, previous); }
+        }, "the window waits for a decision, Escape stays and Retry saves the volume before closing");
+
+        Check("the editors skip occupied SID addresses and a normalized no-op keeps the export, comparison and position", () =>
+        {
+            (PlayerViewModel player, MainWindow window) = Open(new StartRequest.Nothing());
+            using PlayerSession session = player.Session;
+            try
+            {
+                player.Run(() => session.Reopen(tunes[0], 1));
+                SettingsViewModel settings = player.Settings;
+                SettingRow second = settings.Rows.Single(row => row.Label == "2nd SID address");
+                SettingRow third = settings.Rows.Single(row => row.Label == "3rd SID address");
+                second.Next();
+                settings.Apply();
+                third.Next();
+                if (third.Value != "$D440")
+                    return false;
+                third.Previous();
+                if (settings.IsChanged)
+                    return false;
+                second.Previous();
+                third.Next();
+                second.Next();
+                if (second.Value != "$D440" || third.Value != "$D420")
+                    return false;
+                settings.Revert();
+                string path = Path.Combine(env.Scratch, "unchanged-export.wav");
+                session.Player.StartCacheRender(TimeSpan.FromMinutes(3), path);
+                if (!SpinWait.SpinUntil(() => session.Player.CacheInfo.Rendered.TotalMilliseconds >= 250, TimeSpan.FromSeconds(20)))
+                    return false;
+                player.SeekTo(0.125);
+                var other = session.Player.Settings with { Filter6581Curve = 0.25 };
+                session.CompareWith(other);
+                long generation = session.RenderGeneration;
+                if (session.ExportInProgress is null)
+                    return false;
+                settings.Edited = session.Player.Settings with { ThirdSidAddress = 0xd420 };
+                settings.Apply();
+                settings.Apply();
+                return !settings.IsChanged && settings.Edited.ThirdSidAddress == 0
+                    && session.Compared == other && session.ExportInProgress is not null
+                    && session.Player.CurrentTime == TimeSpan.FromMilliseconds(125) && session.RenderGeneration == generation;
+            }
+            finally
+            {
+                session.Player.CancelCacheRender();
+                window.Close();
+            }
+        }, "both directions skip the occupied address, repeated Apply leaves the paused 125 ms cursor and the running WAV intact");
 
         Check("E on the Emulation tab compares the draft and X ends it while A renders", () =>
         {
@@ -261,9 +336,45 @@ internal static class GuiChecks
             player.PropertyChanged += (_, e) => told += e.PropertyName == nameof(player.PlayOrder) ? 1 : 0;
             player.PlayOrder = PlayerViewModel.PlayOrderChoices.Single(choice => choice.Order == PlayOrders.ShuffleHvsc);
             Console.WriteLine($"          {player.Status}");
-            return session.HvscSongLengthsPath is not null
-                || (session.Config.PlayOrder == PlayOrders.Folder && player.PlayOrder.Order == PlayOrders.Folder && told > 0);
+            return session.HvscSongLengthsPath is null && session.Search is null
+                && session.Config.PlayOrder == PlayOrders.Folder && player.PlayOrder.Order == PlayOrders.Folder && told > 0;
         }, "still the folder order, and the list told to show it");
+
+        Check("the position and render bars use the exact duration of a short effect", () =>
+        {
+            using var session = new PlayerSession(new SidPlayer(env.Roms),
+                new AppConfiguration { AutoAdvance = false, HvscRootFolder = null }, env.Roms);
+            var player = new PlayerViewModel(session, "Hello.", null);
+            var window = new MainWindow(player, new StartRequest.Nothing());
+            window.Show();
+            try
+            {
+                var slider = window.FindControl<Slider>("PositionSlider")!;
+                foreach (int ms in new[] { 1, 50, 250, 999, 1000 })
+                {
+                    var (_, files) = Fixtures.ShortTuneCollection(env.Scratch, $"short-{ms}", ["A.sid"], 1,
+                        $"0:{ms / 1000:00}.{ms % 1000:000}");
+                    player.Run(() => session.Reopen(files[0], 1));
+                    if (!Fixtures.WaitWhileRendering(session.Player, TimeSpan.FromSeconds(30)).Complete)
+                        return false;
+                    player.Run(() => null);
+                    if (slider.Maximum != ms / 1000.0 || player.Rendered != slider.Maximum)
+                        return false;
+                    if (ms == 250)
+                    {
+                        player.SeekTo(slider.Maximum / 2);
+                        if (session.Player.CurrentTime.TotalMilliseconds != 125 || player.Time != "00:00.125 / 00:00.250"
+                            || player.SongList()[0] != "1   0.25 s")
+                            return false;
+                    }
+                }
+                string unknown = Path.Combine(env.Scratch, "unknown-duration.sid");
+                File.WriteAllBytes(unknown, Fixtures.SilentPsid());
+                player.Run(() => session.Reopen(unknown, 1));
+                return session.CurrentSongLength is null && slider.Maximum == 180;
+            }
+            finally { window.Close(); }
+        }, "1–1000 ms, 125 ms at the midpoint of 250 ms, the normal fallback when duration is unknown");
 
         Check("the volume, play order and position controls reach the session, and its changes reach them", () =>
         {

@@ -79,6 +79,9 @@ typedef struct SidFpDebugInfo
     // Appended in ABI 11: how often the output device was reopened because it asked
     // for audio far too slowly while playing. Never reset.
     uint32_t deviceRestarts;
+    // ABI 16: lifetime maxima in microseconds, excluding intentional pauses.
+    uint32_t maxCallbackGapUs;
+    uint32_t maxLiveRenderUs;
 } SidFpDebugInfo;
 
 typedef struct SidFpCacheInfo
@@ -183,7 +186,7 @@ typedef struct SidFpSettings
 // ABI handshake. Bumped whenever a struct passed across this boundary changes
 // shape or an export is added. The managed side checks it once at startup so a stale bridge DLL next
 // to the executable fails loudly instead of reading past the end of a struct.
-#define SIDFP_ABI_VERSION 15
+#define SIDFP_ABI_VERSION 16
 
 SIDFP_API int32_t sidfp_abi_version(void);
 
@@ -273,7 +276,9 @@ SIDFP_API int32_t sidfp_set_muted_voices64(SidFpHandle handle, uint64_t mask);
 // other. Fails with -86 while the render it turns to has not reached the position, and
 // -87 when it never will. Seeking, the cache's position and its playing flag follow
 // whichever is heard. End goes back to the player's own settings and drops the other
-// render, as do a load and a subtune or settings change.
+// render. If A cannot reach B's position, End resumes the live engine where
+// it was left. Select A first to require a position-preserving transition.
+// Replacing the settings of B while listening to B is rejected (-103).
 //
 // Both use the same power-on delay unless the other settings fix one. Starting again
 // with the voices muted differently keeps what is playing until the new render has

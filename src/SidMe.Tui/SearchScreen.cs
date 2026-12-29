@@ -63,19 +63,20 @@ internal static class SearchScreen
         IReadOnlyList<LibraryTune> favourites = library.Favourites, recent = library.Recent;
         var entries = new List<FileBrowser.Entry>(filter.IsEmpty ? favourites.Count + recent.Count : 0);
 
-        void List(IReadOnlyList<LibraryTune> tunes, string mark)
+        void List(IReadOnlyList<LibraryTune> tunes, bool favourites)
         {
+            string mark = favourites ? "*" : " ";
             foreach (LibraryTune tune in tunes)
             {
                 if (!filter.IsEmpty && !filter.MatchesFields(tune.Title, tune.Author, tune.Path, mark, "-"))
                     continue;
-                entries.Add(new FileBrowser.Entry(FileBrowser.EntryKind.Sid, $"{mark} {tune.Title} - {tune.Author}  {tune.Path}", tune.Path));
+                entries.Add(new FileBrowser.Entry(FileBrowser.EntryKind.Sid, $"{mark} {tune.Title} - {tune.Author}  {tune.Path}", tune.Path, favourites));
             }
         }
 
-        List(favourites, "*");
+        List(favourites, favourites: true);
         int stars = entries.Count;
-        List(recent, " ");
+        List(recent, favourites: false);
         int played = entries.Count - stars;
         if (entries.Count == 0)
             entries.Add(Nothing(filter.IsEmpty ? "<nothing yet: V marks a favourite>" : "<no tune matches>"));
@@ -117,10 +118,11 @@ internal static class SearchScreen
     // Never let Enter play an unrelated tune that took its place.
     internal static int KeepSelection(FileBrowser.Entry? previous, List<FileBrowser.Entry> entries) =>
         previous is not FileBrowser.Entry row ? -1 : row.Kind != FileBrowser.EntryKind.Sid ? 0
-        : entries.FindIndex(entry => entry.Kind == FileBrowser.EntryKind.Sid && entry.Path == row.Path);
+        : entries.FindIndex(entry => entry.Kind == FileBrowser.EntryKind.Sid
+            && entry.FromFavourites == row.FromFavourites && entry.Path == row.Path);
 
-    /// <summary>The path picked, or null when the search was closed.</summary>
-    public static string? Show(string title, Source source, Func<int> generation, IDialogHost host)
+    /// <summary>The row picked, or null when the search was closed.</summary>
+    public static FileBrowser.Entry? Show(string title, Source source, Func<int> generation, IDialogHost host)
     {
         var mode = new FileBrowser.BrowseMode(
             title,
@@ -193,7 +195,7 @@ internal static class SearchScreen
                     return null;
                 case ConsoleKey.Enter:
                     if (selected >= 0 && entries[selected].Kind == FileBrowser.EntryKind.Sid)
-                        return entries[selected].Path;
+                        return entries[selected];
                     continue;
                 case ConsoleKey.Backspace:
                     if (query.Length > 0 || typing.Pending)

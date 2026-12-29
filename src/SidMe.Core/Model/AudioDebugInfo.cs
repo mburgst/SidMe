@@ -21,6 +21,11 @@ public sealed record AudioDebugInfo(
     /// </summary>
     public TimeSpan CurrentTimeAtSample { get; init; }
 
+    /// <summary>Longest interval between active device callbacks, in microseconds.</summary>
+    public uint MaxCallbackGapUs { get; init; }
+    /// <summary>Longest live chunk render including the filter wait, in microseconds.</summary>
+    public uint MaxLiveRenderUs { get; init; }
+
     public static AudioDebugInfo Empty { get; } = new(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, string.Empty, 0, 0);
 
     public string ToShortString() =>

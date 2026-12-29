@@ -24,7 +24,7 @@ internal sealed class SettingsViewModel : ViewModel
     public SettingsViewModel(PlayerViewModel player)
     {
         _player = player;
-        _applied = _edited = player.Session.Player.Settings;
+        _applied = _edited = player.Session.PlaybackSettings;
         Rows = [.. ConfigOptions.All.Select(option => new SettingRow(option, this))];
     }
 
@@ -46,7 +46,9 @@ internal sealed class SettingsViewModel : ViewModel
 
     public void Apply()
     {
-        SidPlaybackSettings edited = Edited;
+        SidPlaybackSettings edited = SidPlaybackSettings.Normalize(Edited);
+        if (edited != Edited)
+            Edited = edited;
         _player.Run(() => _player.Session.ApplySettings(edited));
     }
 
@@ -63,7 +65,7 @@ internal sealed class SettingsViewModel : ViewModel
     /// <summary>Takes over what the player has; an edit that is not applied yet stays.</summary>
     public void SessionChanged()
     {
-        SidPlaybackSettings now = _player.Session.Player.Settings;
+        SidPlaybackSettings now = _player.Session.PlaybackSettings;
         if (now == _applied)
             return;
 

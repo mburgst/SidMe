@@ -51,6 +51,7 @@ internal sealed class PlayerApp : IDialogHost
     /// advance that replaced it took the question away with it.
     /// </summary>
     private string? _quitQuestion;
+    private bool _saveQuestion;
     private bool _quit;
 
     private readonly Meanwhile _meanwhile = new();
@@ -64,7 +65,7 @@ internal sealed class PlayerApp : IDialogHost
     private StartRequest? _start;
 
     // A subtune number being typed on a tune with 10 or more: "1" might be subtune
-    // 1 or the start of 14, so it waits a moment for a second digit.
+    // 1 or the start of 14 or 140, so it waits a moment for the next digit.
     private static readonly TimeSpan SubtuneDigitWait = TimeSpan.FromMilliseconds(700);
     private string _subtuneDigits = string.Empty;
     private DateTime _subtuneDigitUtc;
@@ -96,7 +97,7 @@ internal sealed class PlayerApp : IDialogHost
             new([ConsoleKey.C], NeedsTune: false, Modal: true, _ =>
             {
                 // While B is heard, B is what one goes on turning.
-                SidPlaybackSettings inUse = _session.Player.Settings;
+                SidPlaybackSettings inUse = _session.PlaybackSettings;
                 SidPlaybackSettings start = _session.Compared is SidPlaybackSettings other && _session.Player.CompareInfo.HeardOther ? other : inUse;
                 ConfigScreen.Choice? choice = ConfigScreen.Show(inUse, start, this);
                 return choice is { Compare: true } ? _session.CompareWith(choice.Settings) : _session.ApplySettings(choice?.Settings);
@@ -122,7 +123,7 @@ internal sealed class PlayerApp : IDialogHost
             new([ConsoleKey.UpArrow, ConsoleKey.DownArrow], NeedsTune: true, Modal: false, key =>
                 _session.Seek(TimeSpan.FromSeconds(key.Key == ConsoleKey.UpArrow ? 30 : -30)), "↑/↓", "seek 30 s forward / back in the PCM cache"),
             new([], NeedsTune: true, Modal: false, key => TypeSubtuneDigit(key.KeyChar),
-                "0-9", "pick a subtune by number; two digits from subtune 10 on",
+                "0-9", "pick a subtune by number (up to three digits)",
                 Chars: ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9']),
             new([ConsoleKey.U], NeedsTune: true, Modal: true, _ =>
             {
@@ -175,7 +176,10 @@ internal sealed class PlayerApp : IDialogHost
                 // comes first and fits one 80-column status row; the file name, last,
                 // is what a narrow window cuts.
                 if (_session.ExportInProgress is string wav)
+                {
+                    _saveQuestion = false;
                     return _quitQuestion = $"Y quits and discards the WAV export; any other key carries on. {wav} is still being written.";
+                }
 
                 // Esc also closes the browser, and one too many ended the music.
                 if (key.Key == ConsoleKey.Escape && DateTime.UtcNow - _escapedUtc > EscapeAgain)
@@ -184,8 +188,7 @@ internal sealed class PlayerApp : IDialogHost
                     return "Esc again quits, or Q.";
                 }
 
-                Quit();
-                return null;
+                return Quit();
             }, "Q/Esc", "quit, with Esc twice; while a WAV export is being written, Y confirms"),
         ];
 
@@ -317,10 +320,15 @@ internal sealed class PlayerApp : IDialogHost
     /// <summary>The status message on screen, null when it shows an error or nothing.</summary>
     internal string? StatusMessage => _status.Message;
 
-    private void Quit()
+    private string? Quit()
     {
-        _session.SavePendingSettings();
+        if (_session.SavePendingSettings() is string failure)
+        {
+            _saveQuestion = true;
+            return _quitQuestion = $"Settings not saved. R retries, Y quits anyway, any other key stays. {failure}";
+        }
         _quit = true;
+        return null;
     }
 
     /// <summary>
@@ -442,7 +450,7 @@ internal sealed class PlayerApp : IDialogHost
         }
 
         if (SearchScreen.Show("Find in HVSC", SearchScreen.ForCollection(_session),
-                () => _session.HvscGeneration, this) is not string picked)
+                () => _session.HvscGeneration, this) is not { Path: string picked })
             return null;
 
         string file = _session.HvscFilePath(picked);
@@ -455,35 +463,35 @@ internal sealed class PlayerApp : IDialogHost
     private string? PickFromLibrary()
     {
         if (SearchScreen.Show("Favourites and tunes played last", query => SearchScreen.Search(_session.Library, query),
-                () => _session.Library.Version, this) is not string file)
+                () => _session.Library.Version, this) is not FileBrowser.Entry picked)
             return null;
-        if (!File.Exists(file))
-            return $"There is no file {file}.";
-        return _session.Library.IsFavourite(file)
-            ? _session.PlayFromList([.. _session.Library.Favourites.Select(tune => tune.Path)], file)
-            : _session.LoadTune(file);
+        return PlaySelection(_session, picked);
     }
+
+    internal static string PlaySelection(PlayerSession session, FileBrowser.Entry picked) =>
+        !File.Exists(picked.Path) ? $"There is no file {picked.Path}."
+        : session.PlayFromList(picked.FromFavourites ? [.. session.Library.Favourites.Select(tune => tune.Path)] : [], picked.Path);
 
     /// <summary>
     /// A digit of a subtune number. With fewer than 10 subtunes it selects at once;
-    /// with more, the first digit waits for a second, shown as "Subtune 1_", and
-    /// <see cref="ApplyTypedSubtune"/> applies it if none comes.
+    /// otherwise wait up to the number of digits in the song count.
     /// </summary>
     private string? TypeSubtuneDigit(char digit)
     {
-        if (_session.Player.CurrentInfo.Songs < 10 || _subtuneDigits.Length == 1)
+        int width = _session.Player.CurrentInfo.Songs switch { < 10 => 1, < 100 => 2, _ => 3 };
+        _subtuneDigits += digit;
+        if (_subtuneDigits.Length >= width)
         {
-            string number = _subtuneDigits + digit;
+            string number = _subtuneDigits;
             _subtuneDigits = string.Empty;
             return _session.SelectSubtune(int.Parse(number, CultureInfo.InvariantCulture));
         }
 
-        _subtuneDigits = digit.ToString();
         _subtuneDigitUtc = DateTime.UtcNow;
-        return $"Subtune {digit}_";
+        return $"Subtune {_subtuneDigits}_";
     }
 
-    /// <summary>Applies a first digit once the moment for a second has passed.</summary>
+    /// <summary>Applies a shorter number when the wait for another digit has passed.</summary>
     private void ApplyTypedSubtune()
     {
         if (_subtuneDigits.Length == 0 || DateTime.UtcNow - _subtuneDigitUtc < SubtuneDigitWait)
@@ -496,7 +504,7 @@ internal sealed class PlayerApp : IDialogHost
         _screen.Invalidate(clear: false);
     }
 
-    /// <summary>For the checks: as the loop does once the moment for a second digit has passed.</summary>
+    /// <summary>For the checks: expire the wait for the next digit.</summary>
     internal void ApplyTypedSubtuneForChecks()
     {
         _subtuneDigitUtc = DateTime.MinValue;
@@ -540,9 +548,15 @@ internal sealed class PlayerApp : IDialogHost
     /// </summary>
     private bool AnswerQuitQuestion(ConsoleKey key, string question)
     {
-        if (key == ConsoleKey.Y)
+        if (_saveQuestion || key == ConsoleKey.Y)
         {
-            Quit();
+            if (_saveQuestion && key == ConsoleKey.Y)
+                _quit = true;
+            else if (_saveQuestion && key != ConsoleKey.R)
+                _status.Set("Still running. Quit again to retry saving.");
+            else if (Quit() is string failure)
+                _status.Set(failure);
+            _screen.Invalidate(clear: false);
             return true;
         }
 

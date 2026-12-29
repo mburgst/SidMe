@@ -19,6 +19,33 @@ internal static class CacheChecks
         if (!r.Section("PCM cache render", Needs.Player))
             return;
 
+        r.Check("a memory request reuses active and complete renders, including an attached export", () =>
+        {
+            string tune = Path.Combine(env.Scratch, "reuse.sid");
+            string wav = Path.Combine(env.Scratch, "reuse.wav");
+            File.WriteAllBytes(tune, Fixtures.AudiblePsid());
+            using var player = new SidPlayer(env.Roms, sampleRate: 0);
+            player.LoadSidFile(tune);
+            var length = TimeSpan.FromSeconds(4);
+            player.StartCacheRender(length, wav);
+            if (!SpinWait.SpinUntil(() => player.CacheInfo.RenderedSamples > 0, TimeSpan.FromSeconds(30)))
+                return false;
+            var before = player.CacheInfo;
+            player.StartCacheRender(length, null);
+            if (player.CacheInfo.RenderedSamples < before.RenderedSamples || player.CacheInfo.WavPath != wav
+                || !Fixtures.WaitWhileRendering(player, TimeSpan.FromSeconds(60)).Complete)
+                return false;
+            player.TakeOverCache();
+            player.SeekCache(TimeSpan.FromSeconds(2));
+            player.StartCacheRender(length, null);
+            if (player.CacheInfo is not { Complete: true, Rendering: false, PlayingFromCache: true }
+                || player.CurrentTime != TimeSpan.FromSeconds(2) || player.SampleRate != 48_000
+                || Fixtures.WavSamples(wav).Length != 4 * 48_000 * 2)
+                return false;
+            player.StartCacheRender(TimeSpan.FromSeconds(1), null);
+            return Fixtures.WaitWhileRendering(player, TimeSpan.FromSeconds(30)).Total == TimeSpan.FromSeconds(1);
+        }, "the export finishes at the reported default rate, a ready cursor is retained, a different length replaces it");
+
         r.Check("a short render completes, seeks, and writes a WAV", () =>
         {
             using var player = new SidPlayer(env.Roms);
@@ -652,7 +679,9 @@ internal static class CacheChecks
             var pcm = player.AudioDebug;
             Console.WriteLine($"          live {first:0.00} s and {second:0.00} s, cache {cached:0.00} s; clock {before.TotalSeconds:0.0} to {after.TotalSeconds:0.0} s");
             Console.WriteLine($"          underruns: warmup {warm.Underruns}, mute +{unmuted.Underruns - warm.Underruns}, prerender +{live.Underruns - unmuted.Underruns}, PCM +{pcm.Underruns - live.Underruns}");
-            return first < 3 && second < 2 && cached < 30 && playsOn && player.IsPlaying && player.CacheInfo.PlayingFromCache
+            Console.WriteLine($"          longest device interval {pcm.MaxCallbackGapUs} us, live render {pcm.MaxLiveRenderUs} us");
+            return pcm.MaxCallbackGapUs > 0 && pcm.MaxLiveRenderUs > 0
+                && first < 3 && second < 2 && cached < 30 && playsOn && player.IsPlaying && player.CacheInfo.PlayingFromCache
                 && live.CallbackCount > warm.CallbackCount && (!env.RealtimeAudio || pcm.Underruns == warm.Underruns)
                 && after >= before && after < before + TimeSpan.FromSeconds(cached + 2);
         }, "the level falls and returns, and the cache's clock runs on from the same place");

@@ -56,13 +56,23 @@ public sealed record SidHeader(string Magic, int Version, int DataOffset, uint S
         }
     }
 
+    internal static bool SupportsVersion(bool rsid, int version) =>
+        version >= (rsid ? 2 : 1) && version <= 5;
+
+    internal static bool TryReadVersion(ReadOnlySpan<byte> file, out int version)
+    {
+        version = 0;
+        if (file.Length < LengthV1 || !(file.StartsWith("PSID"u8) || file.StartsWith("RSID"u8)))
+            return false;
+        version = BinaryPrimitives.ReadUInt16BigEndian(file[4..]);
+        return SupportsVersion(file[0] == 'R', version) && (version == 1 || file.Length >= LengthV2);
+    }
+
     public static SidHeader? Parse(ReadOnlySpan<byte> file)
     {
-        if (file.Length < LengthV1 || !(file.StartsWith("PSID"u8) || file.StartsWith("RSID"u8)))
+        if (!TryReadVersion(file, out int version))
             return null;
-
-        int version = BinaryPrimitives.ReadUInt16BigEndian(file[4..]);
-        bool hasPages = version >= 2 && file.Length >= LengthV2;
+        bool hasPages = version >= 2;
         // libsidplayfp builds the speed table before correcting a zero song
         // count to one. In that case the first song keeps the VBI default.
         bool hasSongs = BinaryPrimitives.ReadUInt16BigEndian(file[0x0E..]) != 0;

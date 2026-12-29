@@ -43,9 +43,8 @@ namespace sidfp::detail
         PcmCache(const PcmCache&) = delete;
         PcmCache& operator=(const PcmCache&) = delete;
 
-        /// Cancels any running render, resets the cache for the job and starts the
-        /// worker. Returns false if the thread could not be started, in which case
-        /// nothing is rendering.
+        /// Reuses a matching active or complete render, otherwise starts a new
+        /// worker. Returns false if the thread could not be started.
         ///
         /// A job with a WAV path whose tune, subtune, settings and length match the
         /// cache already complete in memory only writes that cache out: the samples,
@@ -56,6 +55,10 @@ namespace sidfp::detail
         /// interrupt playback either: the samples playing stay until the new ones
         /// have passed the cursor.
         bool start(CacheRenderJob job);
+
+        /// A comparison may remix voices or adjust duration while B plays, but
+        /// replacing its settings would discard its cursor and its audio.
+        bool canRemix(const CacheRenderJob& job);
 
         /// Preserve the new mix's prefix, but never replay the old one after
         /// an explicit cancel. True when playback must wait at the cursor.

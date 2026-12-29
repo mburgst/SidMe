@@ -41,6 +41,7 @@ internal sealed partial class PlayerSession : IDisposable
     private float _savedVolume;
     private int _savedSubtune;
     private bool _browserMoved;
+    private bool _saveFailed;
 
     // When +/- last changed the volume, or N, P or auto-advance the subtune,
     // until SaveSettledSettings has written it.
@@ -130,7 +131,9 @@ internal sealed partial class PlayerSession : IDisposable
     /// The Songlengths.md5 of the configured root, which the search reads; null
     /// without a root that holds one.
     /// </summary>
-    public string? HvscSongLengthsPath => HvscCollection.ConfiguredDatabases(Config.HvscRootFolder).SongLengthsPath;
+    public string? HvscSongLengthsPath =>
+        HvscDatabaseLocator.NormalizeExistingDirectory(Config.HvscRootFolder) is string root
+            ? HvscCollection.ConfiguredDatabases(root).SongLengthsPath : null;
 
     /// <summary>The file for an HVSC path such as /MUSICIANS/H/Hubbard_Rob/Commando.sid, under the configured root.</summary>
     public string HvscFilePath(string hvscPath) =>
@@ -151,6 +154,7 @@ internal sealed partial class PlayerSession : IDisposable
     /// </summary>
     public string? TrySaveConfig()
     {
+        _saveFailed = true;
         // Startup promised to leave an unreadable file alone. Saving used to keep
         // that promise only until the first command, which then wrote this
         // session's defaults over the user's tunables and HVSC root.
@@ -163,6 +167,7 @@ internal sealed partial class PlayerSession : IDisposable
             _savedVolume = Config.Volume;
             _savedSubtune = Config.LastSubtune;
             _browserMoved = false;
+            _saveFailed = false;
             return null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -440,10 +445,26 @@ internal sealed partial class PlayerSession : IDisposable
                 : "There is no other .sid file in this folder.";
         }
 
-        if (delta > 0)
-            return _queue.After(CurrentFile ?? anchor).FirstOrDefault() is string next ? LoadTune(next) : "There is no other tune to shuffle to.";
-
         int skipped = 0;
+        if (delta > 0)
+        {
+            // A fresh draw can keep presenting the same broken tune ahead of
+            // the history. Continue this draw, including its history fallback.
+            foreach (string next in _queue.After(CurrentFile ?? anchor).Take(MaxShuffleAttempts))
+            {
+                try
+                {
+                    string loaded = LoadTune(next);
+                    return Compose(SkippedNote(skipped), loaded);
+                }
+                catch (Exception ex) when (ex is InvalidOperationException or InvalidDataException or IOException or UnauthorizedAccessException)
+                {
+                    skipped++;
+                }
+            }
+            return Compose(SkippedNote(skipped), "There is no other tune to shuffle to.");
+        }
+
         while (_queue.TakePrevious() is string previous)
         {
             if (CurrentFile is string file && Paths.SameFile(previous, file))
@@ -477,18 +498,19 @@ internal sealed partial class PlayerSession : IDisposable
     public string PlayDropped(IReadOnlyList<string> paths, out bool accepted)
     {
         accepted = false;
-        if (paths.Count == 1)
+        if (paths.Count == 1 && !Directory.Exists(paths[0]))
         {
-            string? single = Directory.Exists(paths[0]) ? FolderListing.TunesIn(paths[0]).FirstOrDefault() : paths[0];
-            if (single is not null)
-            {
-                string message = DescribeLoad(Load(single, playlist: []));
-                accepted = true;
-                return message;
-            }
+            string message = DescribeLoad(Load(paths[0], playlist: []));
+            accepted = true;
+            return message;
         }
 
-        List<string> files = PlayQueue.Collect(paths);
+        // A single folder keeps normal folder navigation. Only fall back to
+        // a recursive playlist when the folder itself contains no SID files.
+        IReadOnlyList<string> files = paths.Count == 1 ? FolderListing.TunesIn(paths[0]) : [];
+        bool folder = files.Count > 0;
+        if (!folder)
+            files = PlayQueue.Collect(paths);
         if (files.Count == 0)
             return "There is no .sid file in there.";
 
@@ -497,8 +519,10 @@ internal sealed partial class PlayerSession : IDisposable
         {
             try
             {
-                string loaded = DescribeLoad(Load(file, playlist: files));
+                string loaded = DescribeLoad(Load(file, playlist: folder ? [] : files));
                 accepted = true;
+                if (folder)
+                    return Compose(SkippedNote(skipped), loaded);
                 return Compose($"Playlist of {files.Count:N0} {(files.Count == 1 ? "tune" : "tunes")}.", SkippedNote(skipped), loaded);
             }
             catch (Exception ex) when (ex is InvalidOperationException or InvalidDataException or IOException or UnauthorizedAccessException)
@@ -580,8 +604,10 @@ internal sealed partial class PlayerSession : IDisposable
     {
         get
         {
-            (string? songLengths, string? stil) = HvscCollection.ConfiguredDatabases(Config.HvscRootFolder);
-            if (songLengths is null || Config.HvscRootFolder is not string root)
+            if (HvscDatabaseLocator.NormalizeExistingDirectory(Config.HvscRootFolder) is not string root)
+                return null;
+            (string? songLengths, string? stil) = HvscCollection.ConfiguredDatabases(root);
+            if (songLengths is null)
                 return null;
             if (_search?.Root != root)
             {
@@ -829,7 +855,7 @@ internal sealed partial class PlayerSession : IDisposable
     public string? SavePendingSettings()
     {
         _settingsChangedUtc = null;
-        return _savedVolume != Volume || _savedSubtune != Config.LastSubtune || _browserMoved ? TrySaveConfig() : null;
+        return _saveFailed || _savedVolume != Volume || _savedSubtune != Config.LastSubtune || _browserMoved ? TrySaveConfig() : null;
     }
 
     /// <summary>How long +/- must rest before a volume change is written.</summary>
@@ -892,15 +918,32 @@ internal sealed partial class PlayerSession : IDisposable
             SaveNote(loaded.SaveWarning));
     }
 
+    // An edit to an inactive SIDLite option belongs in the next engine
+    // configuration. Applying it to the current engine would rewind the tune.
+    private SidPlaybackSettings? _deferredSettings;
+    public SidPlaybackSettings PlaybackSettings => _deferredSettings is { } pending ? pending with { } : Player.Settings;
+
     /// <param name="edited">The config screen's result: null when nothing changed.</param>
     public string ApplySettings(SidPlaybackSettings? edited)
     {
         if (edited is null)
             return "Config unchanged.";
+        edited = SidPlaybackSettings.Normalize(edited);
+        SidPlaybackSettings applied = PlaybackSettings;
+        if (edited == applied)
+            return "Config unchanged.";
+        if (applied.EmulationEngine == 1 && edited.EmulationEngine == 1
+            && ConfigOptions.Difference(applied, edited).Length == 0)
+        {
+            _deferredSettings = edited;
+            Config.Playback = edited with { };
+            return WithSaveWarning("Options updated for ReSIDfp. SIDLite playback is unchanged.", TrySaveConfig());
+        }
 
         bool wasPlaying = Player.IsPlaying;
         string? abandoned = AbandonedExportNote();
         Player.ApplySettings(edited);
+        _deferredSettings = null;
         ResetTransport();
         RenderChanged();
         Config.Playback = edited with { };

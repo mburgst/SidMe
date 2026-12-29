@@ -148,6 +148,7 @@ internal sealed partial class PlayerSession
         if (cache.PlayingFromCache)
         {
             Player.SetCachePlayback(false);
+            CancelPendingSwitch();
             // The live engine stands still while the cache plays and cannot seek,
             // so it carries on from where it was when the cache took over. Say so,
             // or the jump sounds like a fault.
@@ -246,6 +247,8 @@ internal sealed partial class PlayerSession
             return "PCM cache ready. The export has stopped.";
         if (held)
             return "PCM cache render cancelled. Paused at the same position. Space renders the new mix and resumes here.";
+        if (Player.CompareInfo.HeardOther)
+            return "A's render was cancelled. B stays selected. Switch to A or press K to render A again.";
         if (Player.CacheInfo.PlayingFromCache)
             return "PCM cache render cancelled. Seek past the rendered part or press K to render it again.";
         return "PCM cache render cancelled. ←/→ or M render it again.";

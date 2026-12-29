@@ -35,6 +35,7 @@ internal sealed record TuneMeasurement
     public required bool InitReturns { get; init; }
     public required bool InitJammed { get; init; }
     public required bool Jammed { get; init; }
+    public bool PlayInterrupted { get; init; }
 
     public required IReadOnlyList<(int First, int Last)> ZeroPage { get; init; }
 
@@ -68,8 +69,11 @@ internal sealed record TuneMeasurement
                 ? (Jammed ? "none observed before the processor stopped" : "no call or interrupt observed")
                 : Say($"{AverageLines:0.0} lines on average, {MostLines:0.0} at most, {(IsCalled ? "for a call" : "in a frame")} ({AverageCycles:N0} and {MostCycles:N0} cycles, {CyclesPerFrame / CyclesPerLine} lines are a frame)")),
             ("Processor", InitJammed ? "stopped during init" : Say($"{Load * 100:0.0} % of its time{(InitReturns || IsCalled ? string.Empty : " for the interrupts")}")),
-            ("Play calls", (IsCalled ? Say($"{CallsPerSecond:0.0} a second{PerFrame()}") : Say($"its own interrupts, {CallsPerSecond:0.0} a second"))
-                + (NmisPerSecond >= 1 ? Say($", and {NmisPerSecond:N0} NMIs a second") : string.Empty)),
+            ("Play calls", InitJammed ? "none, init stopped"
+                : PlayInterrupted && CallsPerSecond == 0 ? "first play call did not return"
+                : (IsCalled ? Say($"{CallsPerSecond:0.0} a second{PerFrame()}") : Say($"its own interrupts, {CallsPerSecond:0.0} a second"))
+                    + (PlayInterrupted ? " before play stopped" : string.Empty)
+                    + (NmisPerSecond >= 1 ? Say($", and {NmisPerSecond:N0} NMIs a second") : string.Empty)),
             ("Init", InitJammed ? "processor stopped on a jam instruction"
                 : InitReturns ? Say($"{InitCycles:N0} cycles, {InitCycles / (double)CyclesPerFrame:0.0} frames") : "did not return within the measurement window"),
             ("Zero page", ZeroPage.Count == 0 ? "not used" : Ranges(ZeroPage)),

@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text;
 using SidMe.Config;
+using SidMe.Interop;
 using SidMe.Model;
 using SidMe.Players;
 using SidMe.Text;
@@ -26,8 +27,8 @@ internal sealed record FoundTune(string Path, string Title, string Author, strin
 /// </summary>
 internal sealed class TuneIndex
 {
-    // v3 records failed reads and excludes v5 length tables from the tune's data.
-    private const int FormatVersion = 3;
+    // Same layout as v3. Only possible UTF-8 headers and invalid versions need another read.
+    private const int FormatVersion = 4;
     internal const int HeaderLength = 0x7C;
     private const int BlockSize = 5000;
 
@@ -52,14 +53,34 @@ internal sealed class TuneIndex
             int slash = tune.Path.LastIndexOf('/');
             _keys[i] =
             [
-                Key($"{tune.Title} {Path.GetFileNameWithoutExtension(tune.Path[(slash + 1)..])}"),
-                Key(tune.Author),
-                Key($"{tune.Released} {tune.Path[..Math.Max(slash, 0)]}"),
-                entries.TryGetValue(tune.Path, out string? text) ? Key(text) : " ",
+                FieldKey(tune.Title, Path.GetFileNameWithoutExtension(tune.Path.AsSpan(slash + 1))),
+                FieldKey(tune.Author),
+                FieldKey(tune.Released, tune.Path.AsSpan(0, Math.Max(slash, 0))),
+                entries.TryGetValue(tune.Path, out string? text) ? FieldKey(text) : " ",
             ];
             _years[i] = tune.Released.Length >= 4 && int.TryParse(tune.Released.AsSpan(0, 4), NumberStyles.None, CultureInfo.InvariantCulture, out int year) ? year : 0;
         });
         _words = new Lazy<string[]>(() => SpellingWords(_keys));
+    }
+
+    // A STIL retry changes only the last search field. Share the immutable
+    // header keys, spelling dictionary and years with readers of the old index.
+    private TuneIndex(TuneIndex previous, Dictionary<string, string> stil, CancellationToken cancel)
+    {
+        _tunes = previous._tunes;
+        _words = previous._words;
+        _years = previous._years;
+        _keys = (string[][])previous._keys.Clone();
+        var entries = new HvscPathMap<string>(stil);
+        for (int i = 0; i < _tunes.Length; i++)
+        {
+            cancel.ThrowIfCancellationRequested();
+            if (entries.TryGetValue(_tunes[i].Path, out string? text))
+            {
+                string[] row = _keys[i];
+                _keys[i] = [row[Name], row[Author], row[Rest], FieldKey(text)];
+            }
+        }
     }
 
     /// <summary>First occurrence order, with just one string per distinct spelling.</summary>
@@ -88,6 +109,7 @@ internal sealed class TuneIndex
     }
 
     public int Count => _tunes.Length;
+    internal string? StilError { get; private init; }
 
     // ---- finding -----------------------------------------------------------
 
@@ -308,8 +330,36 @@ internal sealed class TuneIndex
             || (restA.Length > 1 && restA[0] == restB[1] && restA[1] == restB[0] && restA[2..].SequenceEqual(restB[2..]));
     }
 
+    // Most fields are short ASCII. Build only the final string, even when the
+    // name or folder follows the header text. Bound stack usage for long STIL.
+    internal static string FieldKey(string first, ReadOnlySpan<char> second = default)
+    {
+        if (first.Length > 250 || second.Length > 250 - first.Length || !Ascii.IsValid(first) || !Ascii.IsValid(second))
+            return Key(second.IsEmpty ? first : string.Concat(first, " ", second));
+
+        Span<char> buffer = stackalloc char[first.Length + second.Length + 3];
+        buffer[0] = ' ';
+        int n = Append(buffer, 1, first);
+        n = Append(buffer, n, second);
+        return n == 1 ? " " : buffer[..n].ToString();
+
+        static int Append(Span<char> dest, int n, ReadOnlySpan<char> text)
+        {
+            foreach (char c in text)
+            {
+                if (char.IsAsciiLetterOrDigit(c))
+                    dest[n++] = char.ToLowerInvariant(c);
+                else if (c != '\'' && dest[n - 1] != ' ')
+                    dest[n++] = ' ';
+            }
+            if (dest[n - 1] != ' ')
+                dest[n++] = ' ';
+            return n;
+        }
+    }
+
     /// <summary>Lower-case words between single blanks, without accents and punctuation.</summary>
-    private static string Key(string text)
+    internal static string Key(string text)
     {
         var key = new StringBuilder(" ", text.Length + 2);
         foreach (char c in text.Normalize(NormalizationForm.FormD))
@@ -341,7 +391,8 @@ internal sealed class TuneIndex
 
         HvscPathList paths = HvscDatabaseIndex.GetPathList(songLengthsPath, cancel);
         string stamp = Stamp(root, songLengthsPath);
-        FoundTune[] tunes = rebuild ? [] : ReadCache(cacheFile, stamp, paths.Count, cancel) ?? [];
+        bool needsSave = false;
+        FoundTune[] tunes = rebuild ? [] : ReadCache(cacheFile, stamp, paths.Count, cancel, out needsSave) ?? [];
         // A replaced catalogue can keep both its timestamp and its byte length.
         // A checkpoint is reusable only for the same ordered prefix of paths.
         for (int i = 0; i < tunes.Length; i++)
@@ -350,7 +401,6 @@ internal sealed class TuneIndex
                 tunes = [];
                 break;
             }
-        bool recovered = false;
         for (int i = 0; i < tunes.Length; i++)
         {
             // Older v3 files can contain a title from a damaged signature
@@ -359,9 +409,9 @@ internal sealed class TuneIndex
                 continue;
             cancel.ThrowIfCancellationRequested();
             tunes[i] = ReadTune(paths[i], HvscCollection.FilePath(root, paths[i]), tunes[i]);
-            recovered |= !tunes[i].ReadFailed;
+            needsSave |= !tunes[i].ReadFailed;
         }
-        if (recovered && tunes.Length == paths.Count)
+        if (needsSave && tunes.Length == paths.Count)
             WriteCache(cacheFile, stamp, tunes, cancel);
 
         int ready = tunes.Length;
@@ -375,7 +425,8 @@ internal sealed class TuneIndex
             WriteCache(cacheFile, stamp, new ArraySegment<FoundTune>(tunes, 0, ready), cancel);
         }
         cancel.ThrowIfCancellationRequested();
-        var index = new TuneIndex(tunes, stilPath is null ? [] : ReadStil(stilPath, cancel));
+        string? failure = null;
+        var index = new TuneIndex(tunes, stilPath is null ? [] : ReadStil(stilPath, cancel, out failure)) { StilError = failure };
         cancel.ThrowIfCancellationRequested();
         _ = index._words.Value;   // here, in the background: the first misspelt word waited a second for them
         cancel.ThrowIfCancellationRequested();
@@ -472,22 +523,21 @@ internal sealed class TuneIndex
     /// <param name="header">The start of the file; one that is no SID file is known by its path alone.</param>
     private static FoundTune ParseHeader(string path, ReadOnlySpan<byte> header, TuneFacts? facts = null)
     {
-        bool v1 = header is [(byte)'P', (byte)'S', (byte)'I', (byte)'D', 0, 1, ..];
-        if (header.Length < (v1 ? 0x76 : HeaderLength) || !(header.StartsWith("PSID"u8) || header.StartsWith("RSID"u8)))
+        if (!SidHeader.TryReadVersion(header, out _))
             return Failed(path);
         return new FoundTune(path, Text(header, 0x16), Text(header, 0x36), Text(header, 0x56), facts);
     }
 
     private static string Text(ReadOnlySpan<byte> header, int start)
     {
-        ReadOnlySpan<byte> field = header.Slice(start, 32);
-        int end = field.IndexOf((byte)0);
-        return SidCharset.ForDisplay(Encoding.Latin1.GetString(end < 0 ? field : field[..end])).Trim();
+        ReadOnlySpan<byte> field = NativeText.UntilNul(header.Slice(start, 32));
+        return SidCharset.ForDisplay(SidCharset.DecodeTuneText(field)).Trim();
     }
 
     /// <summary>Each tune's STIL entry by its path; folder comments are left out.</summary>
-    private static Dictionary<string, string> ReadStil(string stilPath, CancellationToken cancel)
+    private static Dictionary<string, string> ReadStil(string stilPath, CancellationToken cancel, out string? failure)
     {
+        failure = null;
         var entries = new Dictionary<string, string>(StringComparer.Ordinal);
         try
         {
@@ -509,17 +559,47 @@ internal sealed class TuneIndex
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            // The search goes without it.
+            failure = $"STIL.txt could not be read: {ex.Message}";
+            entries.Clear();
         }
         return entries;
     }
 
-    private static FoundTune[]? ReadCache(string file, string stamp, int maxCount, CancellationToken cancel)
+    // On a retry keep all the header work and the previous index visible.
+    // Rebuild the immutable keys only after STIL became readable again.
+    internal TuneIndex RetryStil(string stilPath, CancellationToken cancel)
     {
+        var entries = ReadStil(stilPath, cancel, out string? failure);
+        if (failure is not null)
+            return this;
+        cancel.ThrowIfCancellationRequested();
+        return new TuneIndex(this, entries, cancel);
+    }
+
+    // A v3 field was decoded byte for byte as Latin-1. UTF-8 can only change
+    // its meaning if there was a lead byte followed by a continuation byte.
+    // ForDisplay mapped 80-9F to dots and Trim could lose a final A0, so both
+    // cases need the original bytes. Keep ordinary accented Latin-1 offline.
+    internal static bool MayContainUtf8(string legacy)
+    {
+        for (int i = 0; i < legacy.Length; i++)
+        {
+            if (legacy[i] is >= '\u00C2' and <= '\u00F4'
+                && (i + 1 == legacy.Length || legacy[i + 1] is '.' or (>= '\u00A0' and <= '\u00BF')))
+                return true;
+        }
+        return false;
+    }
+
+    private static FoundTune[]? ReadCache(string file, string stamp, int maxCount, CancellationToken cancel, out bool needsSave)
+    {
+        needsSave = false;
         try
         {
             using var reader = new BinaryReader(new BufferedStream(File.OpenRead(file), 1 << 16));
-            if (reader.ReadString() != stamp)
+            string saved = reader.ReadString();
+            bool legacy = saved.StartsWith("3|", StringComparison.Ordinal) && saved.AsSpan(1).SequenceEqual(stamp.AsSpan(1));
+            if (saved != stamp && !legacy)
                 return null;
             int count = reader.ReadInt32();
             if (count < 0 || count > maxCount)
@@ -528,9 +608,15 @@ internal sealed class TuneIndex
             for (int i = 0; i < tunes.Length; i++)
             {
                 cancel.ThrowIfCancellationRequested();
-                tunes[i] = new FoundTune(reader.ReadString(), reader.ReadString(), reader.ReadString(), reader.ReadString(),
+                var tune = new FoundTune(reader.ReadString(), reader.ReadString(), reader.ReadString(), reader.ReadString(),
                     reader.ReadBoolean() ? TuneFacts.Read(reader) : null) { ReadFailed = reader.ReadBoolean() };
+                if (tune.Facts is { } facts && !SidHeader.SupportsVersion(facts.IsRsid, facts.Version))
+                    tune = Failed(tune.Path);
+                else if (legacy && (MayContainUtf8(tune.Title) || MayContainUtf8(tune.Author) || MayContainUtf8(tune.Released)))
+                    tune = tune with { ReadFailed = true };
+                tunes[i] = tune;
             }
+            needsSave = legacy;
             return tunes;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FormatException or OverflowException or ArgumentException)

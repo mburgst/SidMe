@@ -21,6 +21,8 @@ internal static class AppChecks
         if (!r.Section("App logic", Needs.None))
             return;
 
+        LibraryChecks.Lists(r, env);
+
         r.Check("a WAV export is named after the tune, with part of its MD5 when it has one", () =>
         {
             // Exports were named by MD5 alone, so a folder of them said nothing about
@@ -974,6 +976,8 @@ internal static class AppChecks
         if (!r.Section("Player session", Needs.Player))
             return;
 
+        LibraryChecks.Navigation(r, env);
+
         r.Check("rejected drops and favourites keep the original playlist and navigation", () =>
         {
             (string root, string[] tunes) = Fixtures.ShortTuneCollection(env.Scratch, "drop-kept", ["A.sid", "B.sid"], 1, "0:20");
@@ -1145,6 +1149,67 @@ internal static class AppChecks
                 && (running ? g4 > g3 : g4 == g3) && g5 == g4
                 && idle == "No PCM cache render is running.";
         }, "load, subtune and a real cancel move it; play/pause, volume, ROM probe, an unchanged config and X with nothing running do not");
+
+        r.Check("SIDLite ignores inactive differences but keeps them for the next ReSIDfp switch", () =>
+        {
+            (string root, string[] tunes) = Fixtures.ShortTuneCollection(env.Scratch, "inactive-settings", ["lite.sid"], 1, "0:02");
+            using var session = new PlayerSession(new SidPlayer(env.Roms), new AppConfiguration { HvscRootFolder = root }, env.Roms);
+            session.Reopen(tunes[0], 1);
+            var lite = session.Player.Settings with { EmulationEngine = 1 };
+            session.ApplySettings(lite);
+            long generation = session.RenderGeneration;
+            foreach (ConfigOption option in ConfigOptions.All.Where(o => o.Scope != OptionScope.Any))
+            {
+                var edit = option.Change(lite, -1);
+                if (edit == lite)
+                    edit = option.Change(lite, 1);
+                if (edit == lite || ConfigOptions.Difference(lite, edit).Length != 0)
+                    return false;
+            }
+            var draft = lite with { Filter6581Curve = 0.25, DigiBoost = true };
+            string compare = session.CompareWith(draft);
+            if (!compare.Contains("Nothing to compare") || session.Compared is not null || session.Config.Compared is not null)
+                return false;
+            session.ApplySettings(draft);
+            if (session.RenderGeneration != generation || session.PlaybackSettings != draft
+                || AppConfigStore.Load().Config.Playback != draft)
+                return false;
+            var active = session.PlaybackSettings with { EmulationEngine = 0 };
+            session.ApplySettings(active);
+            return session.Player.Settings == active && session.RenderGeneration > generation;
+        }, "no comparison, cache replacement or rewind, both settings become active with ReSIDfp");
+
+        r.Check("terminal quit reports unsaved changes and offers retry, cancellation and explicit discard", () =>
+        {
+            string? previous = Environment.GetEnvironmentVariable(AppConfigStore.ConfigDirectoryVariable);
+            string dir = Directory.CreateDirectory(Path.Combine(env.Scratch, "terminal-quit")).FullName;
+            Environment.SetEnvironmentVariable(AppConfigStore.ConfigDirectoryVariable, dir);
+            try
+            {
+                using var session = new PlayerSession(new SidPlayer(env.Roms), new AppConfiguration(), env.Roms);
+                var app = new PlayerApp(session, null, null);
+                session.AdjustVolume(-1);
+                File.WriteAllText(AppConfigStore.ConfigPath, "{broken");
+                app.Dispatch(ConsoleKey.Q);
+                if (app.Quitting || app.StatusMessage?.Contains("R retries") != true)
+                    return false;
+                app.Dispatch(ConsoleKey.Escape);
+                if (app.Quitting || File.ReadAllText(AppConfigStore.ConfigPath) != "{broken")
+                    return false;
+                app.Dispatch(ConsoleKey.Q);
+                File.WriteAllText(AppConfigStore.ConfigPath, "{}");
+                app.Dispatch(ConsoleKey.R);
+                if (!app.Quitting || AppConfigStore.Load().Config.Volume != session.Volume)
+                    return false;
+                var discard = new PlayerApp(session, null, null);
+                session.AdjustVolume(-1);
+                File.WriteAllText(AppConfigStore.ConfigPath, "{broken");
+                discard.Dispatch(ConsoleKey.Q);
+                discard.Dispatch(ConsoleKey.Y);
+                return discard.Quitting && File.ReadAllText(AppConfigStore.ConfigPath) == "{broken";
+            }
+            finally { Environment.SetEnvironmentVariable(AppConfigStore.ConfigDirectoryVariable, previous); }
+        }, "Escape stays, R writes the pending volume after repair and Y preserves the bad file");
 
         r.Check("a failed settings save is reported without claiming the settings were saved", () =>
         {
@@ -1679,6 +1744,30 @@ internal static class AppChecks
             return outOfRange.Contains("subtunes 1 to 3", StringComparison.Ordinal) && current.Contains("is the one loaded", StringComparison.Ordinal)
                 && untouched && atOnce && held && twelve && five && abandoned;
         }, "4 of 3 refused, the current one left alone, 3 at once; on 12 subtunes 1 waits, 1 2 is 12, a lone 5 applies after the wait, another key drops it");
+
+        r.Check("the terminal accepts three-digit songs without losing shorter selections", () =>
+        {
+            string file = Path.Combine(env.Scratch, "many-songs.sid");
+            File.WriteAllBytes(file, Fixtures.SilentPsid(songs: 256));
+            using var session = new PlayerSession(new SidPlayer(env.Roms),
+                new AppConfiguration { HvscRootFolder = null, AutoAdvance = false }, env.Roms);
+            session.Reopen(file, 1);
+            var app = new PlayerApp(session, null, null);
+            void Type(string digits)
+            {
+                foreach (char c in digits)
+                    app.Dispatch(new ConsoleKeyInfo(c, ConsoleKey.D0 + (c - '0'), false, false, false));
+            }
+            Type("25");
+            if (session.Player.CurrentInfo.CurrentSong != 1 || app.StatusMessage != "Subtune 25_")
+                return false;
+            Type("6");
+            if (session.Player.CurrentInfo.CurrentSong != 256)
+                return false;
+            Type("12");
+            app.ApplyTypedSubtuneForChecks();
+            return session.Player.CurrentInfo.CurrentSong == 12;
+        }, "256 selects the final song, 12 is applied after the digit timeout");
 
         r.Check("seeking restarts a prerender that is not there, and moves by the step asked for", () =>
         {

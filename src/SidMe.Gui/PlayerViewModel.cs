@@ -84,7 +84,7 @@ internal sealed class PlayerViewModel : ViewModel
         SidTuneInfo info = Session.Player.CurrentInfo;
         return [.. Enumerable.Range(1, info.Songs).Select(song => Session.LengthOf(song) is TimeSpan length
             // Sound effects last less than a second, and "0:00" says nothing about them.
-            ? $"{song}   {(length < TimeSpan.FromSeconds(10) ? string.Create(CultureInfo.InvariantCulture, $"{length.TotalSeconds:0.0} s") : TimeFormat.Length(length))}" : $"{song}")];
+            ? $"{song}   {(length < TimeSpan.FromSeconds(10) ? string.Create(CultureInfo.InvariantCulture, $"{length.TotalSeconds:0.0##} s") : TimeFormat.Length(length))}" : $"{song}")];
     }
 
     public void NextFile() => Run(() => Session.StepFile(+1));
@@ -338,7 +338,7 @@ internal sealed class PlayerViewModel : ViewModel
 
         // The length first: a slider clamps its value to its maximum.
         double length = (Session.CurrentSongLength ?? (cache.Total > TimeSpan.Zero ? cache.Total : TimeSpan.FromMinutes(3))).TotalSeconds;
-        Length = Math.Max(1, length);
+        Length = length > 0 ? length : 1;
         if (!IsScrubbing)
             Position = Math.Min(time.TotalSeconds, Length);
         Rendered = Math.Min(cache.Rendered.TotalSeconds, Length);

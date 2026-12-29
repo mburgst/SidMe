@@ -61,19 +61,24 @@ public sealed record HvscTuneMetadata(
             // the info screen used to say STIL had no entry for it without looking.
             try
             {
-                if (collection.RelativePath is string local)
+                string? local = collection.LocalStil ? collection.RelativePath : null;
+                if (local is not null)
                     stil = StilDatabase.Lookup(stilPath, local, tuneInfo);
 
                 // A folder comment alone must not hide a renamed tune's own
                 // text. Even a change of case may disambiguate a STIL key.
-                if (stil is not { EntryLines.Count: > 1 } && songLengths?.HvscPath is string original
-                    && original != collection.RelativePath)
+                if (stil is not { EntryLines.Count: > 1 } && collection.StilLengthsPath is string paired)
                 {
-                    var match = StilDatabase.Lookup(stilPath, original, tuneInfo);
-                    if (stil is null)
-                        stil = match;
-                    else if (match is { EntryLines.Count: > 1 })
-                        stil = stil.DirectoryLines.Count > 0 ? match with { DirectoryLines = stil.DirectoryLines } : match;
+                    var identity = paired == collection.SongLengthsPath ? songLengths
+                        : SongLengthDatabase.Lookup(paired, sidFilePath, tuneInfo, loadedData);
+                    if (identity?.HvscPath is string original && original != local)
+                    {
+                        var match = StilDatabase.Lookup(stilPath, original, tuneInfo);
+                        if (stil is null)
+                            stil = match;
+                        else if (match is { EntryLines.Count: > 1 })
+                            stil = stil.DirectoryLines.Count > 0 ? match with { DirectoryLines = stil.DirectoryLines } : match;
+                    }
                 }
             }
             catch (Exception ex)

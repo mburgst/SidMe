@@ -196,32 +196,55 @@ internal static class HvscDatabaseIndex
     /// </summary>
     public static (string Line, string? HvscPath)? FindSongLengthLine(string databasePath, IEnumerable<string> md5Keys)
     {
-        Dictionary<UInt128, SongLengthEntry> index = SongLengths.Get(databasePath).ByMd5;
-
-        SongLengthEntry? first = null;
-        foreach (string key in md5Keys)
+        // The input can be a single-pass enumerable. Retain the requested keys
+        // across the one retry allowed if the file changed under our offsets.
+        string[] keys = md5Keys as string[] ?? [.. md5Keys];
+        for (int attempt = 0; attempt < 2; attempt++)
         {
-            if (UInt128.TryParse(key, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out UInt128 value)
-                && index.TryGetValue(value, out SongLengthEntry entry)
-                && (first is null || entry.Line < first.Value.Line))
+            var index = SongLengths.Get(databasePath).ByMd5;
+            SongLengthEntry? first = null;
+            string? expected = null;
+            foreach (string key in keys)
             {
-                first = entry;
+                if (key.Length == 32 && UInt128.TryParse(key, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out UInt128 value)
+                    && index.TryGetValue(value, out SongLengthEntry entry)
+                    && (first is null || entry.Line < first.Value.Line))
+                {
+                    first = entry;
+                    expected = key;
+                }
             }
+            if (first is not SongLengthEntry found)
+                return null;
+
+            if (ReadSongLength(databasePath, found, expected!) is { } hit)
+                return hit;
+            Invalidate();
         }
+        return null;
+    }
 
-        if (first is not SongLengthEntry found)
-            return null;
-
-        using var reader = OpenAt(databasePath, found.Line);
-        string line = (reader.ReadLine() ?? string.Empty).Trim();
-
+    private static (string Line, string? HvscPath)? ReadSongLength(string path, SongLengthEntry entry, string expected)
+    {
+        // Read comment and data in one pass on one handle. Two opens can
+        // straddle a replacement, even one keeping the same size and timestamp.
+        using var reader = OpenAt(path, entry.PathComment >= 0 ? entry.PathComment : entry.Line);
         string? hvscPath = null;
-        if (found.PathComment >= 0)
+        if (entry.PathComment >= 0)
         {
-            using var commentReader = OpenAt(databasePath, found.PathComment);
-            hvscPath = (commentReader.ReadLine() ?? string.Empty).Trim()[1..].Trim();
+            if (reader.ReadLine()?.Trim() is not [';', ..] comment)
+                return null;
+            hvscPath = comment[1..].Trim();
+            if (!hvscPath.StartsWith('/'))
+                return null;
         }
 
+        string? line;
+        do { line = reader.ReadLine()?.Trim(); } while (line is "");
+        int separator = line?.IndexOf('=') ?? -1;
+        if (line is null || separator <= 0
+            || !line.AsSpan(0, separator).Trim().Equals(expected, StringComparison.OrdinalIgnoreCase))
+            return null;
         return (line, hvscPath);
     }
 
@@ -232,22 +255,25 @@ internal static class HvscDatabaseIndex
     /// </summary>
     public static List<string> FindStilEntry(string stilPath, string header)
     {
-        List<string> lines = new();
-        if (header.Length == 0 || !StilHeaders.Get(stilPath).TryGetValue(header, out long offset))
-            return lines;
-
-        using var reader = OpenAt(stilPath, offset);
-        string? line = reader.ReadLine();
-        while (line is not null)
+        for (int attempt = 0; attempt < 2; attempt++)
         {
-            lines.Add(line);
-            line = reader.ReadLine();
-            if (line is not null && IsStilEntryBoundary(line))
+            if (header.Length == 0 || !StilHeaders.Get(stilPath).TryGetValue(header, out long offset, out string? matched))
                 break;
-        }
 
-        TrimTrailingBlankLines(lines);
-        return lines;
+            using var reader = OpenAt(stilPath, offset);
+            string? first = reader.ReadLine();
+            if (first is null || first.TrimEnd() != matched)
+            {
+                Invalidate();
+                continue;
+            }
+            List<string> lines = [first];
+            while (reader.ReadLine() is string line && !IsStilEntryBoundary(line))
+                lines.Add(line);
+            TrimTrailingBlankLines(lines);
+            return lines;
+        }
+        return [];
     }
 
     /// <summary>Whether STIL has an entry headed <paramref name="header"/>, a tune's HVSC path.</summary>
@@ -360,7 +386,7 @@ internal static class HvscDatabaseIndex
 
     private static StreamReader OpenAt(string path, long offset)
     {
-        var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, bufferSize: 4096);
+        var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, bufferSize: 4096);
         stream.Seek(offset, SeekOrigin.Begin);
         return new StreamReader(stream, SidCharset.HvscDocuments, detectEncodingFromByteOrderMarks: false);
     }

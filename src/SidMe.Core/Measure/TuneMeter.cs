@@ -87,7 +87,7 @@ internal static class TuneMeter
         long start = machine.Cycles, end = start + (long)(length.TotalSeconds * clock);
         long busyBefore = machine.Busy, handledBefore = machine.BusyInInterrupts;
         int irqsBefore = machine.Irqs, nmisBefore = machine.Nmis;
-        long calls = 0, most = 0, next = start;
+        long calls = 0, most = 0, next = start, completedUntil = start, completedWork = 0;
         bool playReturns = true;
         if (called && initReturns)
         {
@@ -100,11 +100,18 @@ internal static class TuneMeter
                 machine.SetBank(bank);
                 RunRoutine(machine, facts.Play, 0, (long)(2 * clock), cancel);
                 playReturns = machine.IsIdle;
-                most = Math.Max(most, machine.Busy - busy);
+                // A failed call has no full period. Dividing one JAM by its
+                // two cycles used to report nearly half a million calls/s.
+                if (!playReturns)
+                    break;
+                long cost = machine.Busy - busy;
+                most = Math.Max(most, cost);
+                completedWork += cost;
                 calls++;
                 next = Math.Max(machine.Cycles, next + (timed && machine.Timer.LatchA > 0 ? machine.Timer.LatchA + 1 : machine.CyclesPerFrame));
                 while (machine.Cycles < next && !machine.Cpu.Jammed)
                     machine.Step(next);
+                completedUntil = machine.Cycles;
             }
         }
         else
@@ -135,9 +142,10 @@ internal static class TuneMeter
             CyclesPerLine = machine.CyclesPerLine,
             CyclesPerFrame = machine.CyclesPerFrame,
             IsCalled = called,
-            CallsPerSecond = (called ? calls : machine.Irqs - irqsBefore) / seconds,
+            CallsPerSecond = called ? calls * clock / Math.Max(1, completedUntil - start) : (machine.Irqs - irqsBefore) / seconds,
+            PlayInterrupted = !playReturns,
             NmisPerSecond = (machine.Nmis - nmisBefore) / seconds,
-            AverageCycles = work / (called ? Math.Max(1, calls) : cycles / machine.CyclesPerFrame),
+            AverageCycles = called ? completedWork / (double)Math.Max(1, calls) : work / (cycles / machine.CyclesPerFrame),
             MostCycles = most,
             Load = work / cycles,
             InitCycles = initCycles,

@@ -20,6 +20,7 @@ internal sealed partial class UserLibrary(string? path = null)
     {
         public List<LibraryTune> Favourites { get; set; } = [];
         public List<LibraryTune> Recent { get; set; } = [];
+        internal bool NeedsRepair { get; set; }
     }
 
     [JsonSourceGenerationOptions(WriteIndented = true)]
@@ -71,11 +72,12 @@ internal sealed partial class UserLibrary(string? path = null)
     /// <summary>Moves with every change, for a list on screen.</summary>
     public int Version { get { _ = Current; return _version; } }
 
-    public bool IsFavourite(string? file) => file is not null && IndexOf(Current.Favourites, file) >= 0;
+    public bool IsFavourite(string? file) => LibraryPath(file) is string path && IndexOf(Current.Favourites, path) >= 0;
 
     /// <summary>Whether the tune is a favourite now. Throws an IOException when that cannot be saved.</summary>
     public bool ToggleFavourite(LibraryTune tune)
     {
+        tune = Canonical(tune);
         // Keep the intent of the displayed star if the other player
         // changed it between the last refresh and this click.
         bool? desired = _lists is null ? null : IndexOf(_lists.Favourites, tune.Path) < 0;
@@ -97,6 +99,7 @@ internal sealed partial class UserLibrary(string? path = null)
     {
         try
         {
+            tune = Canonical(tune);
             Change(lists =>
             {
                 int at = IndexOf(lists.Recent, tune.Path);
@@ -105,7 +108,7 @@ internal sealed partial class UserLibrary(string? path = null)
                 lists.Recent.Insert(0, tune);
                 if (lists.Recent.Count > RecentLimit)
                     lists.Recent.RemoveRange(RecentLimit, lists.Recent.Count - RecentLimit);
-            });
+            }, played: tune);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -115,12 +118,23 @@ internal sealed partial class UserLibrary(string? path = null)
     private static int IndexOf(List<LibraryTune> tunes, string file) =>
         tunes.FindIndex(tune => Paths.SameFile(tune.Path, file));
 
-    private void Change(Action<Lists> change)
+    private void Change(Action<Lists> change, LibraryTune? played = null)
     {
         using var guard = LockLibrary();
+        // Restarting the same tune is common. Check under the writer lock,
+        // and never use the cached lists as the basis for an actual edit.
+        bool Unchanged(Lists? view) => played is not null
+            && view is { NeedsRepair: false, Recent.Count: > 0 and <= RecentLimit } && view.Recent[0] == played;
+        if (Unchanged(_lists) && _stamp == Stamp())
+            return;
+
         Lists lists = Read(locked: true);
-        change(lists);
-        AtomicFile.WriteText(FilePath, JsonSerializer.Serialize(lists, LibraryJson.Default.Lists));
+        if (!Unchanged(lists))
+        {
+            change(lists);
+            AtomicFile.WriteText(FilePath, JsonSerializer.Serialize(lists, LibraryJson.Default.Lists));
+            lists.NeedsRepair = false;
+        }
         _lists = lists;
         _stamp = Stamp();
         _version++;
@@ -158,8 +172,8 @@ internal sealed partial class UserLibrary(string? path = null)
             Lists? lists = JsonSerializer.Deserialize(stream, LibraryJson.Default.Lists);
             if (lists is { Favourites: not null, Recent: not null })
             {
-                Normalize(lists.Favourites);
-                Normalize(lists.Recent);
+                lists.NeedsRepair = Normalize(lists.Favourites);
+                lists.NeedsRepair |= Normalize(lists.Recent);
                 return lists;
             }
         }
@@ -180,21 +194,35 @@ internal sealed partial class UserLibrary(string? path = null)
         return new Lists();
     }
 
-    private static void Normalize(List<LibraryTune> tunes)
+    // Resolve a relative legacy entry only if it can be verified here.
+    // An offline relative path has no reliable base directory.
+    private static string? LibraryPath(string? path) => Paths.FullPath(path) is not string full ? null
+        : Path.IsPathFullyQualified(path!) || File.Exists(full) ? full : path;
+
+    private static LibraryTune Canonical(LibraryTune tune) => LibraryPath(tune.Path) is string path && path != tune.Path
+        ? tune with { Path = path } : tune;
+
+    private static bool Normalize(List<LibraryTune> tunes)
     {
         // A library from an older player can contain several spellings of
         // the same tune. Keep the first (most recent) occurrence and its text.
         var seen = new HashSet<string>(tunes.Count, Paths.FileNames);
         int kept = 0;
+        bool changed = false;
         for (int i = 0; i < tunes.Count; i++)
         {
             LibraryTune tune = tunes[i];
-            if (tune is null || Paths.FullPath(tune.Path) is not string full || !seen.Add(full))
+            if (tune is null || LibraryPath(tune.Path) is not string path || !seen.Add(path))
                 continue;
-            string path = Path.IsPathFullyQualified(tune.Path) ? full : tune.Path;
-            tunes[kept++] = path == tune.Path && tune.Title is not null && tune.Author is not null
-                ? tune : tune with { Path = path, Title = tune.Title ?? "", Author = tune.Author ?? "" };
+            if (path != tune.Path || tune.Title is null || tune.Author is null)
+            {
+                tune = tune with { Path = path, Title = tune.Title ?? "", Author = tune.Author ?? "" };
+                changed = true;
+            }
+            tunes[kept++] = tune;
         }
+        changed |= kept != tunes.Count;
         tunes.RemoveRange(kept, tunes.Count - kept);
+        return changed;
     }
 }

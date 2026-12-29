@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using SidMe.Model;
 using SidMe.Text;
 
 namespace SidMe.Hvsc;
@@ -62,7 +63,7 @@ internal sealed class TuneDetails(string title, string author, string released, 
 internal static class FolderDetails
 {
     private const int BatchSize = 100;
-    private sealed record Metadata(string Folder, HvscPathMap<TimeSpan?[]>? Lengths, HvscPathMap<long>? Stil);
+    private sealed record Metadata(string Folder, HvscCollection Collection, HvscPathMap<TimeSpan?[]>? Lengths, HvscPathMap<long>? Stil);
 
     /// <summary>Resolve each directory once and deliver results in the caller's order.</summary>
     public static IEnumerable<IReadOnlyList<TuneDetails>> Read(IReadOnlyList<string> files, string? hvscRoot, CancellationToken cancel)
@@ -111,9 +112,25 @@ internal static class FolderDetails
             string path = data.Folder + Path.GetFileName(file);
             if (songs > 0 && data.Lengths is { } lengths && lengths.TryGetValue(path, out var all) && start <= all.Length)
                 length = all[start - 1];
-            stil = data.Stil?.TryGetValue(path, out _) == true;
+            // Only a second, incomplete collection needs an identity check.
+            // Ordinary folder reads continue to use a single slice per folder.
+            HvscCollection source = data.Collection;
+            if (songs > 0 && !source.LocalLengths && source.SongLengthsPath is string fallback)
+                length = ByHash(fallback, file)?.GetLengthForSubtune(start);
+            if (data.Stil is { } entries)
+            {
+                string? key = source.LocalStil ? path :
+                    source.StilLengthsPath is string paired ? ByHash(paired, file)?.HvscPath : null;
+                stil = key is not null && entries.TryGetValue(key, out _);
+            }
         }
         return new TuneDetails(tune.Title, tune.Author, tune.Released, songs, length, stil);
+    }
+
+    private static SongLengthInfo? ByHash(string database, string file)
+    {
+        try { return SongLengthDatabase.Lookup(database, file, SidTuneInfo.Empty); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
     }
 
     private static Metadata? Collection(string file, string? hvscRoot, CancellationToken cancel)
@@ -125,7 +142,7 @@ internal static class FolderDetails
         string folder = relative[..(relative.LastIndexOf('/') + 1)];
         HvscPathMap<TimeSpan?[]>? lengths = null;
         HvscPathMap<long>? stil = null;
-        if (collection.SongLengthsPath is string database)
+        if (collection.LocalLengths && collection.SongLengthsPath is string database)
         {
             try
             {
@@ -156,6 +173,6 @@ internal static class FolderDetails
                 // No STIL indicators for this folder.
             }
         }
-        return new Metadata(folder, lengths, stil);
+        return new Metadata(folder, collection, lengths, stil);
     }
 }

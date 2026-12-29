@@ -20,7 +20,7 @@ namespace SidMe.Model;
 /// instead of ReSIDfpBuilder's defaults and silently change the sound. With
 /// initializers, absent members keep the values below.
 /// </remarks>
-public sealed record SidPlaybackSettings
+public sealed record SidPlaybackSettings : IJsonOnDeserializing, IJsonOnDeserialized
 {
     private static readonly ushort[] ExtraSidAddressOptions =
     [
@@ -54,19 +54,30 @@ public sealed record SidPlaybackSettings
     public double Filter6581Range { get; set; } = 0.5;
     public double Filter8580Curve { get; set; } = 0.5;
     /// <summary>The 6581's filter caps, an index into <see cref="SettingsLabels.Caps6581"/>.</summary>
-    public int Caps6581 { get; set; }
+    public int Caps6581 { get => _caps6581 ?? 0; set => _caps6581 = value; }
     public int CombinedWaveformsStrength { get; set; }
+
+    // Only while reading JSON, null means "no explicit value yet". Even an
+    // explicit zero beats the old switch, in either property order. Restore
+    // the default for record equality when neither property was present.
+    private int? _caps6581 = 0;
+    void IJsonOnDeserializing.OnDeserializing() => _caps6581 = null;
+    void IJsonOnDeserialized.OnDeserialized() => _caps6581 ??= 0;
 
     /// <summary>
     /// The on/off switch for the old 2200pF caps that a settings.json written
     /// before the 330pF ones existed holds instead of <see cref="Caps6581"/>. Read
-    /// so that choice survives, folded into Caps6581 by <see cref="Normalize"/>,
+    /// so that choice survives, folded into Caps6581 on load,
     /// and never written back. Internal, so it is no setting of its own.
     /// </summary>
     [JsonInclude]
     [JsonPropertyName("EnableOld6581Caps")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    internal bool? LegacyEnableOld6581Caps { get; set; }
+    internal bool? LegacyEnableOld6581Caps
+    {
+        get => null;
+        set { if (value is true) _caps6581 ??= 1; }
+    }
 
     // ReSIDfp tunables from libsidplayfp 3.1. The initializers carry
     // ReSIDfpBuilder's own defaults, which is also what makes a settings.json
@@ -113,9 +124,7 @@ public sealed record SidPlaybackSettings
             Filter6581Curve = Math.Clamp(s.Filter6581Curve, 0.0, 1.0),
             Filter6581Range = Math.Clamp(s.Filter6581Range, 0.0, 1.0),
             Filter8580Curve = Math.Clamp(s.Filter8580Curve, 0.0, 1.0),
-            // An explicit Caps6581 wins over the old switch when a file holds both.
-            Caps6581 = Math.Clamp(s.LegacyEnableOld6581Caps == true && s.Caps6581 == 0 ? 1 : s.Caps6581, 0, SettingsLabels.Caps6581.Length - 1),
-            LegacyEnableOld6581Caps = null,
+            Caps6581 = Math.Clamp(s.Caps6581, 0, SettingsLabels.Caps6581.Length - 1),
             CombinedWaveformsStrength = Math.Clamp(s.CombinedWaveformsStrength, 0, SettingsLabels.CombinedWaveforms.Length - 1),
             // Clamp only. 0.0 is a legal value the user can dial in, so do not try to
             // rescue it back to the default here; that job belongs to the property

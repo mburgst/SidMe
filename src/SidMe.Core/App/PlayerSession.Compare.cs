@@ -64,9 +64,12 @@ internal sealed partial class PlayerSession
         if (!HasTune)
             return "Load a SID first.";
         other = SidPlaybackSettings.Normalize(other);
-        string difference = ConfigOptions.Difference(Player.Settings, other);
+        SidPlaybackSettings current = PlaybackSettings;
+        string difference = ConfigOptions.Difference(current, other);
         if (difference.Length == 0)
-            return "Nothing to compare: these are the settings in use.";
+            return current.EmulationEngine == 1 && current != other
+                ? "Nothing to compare. SIDLite ignores the changed options."
+                : "Nothing to compare: these are the settings in use.";
 
         // The bridge drops B's samples when a draft replaces it. Switch
         // safely to A first, even if its render was previously cancelled.
@@ -93,6 +96,7 @@ internal sealed partial class PlayerSession
         _compareNotes = ($"hearing A, your settings; B: {difference}",
             $"B is being rendered: {difference}", $"hearing B: {difference}");
         Config.Compared = other;
+        Config.ComparedSelected = true;
         return WithSaveWarning(SelectCompared(other: true), TrySaveConfig());
     }
 
@@ -128,10 +132,10 @@ internal sealed partial class PlayerSession
             throw new InvalidOperationException($"PCM cache not started: {failure}");
     }
 
-    private bool IsDifferent(SidPlaybackSettings other) => ConfigOptions.Difference(Player.Settings, other).Length > 0;
+    private bool IsDifferent(SidPlaybackSettings other) => ConfigOptions.Difference(PlaybackSettings, other).Length > 0;
 
     /// <summary>The first thing anybody wants to hear: the tune on the other SID.</summary>
-    private SidPlaybackSettings WithOtherChip() => Player.Settings with
+    private SidPlaybackSettings WithOtherChip() => PlaybackSettings with
     {
         DefaultSidModel = Player.CurrentInfo.EffectiveSidModel1 == "8580" ? 0 : 1,
         ForceSidModel = true,

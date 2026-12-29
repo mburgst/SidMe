@@ -1,0 +1,270 @@
+using System.Security.Cryptography;
+using System.Text;
+using SidMe.Checks.Harness;
+using SidMe.Hvsc;
+using SidMe.Model;
+
+namespace SidMe.Checks.Sections;
+
+/// <summary>Conflicting or replaced catalogues, recoverable reads and persisted search keys.</summary>
+internal static class HvscRecoveryChecks
+{
+    private static string Lengths(string root) => Path.Combine(root, "DOCUMENTS", "Songlengths.md5");
+    private static string Stil(string root) => Path.Combine(root, "DOCUMENTS", "STIL.txt");
+
+    // v3 had the same layout but unconditionally decoded headers as Latin-1.
+    private static void MarkLegacy(string cache)
+    {
+        using var stream = File.Open(cache, FileMode.Open, FileAccess.ReadWrite);
+        using var reader = new BinaryReader(stream);
+        using var writer = new BinaryWriter(stream);
+        string stamp = reader.ReadString();
+        stream.Position = 0;
+        writer.Write("3" + stamp[1..]);
+    }
+
+    private static byte[] Tune(string title)
+    {
+        byte[] file = Fixtures.SilentPsid(1);
+        Encoding.UTF8.GetBytes(title).CopyTo(file, 0x16);
+        return file;
+    }
+
+    public static void Run(CheckRunner r, string fixture)
+    {
+        r.Check("a second collection uses another catalogue's relative paths only through a matching file", () =>
+        {
+            var (root, files) = Fixtures.ShortTuneCollection(fixture, "full", ["Copy.sid", "Other.sid"], 1, "0:11");
+            var (onlyLengths, b) = Fixtures.ShortTuneCollection(fixture, "lengths", ["Copy.sid"], 1, "0:22", _ => Tune("Beta"));
+            var (onlyStil, c) = Fixtures.ShortTuneCollection(fixture, "stil", ["Copy.sid"], 1, "0:33", _ => Tune("Gamma"));
+            File.Delete(Lengths(onlyStil));
+            File.WriteAllText(Stil(root), "/MUSICIANS/T/Copy.sid\nCOMMENT: Alpha\n/MUSICIANS/T/Other.sid\nCOMMENT: Other\n");
+            File.WriteAllText(Stil(onlyStil), "/MUSICIANS/T/Copy.sid\nCOMMENT: Gamma\n");
+
+            HvscTuneMetadata Read(string file) => HvscTuneMetadata.Load(file, SidTuneInfo.Empty, root);
+            TuneDetails Folder(string file) => FolderDetails.Read([file], root, default).Single().Single();
+            if (Read(b[0]).Stil is not null || Folder(b[0]).HasStil
+                || Read(b[0]).GetCurrentSongLength(1) != TimeSpan.FromSeconds(22)
+                || Folder(b[0]).Length != TimeSpan.FromSeconds(22)
+                || Read(c[0]).Stil?.EntryLines.Last() != "COMMENT: Gamma" || !Folder(c[0]).HasStil
+                || Read(c[0]).SongLengths is not null || Folder(c[0]).Length is not null)
+                return false;
+
+            // Both are now genuine copies with a different name in the other collection.
+            File.Copy(files[1], b[0], overwrite: true);
+            File.Copy(files[1], c[0], overwrite: true);
+            return Read(b[0]).Stil?.EntryLines.Last() == "COMMENT: Other" && Folder(b[0]).HasStil
+                && Read(c[0]).GetCurrentSongLength(1) == TimeSpan.FromSeconds(11)
+                && Folder(c[0]).Length == TimeSpan.FromSeconds(11)
+                && Read(c[0]).Stil?.EntryLines.Last() == "COMMENT: Gamma";
+        }, "folder and player reject unrelated data, even if a different database has the very same path");
+
+        r.Check("a shuffled catalogue cannot return a neighbour's lengths or STIL under an old offset", () =>
+        {
+            var (root, files) = Fixtures.ShortTuneCollection(fixture, "reshuffled", ["A.sid", "B.sid"], 1, "0:11");
+            string db = Lengths(root), stil = Stil(root);
+            string hashA = Convert.ToHexStringLower(MD5.HashData(File.ReadAllBytes(files[0])));
+            string hashB = Convert.ToHexStringLower(MD5.HashData(File.ReadAllBytes(files[1])));
+            const string a = "/MUSICIANS/T/A.sid", b = "/MUSICIANS/T/B.sid";
+            string rowA = $"; {a}\r\n\r\n{hashA}=0:11\n", rowB = $"; {b}\r\n\r\n{hashB}=0:22\n";
+            const string textA = a + "\nCOMMENT: A\n", textB = b + "\nCOMMENT: B\n";
+            bool CorrectLength() => HvscDatabaseIndex.FindSongLengthLine(db, [hashB, hashA]) is { } hit
+                && hit.Line == hashA + "=0:11" && hit.HvscPath == a;
+            bool CorrectStil() => HvscDatabaseIndex.FindStilEntry(stil, a).SequenceEqual([a, "COMMENT: A"]);
+            File.WriteAllText(db, rowA + rowB);
+            File.WriteAllText(stil, textA + textB);
+            DateTime oldDb = File.GetLastWriteTimeUtc(db), oldStil = File.GetLastWriteTimeUtc(stil);
+            if (!CorrectLength() || !CorrectStil())
+                return false;
+            File.WriteAllText(db, rowB + rowA);
+            File.SetLastWriteTimeUtc(db, oldDb);
+            if (HvscDatabaseIndex.FindSongLengthLine(db, [hashA]) is not { } found
+                || found.Line != hashA + "=0:11" || found.HvscPath != a || !CorrectStil())
+                return false;
+            File.WriteAllText(stil, textB + textA);
+            File.SetLastWriteTimeUtc(stil, oldStil);
+            if (!CorrectStil())
+                return false;
+
+            // Replace the file while enumerating keys. Results use one file version.
+            _ = HvscDatabaseIndex.FindSongLengthLine(db, [hashA]);
+            IEnumerable<string> Keys()
+            {
+                File.WriteAllText(db, rowA + rowB + "; replaced\n");
+                yield return hashA;
+            }
+            return HvscDatabaseIndex.FindSongLengthLine(db, Keys())?.HvscPath == a && CorrectLength();
+        }, "same length and timestamp, non-adjacent comment, two wanted hashes and a replacement during lookup");
+
+        r.Check("a stale offset is discarded if the key no longer exists", () =>
+        {
+            var (root, files) = Fixtures.ShortTuneCollection(fixture, "vanished", ["A.sid"], 1, "0:11");
+            string db = Lengths(root), stil = Stil(root);
+            string hash = Convert.ToHexStringLower(MD5.HashData(File.ReadAllBytes(files[0])));
+            const string path = "/MUSICIANS/T/A.sid";
+            File.WriteAllText(stil, path + "\nCOMMENT: A\n");
+            if (HvscDatabaseIndex.FindSongLengthLine(db, [hash]) is null)
+                return false;
+            DateTime stamp = File.GetLastWriteTimeUtc(db);
+            File.WriteAllText(db, File.ReadAllText(db).Replace(hash, new string('b', 32), StringComparison.Ordinal));
+            File.SetLastWriteTimeUtc(db, stamp);
+            if (HvscDatabaseIndex.FindSongLengthLine(db, [hash]) is not null || !HvscDatabaseIndex.HasStilEntry(stil, path))
+                return false;
+            stamp = File.GetLastWriteTimeUtc(stil);
+            File.WriteAllText(stil, "/MUSICIANS/T/B.sid\nCOMMENT: B\n");
+            File.SetLastWriteTimeUtc(stil, stamp);
+            return HvscDatabaseIndex.FindStilEntry(stil, path).Count == 0;
+        });
+
+        r.Check("tabs separate durations and zero or malformed entries keep an unknown slot", () =>
+        {
+            var (root, files) = Fixtures.ShortTuneCollection(fixture, "tabs", ["Slots.sid"], 4, "0:11");
+            string db = Lengths(root);
+            File.WriteAllText(db, File.ReadAllText(db).Replace("0:11 0:11 0:11 0:11", "0:00\t\t0:02\tbad 0:00.001", StringComparison.Ordinal));
+            var meta = HvscTuneMetadata.Load(files[0], SidTuneInfo.Empty, root);
+            return meta.SongLengths?.Lengths.SequenceEqual([null, TimeSpan.FromSeconds(2), null, TimeSpan.FromMilliseconds(1)]) == true
+                && meta.GetLengthSummary(1).Contains("no entry", StringComparison.Ordinal)
+                && FolderDetails.Read(files, root, default).Single().Single().Length is null
+                && SongLengthDatabase.ValidLengths("0:11\t0:22") && !SongLengthDatabase.ValidLengths("0:11\t0:00");
+        });
+
+        r.Check("unsupported PSID and RSID versions stay retryable in the index", () =>
+        {
+            var (root, files) = Fixtures.ShortTuneCollection(fixture, "versions",
+                ["Zero.sid", "Six.sid", "Max.sid", "Rsid.sid"], 1, "0:11", i =>
+                {
+                    byte[] file = Tune("Obsolete");
+                    file[5] = i switch { 0 => 0, 1 => 6, 2 => 255, _ => 1 };
+                    if (i == 3)
+                        file[0] = (byte)'R';
+                    return file;
+                });
+            string cache = Path.Combine(root, "index.bin");
+            TuneIndex Load() => TuneIndex.Load(root, Lengths(root), null, null, default, cache);
+            if (files.Any(f => SidHeader.Read(f) is not null)
+                || FolderDetails.Read(files, root, default).Single().Any(t => t.Songs != 0 || t.Title.Length != 0)
+                || Load().Find("", 4).Shown.Any(t => !t.ReadFailed || t.Facts is not null || t.Title.Length != 0))
+                return false;
+            foreach (string file in files)
+                File.WriteAllBytes(file, Tune("Repaired"));
+            return Load().Find("title:repaired load:$1000", 4).Total == files.Length
+                && SidHeader.Parse(Fixtures.Psid(1, 1, 0x1000, version: 1)[..0x76]) is { Version: 1 }
+                && SidHeader.Parse(Fixtures.Psid(1, 1, 0, magic: "RSID", version: 5)) is { Version: 5 };
+        });
+
+        r.Check("UTF-8 and Latin-1 headers share the player's decoding, including after a v3 index migration", () =>
+        {
+            var (root, files) = Fixtures.ShortTuneCollection(fixture, "encoding",
+                ["Utf.sid", "Latin.sid", "Invalid.sid", "Cached.sid"], 1, "0:11", i =>
+                {
+                    byte[] tune = Fixtures.SilentPsid(1);
+                    Encoding encoding = i == 0 ? Encoding.UTF8 : Encoding.Latin1;
+                    encoding.GetBytes("Überraschung").CopyTo(tune, 0x16);
+                    encoding.GetBytes("Müller").CopyTo(tune, 0x36);
+                    return tune;
+                });
+            string cache = Path.Combine(root, "index.bin"), db = Lengths(root);
+            TuneIndex Load() => TuneIndex.Load(root, db, null, null, default, cache);
+            const string query = "title:Überraschung author:Müller";
+            if (Load().Find(query, 4).Total != 4 ||
+                FolderDetails.Read(files, root, default).Single().Any(t => t.Title != "Überraschung" || t.Author != "Müller"))
+                return false;
+            var known = Load().Find("", 4).Shown;
+            known[0] = known[0] with { Title = "Ã.berraschung", Author = "MÃ¼ller" };
+            known[2] = known[2] with { Title = "Stale", Author = "", Facts = known[2].Facts! with { Version = 6 } };
+            known[3] = known[3] with { Title = "Kept", Author = "" };
+            TuneIndex.Save(root, db, known.ToDictionary(t => t.Path), cache);
+            MarkLegacy(cache);
+            File.Delete(files[3]);
+            TuneIndex migrated = Load();
+            if (migrated.Find(query, 4).Total != 3 || migrated.Find("title:kept", 4).Shown.Single().ReadFailed)
+                return false;
+            File.Delete(files[0]);
+            var reopened = Load().Find(query, 4);
+            return reopened.Total == 3 && reopened.Shown.All(t => !t.ReadFailed && t.Facts?.Version == 2);
+        }, "retry only suspect entries, recover repaired versions and keep the migrated non-ASCII text on the next open");
+
+        r.Check("an all-ASCII v3 index upgrades once without reading the SIDs again", () =>
+        {
+            var (root, files) = Fixtures.ShortTuneCollection(fixture, "legacy-ascii", ["Alpha.sid"], 1, "0:11", _ => Tune("Alpha"));
+            string cache = Path.Combine(root, "index.bin");
+            TuneIndex Load() => TuneIndex.Load(root, Lengths(root), null, null, default, cache);
+            _ = Load();
+            MarkLegacy(cache);
+            File.Delete(files[0]);
+            var hit = Load().Find("title:alpha", 1).Shown.Single();
+            using var reader = new BinaryReader(File.OpenRead(cache));
+            return !hit.ReadFailed && reader.ReadString().StartsWith("4|", StringComparison.Ordinal);
+        });
+
+        r.Check("v3 migration recognizes UTF-8 even after display sanitization and trimming", () =>
+        {
+            // An ordinary accented Latin-1 character before a letter is not a
+            // UTF-8 sequence. Reloads stay limited to plausible candidates.
+            if (TuneIndex.MayContainUtf8("Müller") || TuneIndex.MayContainUtf8("L'été chaud"))
+                return false;
+            foreach (string original in new[] { "Über", "à", "Å", "€", "🎵", "x\u0308" })
+            {
+                string decoded = Encoding.Latin1.GetString(Encoding.UTF8.GetBytes(original));
+                string displayed = SidMe.Text.SidCharset.ForDisplay(decoded).Trim();
+                if (!TuneIndex.MayContainUtf8(displayed))
+                    return false;
+            }
+            return true;
+        });
+
+        r.Check("a failed length or STIL read is reported and the same search can retry", () =>
+        {
+            var (root, files) = Fixtures.ShortTuneCollection(fixture, "locked", ["Name.sid"], 1, "0:11", _ => Tune("Alpha"));
+            string db = Lengths(root), stil = Stil(root);
+            using var search = new HvscSearch(root, db, stil);
+            // An unavailable file on all platforms, including privileged Unix test runners.
+            File.Move(db, db + ".offline");
+            search.Prepare().GetAwaiter().GetResult();
+            var unavailable = search.Find("Alpha", 2);
+            if (unavailable.Refresh || unavailable.Total != 0 || search.Count != 0 || !unavailable.Note.Contains("Songlengths.md5", StringComparison.Ordinal))
+                return false;
+            File.Move(db + ".offline", db);
+            search.Prepare().GetAwaiter().GetResult();
+            var partial = search.Find("Alpha", 2);
+            if (partial.Refresh || partial.Total != 1 || search.Count != 1 || !partial.Note.Contains("STIL.txt", StringComparison.Ordinal))
+                return false;
+
+            File.Delete(files[0]);
+            File.WriteAllText(stil, "/MUSICIANS/T/Name.sid\nCOMMENT: Found\n");
+            Task[] retries = [.. Enumerable.Range(0, 8).AsParallel().Select(_ => search.Prepare())];
+            Task.WaitAll(retries);
+            var full = search.Find("title:alpha stil:found", 2);
+            return retries.All(t => ReferenceEquals(t, retries[0])) && full is { Total: 1, Refresh: false, Note.Length: 0 }
+                && !full.Shown.Single().ReadFailed;
+        }, "one shared retry uses the previous header even after the tune is removed");
+
+        r.Check("the fast key builder preserves words, boundaries, accents and punctuation", () =>
+        {
+            string[] samples = ["", " ", "A'B", "'-c", "a.b_2", "''", "Björk", "A\u0308", "Müller", "ß", "#A\r\nZ",
+                new('X', 249), new('Y', 250), new('Z', 251), new('T', 10_000)];
+            return samples.AsParallel().All(first => samples.All(second =>
+                TuneIndex.FieldKey(first, second) == TuneIndex.Key($"{first} {second}")));
+        });
+
+        r.Check("short ASCII fields allocate just the normalized search keys", () =>
+        {
+            static long Allocated(bool fast)
+            {
+                long before = GC.GetAllocatedBytesForCurrentThread();
+                for (int i = 0; i < 2048; i++)
+                {
+                    string key = fast ? TuneIndex.FieldKey("Title's", "A_File") : TuneIndex.Key("Title's A_File");
+                    if (key != " titles a file ")
+                        return -1;
+                }
+                return GC.GetAllocatedBytesForCurrentThread() - before;
+            }
+            _ = Allocated(true);
+            _ = Allocated(false);
+            long fast = Allocated(true), previous = Allocated(false);
+            Console.WriteLine($"          2048 ASCII fields: {fast:N0} bytes, general normalization: {previous:N0}");
+            return fast > 0 && fast * 2 < previous;
+        }, "less than half the allocations even before counting the former title/filename concatenation");
+    }
+}

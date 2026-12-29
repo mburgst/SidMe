@@ -4,8 +4,8 @@ namespace SidMe.Text;
 
 /// <summary>
 /// Character-set handling for text that comes from the C64 world rather than from
-/// .NET. None of it is UTF-8, and decoding it as UTF-8 silently replaces every
-/// accented character with U+FFFD.
+/// .NET. HVSC documents use Latin-1, and some modern SID writers put UTF-8
+/// in the header fields.
 /// </summary>
 public static class SidCharset
 {

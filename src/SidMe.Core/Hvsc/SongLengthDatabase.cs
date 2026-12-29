@@ -66,7 +66,7 @@ public static class SongLengthDatabase
     {
         List<TimeSpan?> result = new();
 
-        foreach (string rawToken in values.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        foreach (string rawToken in values.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
         {
             string token = rawToken;
             int attributeStart = token.IndexOf('(');
@@ -75,7 +75,7 @@ public static class SongLengthDatabase
 
             // Keep a slot even for a token that does not parse. Skipping it shifted
             // every later subtune onto its neighbour's length.
-            result.Add(TryParseLength(token, out TimeSpan length) ? length : null);
+            result.Add(TryParseLength(token, out TimeSpan length) && length > TimeSpan.Zero ? length : null);
         }
 
         return result;
@@ -89,7 +89,7 @@ public static class SongLengthDatabase
     internal static bool ValidLengths(ReadOnlySpan<char> values)
     {
         bool any = false;
-        foreach (Range range in values.Split(' '))
+        foreach (Range range in values.SplitAny(" \t"))
         {
             ReadOnlySpan<char> token = values[range];
             if (token.IsEmpty)

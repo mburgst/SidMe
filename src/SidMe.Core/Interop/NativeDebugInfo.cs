@@ -24,6 +24,9 @@ internal struct NativeDebugInfo
     public int OutputPeak;
     // Appended in ABI 11.
     public uint DeviceRestarts;
+    // Appended in ABI 16.
+    public uint MaxCallbackGapUs;
+    public uint MaxLiveRenderUs;
 
     public readonly AudioDebugInfo ToManaged() => new(
         CallbackCount,
@@ -38,5 +41,9 @@ internal struct NativeDebugInfo
         Underruns,
         NativeText.Utf8(LastError),
         OutputPeak,
-        DeviceRestarts);
+        DeviceRestarts)
+    {
+        MaxCallbackGapUs = MaxCallbackGapUs,
+        MaxLiveRenderUs = MaxLiveRenderUs,
+    };
 }

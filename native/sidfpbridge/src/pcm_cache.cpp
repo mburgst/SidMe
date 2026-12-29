@@ -144,9 +144,22 @@ namespace sidfp::detail
         return spawn(&PcmCache::exportMain, std::move(job));
     }
 
+    bool PcmCache::canRemix(const CacheRenderJob& job)
+    {
+        std::lock_guard<std::mutex> threadGuard(threadMutex_);
+        return sameTune(job);
+    }
+
     bool PcmCache::start(CacheRenderJob job)
     {
         std::lock_guard<std::mutex> threadGuard(threadMutex_);
+
+        // A memory-only request adds no work to a matching render, including
+        // one writing a WAV. A partial failed or cancelled render still needs
+        // the resume path below. Read rendering first: publish sets it last.
+        if (job.wavPath.empty() && sameSource(job)
+            && (rendering_.load(std::memory_order_acquire) || complete_.load(std::memory_order_acquire)))
+            return true;
 
         // A worker already busy with this very cache. Checked under the lock,
         // which the worker takes to read its path.
@@ -599,11 +612,15 @@ namespace sidfp::detail
                     break;
             }
 
-            // Back off outside all locks when the device is consuming the
-            // last part of the live lead. Bound the delay even on a stalled
-            // producer so cancellation and comparison renders still progress.
-            if (job.liveRunningLow && job.liveRunningLow())
+            // Yield outside all locks. Recheck cancellation between sleeps
+            // and let a slow live engine make progress without starving WAV
+            // exports or B indefinitely, even if the device never recovers.
+            for (int retry = 0; retry < 4 && job.liveRunningLow && job.liveRunningLow(); ++retry)
+            {
                 std::this_thread::sleep_for(std::chrono::milliseconds(4));
+                if (cancel_.load(std::memory_order_acquire))
+                    return 0;
+            }
 
             RenderStatus status;
             {

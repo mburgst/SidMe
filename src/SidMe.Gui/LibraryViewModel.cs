@@ -10,6 +10,7 @@ internal sealed class LibraryEntry(string name, string path, bool isFolder, stri
 {
     private bool _isCurrent;
     private string _detail = detail, _facts = "";
+    private TuneDetails? _details;
 
     public string Name => name;
     public string Path => path;
@@ -23,10 +24,15 @@ internal sealed class LibraryEntry(string name, string path, bool isFolder, stri
 
     public void SetDetails(TuneDetails details)
     {
+        _details = details;
         if (Set(ref _detail, details.Credits(name), nameof(Detail)))
             Raise(nameof(HasDetail));
         Facts = details.Facts;
     }
+
+    // The title can be hidden when it resembles the file name.
+    public bool Matches(WordFilter filter) => _details is null ? filter.Matches(Name, Detail)
+        : filter.MatchesFields(Name, _details.Title, _details.Author, _details.Released);
 
     /// <summary>The tune that is loaded.</summary>
     public bool IsCurrent { get => _isCurrent; set => Set(ref _isCurrent, value); }
@@ -240,10 +246,14 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
     private const string DrivesName = "Drives";
 
     private IReadOnlyList<LibraryEntry> _favourites = [], _recent = [];
+    private IReadOnlyList<LibraryTune> _shownFavourites = [], _shownRecent = [];
+    private LibraryEntry? _selectedFavourite, _selectedRecent;
     private int _listsVersion = -1;
 
     public IReadOnlyList<LibraryEntry> Favourites { get => _favourites; private set => Set(ref _favourites, value); }
     public IReadOnlyList<LibraryEntry> Recent { get => _recent; private set => Set(ref _recent, value); }
+    public LibraryEntry? SelectedFavourite { get => _selectedFavourite; set => Set(ref _selectedFavourite, value); }
+    public LibraryEntry? SelectedRecent { get => _selectedRecent; set => Set(ref _selectedRecent, value); }
 
     public void RefreshLists()
     {
@@ -251,20 +261,39 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
         int version = library.Version;
         if (_listsVersion == version)
             return;
-        Favourites = Entries(library.Favourites);
-        Recent = Entries(library.Recent);
+        IReadOnlyList<LibraryTune> favourites = library.Favourites, recent = library.Recent;
+        if (!_shownFavourites.SequenceEqual(favourites))
+        {
+            string? path = SelectedFavourite?.Path;
+            Favourites = Entries(favourites);
+            SelectedFavourite = Find(Favourites, path);
+        }
+        if (!_shownRecent.SequenceEqual(recent))
+        {
+            string? path = SelectedRecent?.Path;
+            Recent = Entries(recent);
+            SelectedRecent = Find(Recent, path);
+        }
+        _shownFavourites = favourites;
+        _shownRecent = recent;
         _listsVersion = version;
-        Mark();
 
-        static IReadOnlyList<LibraryEntry> Entries(IReadOnlyList<LibraryTune> tunes) =>
-            [.. tunes.Select(tune => new LibraryEntry(tune.Title.Length > 0 ? tune.Title : Path.GetFileName(tune.Path), tune.Path, isFolder: false, tune.Author))];
+        IReadOnlyList<LibraryEntry> Entries(IReadOnlyList<LibraryTune> tunes) =>
+            [.. tunes.Select(tune => new LibraryEntry(tune.Title.Length > 0 ? tune.Title : Path.GetFileName(tune.Path), tune.Path, isFolder: false, tune.Author)
+                { IsCurrent = _playing is not null && Paths.SameFile(tune.Path, _playing) })];
+
+        static LibraryEntry? Find(IReadOnlyList<LibraryEntry> entries, string? path) =>
+            path is null ? null : entries.FirstOrDefault(entry => Paths.SameFile(entry.Path, path));
     }
 
     public void Up()
     {
         if (Folder == PlaylistName)
         {
-            Open(Views.Start());
+            if (player.Session.CurrentFile is string file && Directory.Exists(Paths.DirectoryOf(file)))
+                ShowInFolder(file);
+            else
+                Open(Views.Start());
             return;
         }
 
@@ -294,6 +323,10 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
             player.Run(() => $"There is no file {entry.Path}.");
         else if (Favourites.Contains(entry))
             player.PlayFromList([.. Favourites.Select(tune => tune.Path)], entry.Path);
+        else if (Recent.Contains(entry))
+            player.PlayFromList([], entry.Path);
+        else if (Folder == PlaylistName && _all.Contains(entry))
+            player.PlayFromList([.. _all.Select(tune => tune.Path)], entry.Path);
         else
             player.Play(entry.Path);
     }
@@ -342,12 +375,12 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
         var filter = new WordFilter(Filter);
         Entries = filter.IsEmpty
             ? _all
-            : [.. _all.Where(entry => filter.Matches(entry.Name, entry.Detail))];
+            : [.. _all.Where(entry => entry.Matches(filter))];
         // A new list has let go of the choice.
         Selected = selected is not null && Entries.Contains(selected) ? selected : null;
     }
 
-    private async Task SearchAsync()
+    private async Task SearchAsync(HvscSearch? refreshing = null)
     {
         int search = ++_search;
         string query = Query.Trim();
@@ -358,7 +391,9 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
             return;
         }
 
-        if (player.Session.Search is not HvscSearch hvsc)
+        // A timer only observes this build. A fresh query can restart a
+        // failed build via Session.Search after a locked file is released.
+        if ((refreshing ?? player.Session.Search) is not HvscSearch hvsc)
         {
             Found = [];
             Hits = "No HVSC yet: the button above asks for it.";
@@ -387,7 +422,7 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
             // The first search of a collection answers from the names; ask again
             // while the titles are being read, and once more when they are there.
             if (refresh)
-                DispatcherTimer.RunOnce(() => { if (search == _search) _ = SearchAsync(); }, TimeSpan.FromSeconds(1));
+                DispatcherTimer.RunOnce(() => { if (search == _search) _ = SearchAsync(hvsc); }, TimeSpan.FromSeconds(1));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
         {

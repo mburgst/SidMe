@@ -24,7 +24,7 @@ public static class FileBrowser
         Notice,
     }
 
-    internal readonly record struct Entry(EntryKind Kind, string Text, string Path);
+    internal readonly record struct Entry(EntryKind Kind, string Text, string Path, bool FromFavourites = false);
 
     internal sealed record BrowseMode(string Title, string ManualTitle, string LongHelp, string ShortHelp, bool PickDirectory, bool AllowClear)
     {
@@ -340,9 +340,10 @@ public static class FileBrowser
     internal static List<Entry> Filter(IReadOnlyList<Entry> all, string text, Func<string, TuneDetails?>? details = null)
     {
         var filter = new WordFilter(text);
-        List<Entry> matches = all
-            .Where(e => InFolder(e) && filter.Matches(e.Text, e.Kind == EntryKind.Sid ? details?.Invoke(e.Path)?.Credits(e.Text) ?? string.Empty : string.Empty))
-            .ToList();
+        bool Matches(Entry entry) => entry.Kind == EntryKind.Sid && details?.Invoke(entry.Path) is TuneDetails tune
+            ? filter.MatchesFields(entry.Text, tune.Title, tune.Author, tune.Released)
+            : filter.Matches(entry.Text);
+        List<Entry> matches = all.Where(e => InFolder(e) && Matches(e)).ToList();
         if (matches.Count == 0)
             matches.Add(new Entry(EntryKind.Notice, $"<no match for \"{text.Trim()}\">", string.Empty));
         return matches;

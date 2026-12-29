@@ -18,13 +18,13 @@ public sealed class SidPlayer : IDisposable
 
     public SidPlayer(RomSet romSet, int sampleRate = 48_000, bool stereo = true)
     {
-        _sampleRate = sampleRate;
+        _sampleRate = sampleRate > 0 ? sampleRate : 48_000;
         _stereo = stereo;
 
         VerifyNativeAbi();
 
         _handle = SidFpNative.sidfp_create(
-            sampleRate,
+            _sampleRate,
             stereo ? 1 : 0,
             romSet.Kernal,
             romSet.Kernal?.Length ?? 0,
@@ -271,6 +271,7 @@ public sealed class SidPlayer : IDisposable
     }
 
     /// <summary>Renders the tune a second time, with other settings, beside the cache. What is heard stays.</summary>
+    /// <exception cref="InvalidOperationException">Select A before replacing the settings of an audible B.</exception>
     public void StartCompare(SidPlaybackSettings other, TimeSpan targetLength)
     {
         EnsureAlive();
@@ -294,6 +295,10 @@ public sealed class SidPlayer : IDisposable
         return true;
     }
 
+    /// <summary>
+    /// Drops B. If A cannot play at the current position, live playback resumes where
+    /// it was left. To keep the position, first switch to A with <see cref="SelectCompared"/>.
+    /// </summary>
     public void EndCompare()
     {
         EnsureAlive();

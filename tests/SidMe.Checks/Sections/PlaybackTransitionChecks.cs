@@ -315,6 +315,81 @@ internal static class PlaybackTransitionChecks
                 && session.Config.PlayOrder == PlayOrders.Folder && AppConfigStore.Load().Config.PlayOrder == PlayOrders.Folder;
         }, "the player explains the fallback and saves it when the root is cleared");
 
+        r.Check("a manual switch to live supersedes a pending B even after the next play", () =>
+        {
+            using var session = Open();
+            var player = session.Player;
+            if (!WaitFor(() => player.CacheInfo.Rendered.TotalSeconds > 4))
+                return false;
+            session.Seek(TimeSpan.FromSeconds(4));
+            session.ToggleCompare();
+            session.ToggleCacheSource();
+            bool Live() => !session.IsComparePending && !session.IsReturnPending && !player.CacheInfo.PlayingFromCache
+                && player.CompareInfo is { Active: true, HeardOther: false };
+            if (!Live() || !WaitFor(() => player.CompareInfo.Rendered.TotalSeconds > 4))
+                return false;
+            session.Poll();
+            if (!Live() || player.IsPlaying)
+                return false;
+            session.TogglePlay();
+            session.Poll();
+            if (!Live() || !player.IsPlaying)
+                return false;
+            session.ToggleCompare();
+            return WaitFor(() => { session.Poll(); return player.CompareInfo.HeardOther; });
+        }, "M stays live, E can still select B afterwards");
+
+        r.Check("M cancels an outstanding return, end or draft replacement without discarding B", () =>
+        {
+            using var session = Open();
+            var player = session.Player;
+            session.ToggleCompare();
+            if (!WaitFor(() => { session.Poll(); return player.CompareInfo.HeardOther && player.CompareInfo.Rendered.TotalSeconds > 5; }))
+                return false;
+            var original = session.Compared;
+            foreach (Func<string> request in new Func<string>[]
+                { session.ToggleCompare, session.EndCompare, () => session.CompareWith(player.Settings with { Filter6581Curve = 0.9 }) })
+            {
+                if (!player.CompareInfo.HeardOther && !player.SelectCompared(true))
+                    return false;
+                player.SeekCache(TimeSpan.FromSeconds(4));
+                // Force a new, cancellable A even on the second and third pass.
+                player.StartCacheRender(TimeSpan.FromMinutes(2), null);
+                string cancelled = session.CancelCacheRender();
+                if (!cancelled.Contains("Switch to A", StringComparison.Ordinal))
+                    return false;
+                request();
+                session.ToggleCacheSource();
+                if (session.IsReturnPending || session.IsComparePending || !WaitFor(() => player.CacheInfo.Rendered.TotalSeconds > 4.5))
+                    return false;
+                session.Poll();
+                if (player.IsPlaying || player.CacheInfo.PlayingFromCache || session.Compared != original)
+                    return false;
+            }
+            return true;
+        }, "live remains paused when A catches up, the previous B stays available and the cancellation hint names A");
+
+        r.Check("the direct API refuses to replace an audible B without losing the paused position", () =>
+        {
+            using var session = Open();
+            var player = session.Player;
+            player.StartCompare(player.Settings with { FilterEnabled = false }, TimeSpan.FromSeconds(2));
+            if (!WaitFor(() => player.CompareInfo.Complete) || !player.SelectCompared(true))
+                return false;
+            var position = TimeSpan.FromSeconds(1);
+            player.SeekCache(position);
+            try
+            {
+                player.StartCompare(player.Settings with { FilterEnabled = true }, TimeSpan.FromSeconds(3));
+                return false;
+            }
+            catch (InvalidOperationException ex) when (ex.Message.Contains("Select A", StringComparison.Ordinal))
+            {
+                return player.CompareInfo is { HeardOther: true, Complete: true } && player.CurrentTime == position
+                    && player.CacheInfo.PlayingFromCache && !player.IsPlaying;
+            }
+        }, "an explicit error leaves the current B ready at exactly 1 s");
+
         r.Check("Stop cancels a queued B handover and returns to A regardless of render timing", () =>
         {
             using var session = Open();

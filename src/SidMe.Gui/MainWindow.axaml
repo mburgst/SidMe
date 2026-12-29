@@ -160,13 +160,13 @@
             <TabItem Header="Favourites">
               <Panel Margin="0,8,0,0">
                 <TextBlock Text="The star beside a tune's title, or V, puts it here." Classes="soft" TextWrapping="Wrap" Margin="4" IsVisible="{Binding !Library.Favourites.Count}" />
-                <ListBox ItemsSource="{Binding Library.Favourites}" Background="Transparent" DoubleTapped="OnEntryActivated" />
+                <ListBox ItemsSource="{Binding Library.Favourites}" SelectedItem="{Binding Library.SelectedFavourite}" Background="Transparent" DoubleTapped="OnEntryActivated" />
               </Panel>
             </TabItem>
             <TabItem Header="Recent">
               <Panel Margin="0,8,0,0">
                 <TextBlock Text="Tunes appear here once they have played." Classes="soft" TextWrapping="Wrap" Margin="4" IsVisible="{Binding !Library.Recent.Count}" />
-                <ListBox ItemsSource="{Binding Library.Recent}" Background="Transparent" DoubleTapped="OnEntryActivated" />
+                <ListBox ItemsSource="{Binding Library.Recent}" SelectedItem="{Binding Library.SelectedRecent}" Background="Transparent" DoubleTapped="OnEntryActivated" />
               </Panel>
             </TabItem>
           </TabControl>
@@ -396,14 +396,15 @@
       </Border>
     </Border>
 
-    <!-- Asked when the window closes during a WAV export -->
+    <!-- A close must not silently discard settings or a running WAV export. -->
     <Border x:Name="QuitQuestion" IsVisible="False" Background="#B0000000">
       <Border Classes="panel" Padding="24" MaxWidth="440" HorizontalAlignment="Center" VerticalAlignment="Center">
         <StackPanel Spacing="14">
-          <TextBlock Text="A WAV file is still being written" FontSize="18" FontWeight="SemiBold" />
+          <TextBlock x:Name="QuitTitle" FontSize="18" FontWeight="SemiBold" />
           <TextBlock x:Name="QuitFile" TextWrapping="Wrap" />
           <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
-            <Button Content="Discard it and quit" Click="OnQuitAnyway" />
+            <Button x:Name="QuitAnyway" Content="Quit anyway" Click="OnQuitAnyway" />
+            <Button x:Name="RetrySave" Content="Retry save" Click="OnRetrySave" />
             <Button x:Name="KeepRunning" Content="Keep running" Classes="accent" Click="OnKeepRunning" />
           </StackPanel>
         </StackPanel>

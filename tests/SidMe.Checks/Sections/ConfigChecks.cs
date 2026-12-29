@@ -182,6 +182,119 @@ internal static class ConfigChecks
             return true;
         }, "both save orders keep other changes, the latest edit wins and a subtune never attaches to the other player's file");
 
+        r.Check("a chosen A/B profile is a single choice, including when a player chooses its previous B again", () =>
+        {
+            string path = Path.Combine(env.Scratch, "comparison-settings.json");
+            foreach (bool reverse in new[] { false, true })
+            {
+                File.WriteAllText(path, """{"Compared":{"FutureOption":42}}""");
+                AppConfiguration a = AppConfigStore.LoadFrom(path).Config, b = AppConfigStore.LoadFrom(path).Config;
+                a.Compared!.Filter6581Curve = 0.25;
+                b.Compared!.DacLeakage = 0.4;
+                AppConfiguration first = reverse ? b : a, last = reverse ? a : b;
+                AppConfigStore.SaveTo(path, first);
+                AppConfigStore.SaveTo(path, last);
+                first.Volume = 0.625f;
+                AppConfigStore.SaveTo(path, first);
+                if (AppConfigStore.LoadFrom(path).Config.Compared != last.Compared)
+                    return false;
+                first.ComparedSelected = true;
+                AppConfigStore.SaveTo(path, first);
+                if (AppConfigStore.LoadFrom(path).Config.Compared != first.Compared || !File.ReadAllText(path).Contains("FutureOption"))
+                    return false;
+            }
+            return true;
+        }, "no mixed profiles or changes from an unrelated save, and the unknown option is kept");
+
+        r.Check("concurrent address edits keep distinct chips but never store a hidden duplicate", () =>
+        {
+            string path = Path.Combine(env.Scratch, "chip-settings.json");
+            foreach (bool reverse in new[] { false, true })
+            foreach (ushort third in new ushort[] { 0xd420, 0xd440 })
+            {
+                File.WriteAllText(path, "{}");
+                AppConfiguration a = AppConfigStore.LoadFrom(path).Config, b = AppConfigStore.LoadFrom(path).Config;
+                a.Playback.SecondSidAddress = 0xd420;
+                b.Playback.ThirdSidAddress = third;
+                AppConfigStore.SaveTo(path, reverse ? b : a);
+                AppConfigStore.SaveTo(path, reverse ? a : b);
+                var raw = JsonSerializer.Deserialize<AppConfiguration>(File.ReadAllText(path))!.Playback;
+                if (raw.SecondSidAddress != 0xd420 || raw.ThirdSidAddress != (third == 0xd420 ? 0 : third))
+                    return false;
+            }
+            // A file left by an older version already contains both addresses.
+            File.WriteAllText(path, """{"Playback":{"SecondSidAddress":54304,"ThirdSidAddress":54304}}""");
+            AppConfiguration c = AppConfigStore.LoadFrom(path).Config;
+            c.Playback.SecondSidAddress = 0;
+            AppConfigStore.SaveTo(path, c);
+            return AppConfigStore.LoadFrom(path).Config.Playback is { SecondSidAddress: 0, ThirdSidAddress: 0 };
+        }, "both save orders are valid, clearing SID 2 cannot bring back a suppressed SID 3");
+
+        r.Check("a cleared collection cannot be shuffled by a stale session", () =>
+        {
+            string path = Path.Combine(env.Scratch, "order-merge.json");
+            foreach (bool reverse in new[] { false, true })
+            {
+                AppConfigStore.SaveTo(path, new() { HvscRootFolder = env.Scratch });
+                AppConfiguration a = AppConfigStore.LoadFrom(path).Config, b = AppConfigStore.LoadFrom(path).Config;
+                a.HvscRootFolder = null;
+                b.PlayOrder = PlayOrders.ShuffleHvsc;
+                AppConfigStore.SaveTo(path, reverse ? b : a);
+                AppConfigStore.SaveTo(path, reverse ? a : b);
+                if (AppConfigStore.LoadFrom(path).Config is not { PlayOrder: PlayOrders.Folder, HvscRootFolder: null })
+                    return false;
+            }
+            return true;
+        }, "both save orders leave an empty root and folder order");
+
+        r.Check("an externally removed playback group stays reset apart from a new setting", () =>
+        {
+            string path = Path.Combine(env.Scratch, "reset-playback.json");
+            foreach (string reset in new[] { "{}", """{"Playback":null}""", """{"Playback":{}}""" })
+            {
+                File.WriteAllText(path, """{"Playback":{"DigiBoost":true}}""");
+                var config = AppConfigStore.LoadFrom(path).Config;
+                File.WriteAllText(path, reset);
+                config.Playback.DacLeakage = 0.25;
+                AppConfigStore.SaveTo(path, config);
+                if (AppConfigStore.LoadFrom(path).Config.Playback != new SidPlaybackSettings { DacLeakage = 0.25 })
+                    return false;
+            }
+            return true;
+        }, "no stale DigiBoost after missing, null or empty Playback");
+
+        r.Check("explicit standard filter caps override a legacy switch in either order", () =>
+        {
+            string path = Path.Combine(env.Scratch, "standard-caps.json");
+            File.WriteAllText(path, """{"Playback":{"EnableOld6581Caps":true,"Caps6581":0},"Compared":{"Caps6581":0,"EnableOld6581Caps":true}}""");
+            AppConfiguration config = AppConfigStore.LoadFrom(path).Config;
+            return config.Playback == new SidPlaybackSettings() && config.Compared == config.Playback
+                && JsonSerializer.Deserialize<SidPlaybackSettings>("{}") == config.Playback;
+        }, "explicit 0 and the modern default select standard caps");
+
+        r.Check("an unchanged save validates the file without replacing it", () =>
+        {
+            string path = Path.Combine(env.Scratch, "unchanged-settings.json");
+            var config = AppConfigStore.LoadFrom(path).Config;
+            AppConfigStore.SaveTo(path, config);
+            File.SetLastWriteTimeUtc(path, new DateTime(2010, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+            DateTime stamp = File.GetLastWriteTimeUtc(path);
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 50; i++)
+                AppConfigStore.SaveTo(path, config);
+            long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+            Console.WriteLine($"          50 unchanged saves allocated {bytes / 50:N0} B on average");
+            if (File.GetLastWriteTimeUtc(path) != stamp)
+                return false;
+            File.Delete(path);
+            AppConfigStore.SaveTo(path, config);
+            if (!File.Exists(path))
+                return false;
+            File.WriteAllText(path, "{broken");
+            try { AppConfigStore.SaveTo(path, config); return false; }
+            catch (IOException) { return File.ReadAllText(path) == "{broken"; }
+        }, "50 unchanged saves keep the stamp, deletion is repaired and malformed JSON raises a warning");
+
         r.Check("a later damaged settings file is protected even after a successful load", () =>
         {
             string file = Path.Combine(env.Scratch, "late-damage.json");

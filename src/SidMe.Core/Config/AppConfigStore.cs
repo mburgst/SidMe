@@ -9,6 +9,9 @@ public sealed class AppConfiguration
 {
     // Kept apart from the mutable settings, including their nested playback options.
     internal JsonObject? SavedValues { get; set; }
+    // Choosing B again is a new selection even when this player last chose
+    // the same profile. A concurrent player may have chosen another one.
+    internal bool ComparedSelected { get; set; }
 
     public SidPlaybackSettings Playback { get; set; } = new();
 
@@ -336,18 +339,28 @@ public static partial class AppConfigStore
         JsonObject local = Snapshot(Normalize(configuration));
         using var guard = LockSettings(path);
         JsonObject result = local;
+        bool write = true;
         try
         {
             string json = File.ReadAllText(path);
             // Validate types as well as syntax. Only startup may rescue a bad file.
-            if (JsonSerializer.Deserialize(json, SettingsJson.Default.AppConfiguration) is null)
-                throw new JsonException();
+            AppConfiguration disk = JsonSerializer.Deserialize(json, SettingsJson.Default.AppConfiguration)
+                ?? throw new JsonException();
             if (configuration.SavedValues is { } before)
             {
+                if (!configuration.ComparedSelected && JsonNode.DeepEquals(before, local)
+                    && !HasDuplicateAddress(disk.Playback) && !HasDuplicateAddress(disk.Compared)
+                    && !MissingCollection(disk.PlayOrder, disk.HvscRootFolder))
+                    return;
+
                 // Patch only fields this player changed. Keep unknown settings and
                 // the other player's latest changes, even inside Playback.
                 result = JsonNode.Parse(json, new JsonNodeOptions { PropertyNameCaseInsensitive = true })!.AsObject();
-                MergeChanges(result, before, local);
+                // Discard a hidden duplicate before changing the other address,
+                // otherwise clearing SID 2 could bring SID 3 back on restart.
+                write = RemoveDuplicates(result);
+                write |= MergeChanges(result, before, local, configuration.ComparedSelected);
+                write |= RemoveDuplicates(result);
             }
         }
         catch (FileNotFoundException) { } // First save, or the file was removed.
@@ -356,27 +369,72 @@ public static partial class AppConfigStore
             throw new IOException("settings.json is no longer valid. The existing file was left untouched.", ex);
         }
 
-        AtomicFile.WriteText(path, JsonSerializer.Serialize(result, SettingsJson.Default.JsonObject));
+        if (result[nameof(AppConfiguration.PlayOrder)]?.GetValue<string>() == PlayOrders.ShuffleHvsc)
+        {
+            string? root = result.TryGetPropertyValue(nameof(AppConfiguration.HvscRootFolder), out var node)
+                ? node?.GetValue<string>() : DefaultHvscRootFolder;
+            if (MissingCollection(PlayOrders.ShuffleHvsc, root))
+            {
+                result[nameof(AppConfiguration.PlayOrder)] = PlayOrders.Folder;
+                write = true;
+            }
+        }
+        if (write)
+            AtomicFile.WriteText(path, JsonSerializer.Serialize(result, SettingsJson.Default.JsonObject));
         // The baseline is what this player sees. Adopting foreign values here
         // would make its next save undo those changes.
         configuration.SavedValues = local;
+        configuration.ComparedSelected = false;
     }
 
-    private static void MergeChanges(JsonObject disk, JsonObject before, JsonObject local)
+    private static bool MissingCollection(string order, string? root) =>
+        order == PlayOrders.ShuffleHvsc && !Directory.Exists(root);
+
+    private static bool HasDuplicateAddress(SidPlaybackSettings? s) =>
+        s is { SecondSidAddress: > 0 } && s.SecondSidAddress == s.ThirdSidAddress;
+
+    private static bool RemoveDuplicates(JsonObject configuration)
     {
+        static bool Repair(JsonNode? settings)
+        {
+            const string second = nameof(SidPlaybackSettings.SecondSidAddress), third = nameof(SidPlaybackSettings.ThirdSidAddress);
+            if (settings is not JsonObject fields || fields[second]?.GetValue<ushort>() is not > 0
+                || !JsonNode.DeepEquals(fields[second], fields[third]))
+                return false;
+            fields[third] = (ushort)0;
+            return true;
+        }
+        return Repair(configuration[nameof(AppConfiguration.Playback)]) | Repair(configuration[nameof(AppConfiguration.Compared)]);
+    }
+
+    private static bool MergeChanges(JsonObject disk, JsonObject before, JsonObject local, bool comparedSelected = false)
+    {
+        bool changed = false;
         bool newSong = !JsonNode.DeepEquals(before[nameof(AppConfiguration.LastSidFile)], local[nameof(AppConfiguration.LastSidFile)])
             || !JsonNode.DeepEquals(before[nameof(AppConfiguration.LastSubtune)], local[nameof(AppConfiguration.LastSubtune)]);
         foreach (var (key, value) in local)
         {
             bool resume = key is nameof(AppConfiguration.LastSidFile) or nameof(AppConfiguration.LastSubtune) or nameof(AppConfiguration.LastDirectory);
-            if (!(resume && newSong) && JsonNode.DeepEquals(before[key], value))
+            bool compared = key == nameof(AppConfiguration.Compared);
+            if (!(resume && newSong) && !(compared && comparedSelected) && JsonNode.DeepEquals(before[key], value))
                 continue;
-            if (value is JsonObject options && before[key] is JsonObject old && disk[key] is JsonObject current)
-                MergeChanges(current, old, options);
-            else
+            if (value is JsonObject options)
+            {
+                // B is a single choice. Replace all its known options together.
+                // An externally reset Playback group gets only the local edits.
+                JsonObject original = !compared && before[key] is JsonObject old ? old : new JsonObject();
+                if (disk[key] is not JsonObject current)
+                    disk[key] = current = new JsonObject();
+                changed |= MergeChanges(current, original, options);
+            }
+            else if (!JsonNode.DeepEquals(disk[key], value) || !disk.ContainsKey(key))
+            {
                 disk[key] = value?.DeepClone();
+                changed = true;
+            }
             if (key == nameof(SidPlaybackSettings.Caps6581))
-                disk.Remove("EnableOld6581Caps");
+                changed |= disk.Remove("EnableOld6581Caps");
         }
+        return changed;
     }
 }

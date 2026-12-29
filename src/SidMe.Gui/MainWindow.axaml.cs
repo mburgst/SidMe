@@ -315,7 +315,7 @@ internal sealed partial class MainWindow : Window
             WindowState = WindowState.Maximized;
     }
 
-    private void SaveSize()
+    private string? SaveBeforeClose()
     {
         AppConfiguration config = _player.Session.Config;
         var before = (config.WindowWidth, config.WindowHeight, config.LibraryWidth, config.WindowMaximized);
@@ -323,8 +323,9 @@ internal sealed partial class MainWindow : Window
             (config.WindowWidth, config.WindowHeight) = ((int)Bounds.Width, (int)Bounds.Height);
         config.LibraryWidth = (int)Columns.ColumnDefinitions[0].ActualWidth;
         config.WindowMaximized = WindowState == WindowState.Maximized;
-        if (before != (config.WindowWidth, config.WindowHeight, config.LibraryWidth, config.WindowMaximized))
-            _player.Session.TrySaveConfig();
+        return before != (config.WindowWidth, config.WindowHeight, config.LibraryWidth, config.WindowMaximized)
+            ? _player.Session.TrySaveConfig()
+            : _player.Session.SavePendingSettings();
     }
 
     private void FocusSearch()
@@ -514,25 +515,34 @@ internal sealed partial class MainWindow : Window
     protected override void OnClosing(WindowClosingEventArgs e)
     {
         base.OnClosing(e);
-        if (_player is null)
+        if (_player is null || e.Cancel)
             return;
 
         // A shutdown of the system does not wait for an answer.
-        if (!_quitConfirmed && e.CloseReason != WindowCloseReason.OSShutdown && _player.Session.ExportInProgress is string wav)
+        string? failure = SaveBeforeClose();
+        if (!_quitConfirmed && e.CloseReason != WindowCloseReason.OSShutdown)
         {
-            e.Cancel = true;
-            QuitFile.Text = $"Closing SidMe now discards {wav}.";
-            QuitQuestion.IsVisible = true;
-            KeepRunning.Focus();
-            return;
+            string? wav = _player.Session.ExportInProgress;
+            if (failure is not null || wav is not null)
+            {
+                e.Cancel = true;
+                QuitTitle.Text = failure is null ? "A WAV file is still being written" : "Settings could not be saved";
+                QuitFile.Text = failure;
+                if (wav is not null)
+                    QuitFile.Text = $"Closing SidMe now discards {wav}. {failure}".TrimEnd();
+                RetrySave.IsVisible = failure is not null;
+                QuitAnyway.Content = failure is null ? "Discard it and quit" : "Quit anyway";
+                QuitQuestion.IsVisible = true;
+                KeepRunning.Focus();
+                return;
+            }
         }
 
         _timer.Stop();
-        SaveSize();
-        _player.Session.SavePendingSettings();
     }
 
     private void OnKeepRunning(object? sender, RoutedEventArgs e) => QuitQuestion.IsVisible = false;
+    private void OnRetrySave(object? sender, RoutedEventArgs e) => Close();
 
     private void OnQuitAnyway(object? sender, RoutedEventArgs e)
     {

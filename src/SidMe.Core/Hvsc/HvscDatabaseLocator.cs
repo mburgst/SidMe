@@ -11,6 +11,14 @@ public sealed record HvscCollection(string? Root, string? RelativePath, string? 
 {
     public static HvscCollection None { get; } = new(null, null, null, null);
 
+    // A fallback catalogue can describe a copied file, but its relative paths
+    // are meaningful only in that catalogue. Keep STIL paired with the length
+    // database that can prove the identity of a file in its own collection.
+    private enum Source { Local, Configured, BesideApp }
+    internal bool LocalLengths { get; private init; }
+    internal bool LocalStil { get; private init; }
+    internal string? StilLengthsPath { get; private init; }
+
     /// <summary>
     /// The databases of the configured root, or beside the executable: what a
     /// tune under that root, or one with no collection of its own, is looked up in.
@@ -18,7 +26,7 @@ public sealed record HvscCollection(string? Root, string? RelativePath, string? 
     public static (string? SongLengthsPath, string? StilPath) ConfiguredDatabases(string? configuredRoot)
     {
         string? configured = HvscDatabaseLocator.NormalizeExistingDirectory(configuredRoot);
-        return (FindDatabase(configured, configured, "Songlengths.md5"), FindDatabase(configured, configured, "STIL.txt"));
+        return (FindDatabase(configured, configured, "Songlengths.md5").Path, FindDatabase(configured, configured, "STIL.txt").Path);
     }
 
     /// <summary>The file for an HVSC path such as /MUSICIANS/H/Hubbard_Rob/Commando.sid in a collection.</summary>
@@ -52,7 +60,7 @@ public sealed record HvscCollection(string? Root, string? RelativePath, string? 
         // A tune whose file has gone (a moved file, an unplugged stick) still has
         // the configured databases; saying "not found" there blamed the root.
         if (string.IsNullOrWhiteSpace(sidFilePath) || !File.Exists(sidFilePath))
-            return new HvscCollection(null, null, FindDatabase(null, configured, "Songlengths.md5"), FindDatabase(null, configured, "STIL.txt"));
+            return Locate(null, null, configured);
 
         string fullSidPath = Path.GetFullPath(sidFilePath);
         bool holdsTune = configured is not null && HvscDatabaseLocator.IsBelowDirectory(fullSidPath, configured);
@@ -63,11 +71,24 @@ public sealed record HvscCollection(string? Root, string? RelativePath, string? 
               ?? (holdsTune ? configured : null)
               ?? FindAbove(fullSidPath, IsNamedC64Music);
 
-        return new HvscCollection(
-            root,
-            root is null ? null : HvscDatabaseLocator.ToHvscRelativePath(root, fullSidPath),
-            FindDatabase(root, configured, "Songlengths.md5"),
-            FindDatabase(root, configured, "STIL.txt"));
+        return Locate(root, root is null ? null : HvscDatabaseLocator.ToHvscRelativePath(root, fullSidPath), configured);
+    }
+
+    private static HvscCollection Locate(string? root, string? relative, string? configured)
+    {
+        var lengths = FindDatabase(root, configured, "Songlengths.md5");
+        var stil = FindDatabase(root, configured, "STIL.txt");
+        return new HvscCollection(root, relative, lengths.Path, stil.Path)
+        {
+            LocalLengths = lengths.Origin == Source.Local,
+            LocalStil = stil.Origin == Source.Local,
+            StilLengthsPath = stil.Path is null ? null : stil.Origin == lengths.Origin ? lengths.Path : stil.Origin switch
+            {
+                Source.Configured => InCollection(configured, "Songlengths.md5").FirstOrDefault(File.Exists),
+                Source.BesideApp => BesideExecutable("Songlengths.md5").FirstOrDefault(File.Exists),
+                _ => null
+            }
+        };
     }
 
     /// <summary>
@@ -105,20 +126,13 @@ public sealed record HvscCollection(string? Root, string? RelativePath, string? 
     }
 
     /// <summary>The tune's own collection first, then the configured root, then the copies beside the executable.</summary>
-    private static string? FindDatabase(string? root, string? configured, string fileName)
+    private static (string? Path, Source Origin) FindDatabase(string? root, string? configured, string fileName)
     {
-        IEnumerable<string> candidates = InCollection(root, fileName);
-        if (configured is not null && !string.Equals(configured, root, StringComparison.Ordinal))
-            candidates = candidates.Concat(InCollection(configured, fileName));
-        candidates = candidates.Concat(BesideExecutable(fileName));
-
-        foreach (string candidate in candidates)
-        {
-            if (File.Exists(candidate))
-                return Path.GetFullPath(candidate);
-        }
-
-        return null;
+        if (InCollection(root, fileName).FirstOrDefault(File.Exists) is string own)
+            return (own, Source.Local);
+        if (configured != root && InCollection(configured, fileName).FirstOrDefault(File.Exists) is string other)
+            return (other, Source.Configured);
+        return (BesideExecutable(fileName).FirstOrDefault(File.Exists), Source.BesideApp);
     }
 
     private static IEnumerable<string> InCollection(string? root, string fileName)

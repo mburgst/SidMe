@@ -18,6 +18,13 @@
 #include "filter_gate.h"
 #include "tune_info.h"
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 namespace sidfp::detail
 {
     namespace
@@ -475,11 +482,11 @@ namespace sidfp::detail
         job.sourceChips = engine_.installedSIDs();
         // Both workers are joined before their player or its ring goes away.
         // Leave the live producer room to refill before the first underrun.
-        job.liveRunningLow = [this]
+        job.liveRunningLow = [this, reserve = LiveReserve{}]() mutable
         {
-            return playing_.load(std::memory_order_acquire) && heardCache() == nullptr
-                && !liveExhausted_.load(std::memory_order_acquire)
-                && pcmRing_.available() < PcmPrimeSamples;
+            const bool live = playing_.load(std::memory_order_acquire) && heardCache() == nullptr
+                && !liveExhausted_.load(std::memory_order_acquire);
+            return reserve.defer(live, pcmRing_.available());
         };
         return job;
     }
@@ -683,6 +690,8 @@ namespace sidfp::detail
 
         if (!setRenderLength(job, targetMs))
             return fail("Invalid PCM cache target length.", -81);
+        if (other_.playbackActive() && !other_.canRemix(job))
+            return fail("Select A before replacing the settings of B.", -103);
         if (!other_.start(std::move(job)))
             return fail("Could not start the PCM cache render thread.", -85);
 
@@ -830,6 +839,7 @@ namespace sidfp::detail
         {
             voicesTouched_ = true;
             voiceLead_ = PcmVoiceLead;
+            voiceLeadFilled_ = false;
             voiceUnderruns_ = underrunCount_.load(std::memory_order_acquire);
         }
         applyMutedVoices(engine_, mutedVoices_);
@@ -856,6 +866,8 @@ namespace sidfp::detail
         target->underruns = static_cast<uint32_t>(std::min<uint64_t>(underrunCount_.load(std::memory_order_acquire), UINT32_MAX));
         target->outputPeak = outputPeak_.load(std::memory_order_relaxed);
         target->deviceRestarts = deviceRestarts_.load(std::memory_order_acquire);
+        target->maxCallbackGapUs = maxCallbackGapUs_.load(std::memory_order_relaxed);
+        target->maxLiveRenderUs = maxLiveRenderUs_;
         // While a live failure is playing out, or once it has, its reason is what
         // the debug line must show. It has its own slot because lastError_ is
         // cleared by the next successful call, and the prerender that follows
@@ -896,6 +908,13 @@ namespace sidfp::detail
             outputPeak_.store(0, std::memory_order_relaxed);
             return;
         }
+
+        // Only this callback writes the maximum. No logging or locks here.
+        using namespace std::chrono;
+        const int64_t now = duration_cast<microseconds>(steady_clock::now().time_since_epoch()).count();
+        const int64_t last = lastCallbackUs_.exchange(now, std::memory_order_relaxed);
+        if (last != 0 && now - last > maxCallbackGapUs_.load(std::memory_order_relaxed))
+            maxCallbackGapUs_.store(static_cast<uint32_t>(std::min<int64_t>(now - last, UINT32_MAX)), std::memory_order_relaxed);
 
         const float volume = volume_.load(std::memory_order_acquire);
 
@@ -1067,6 +1086,13 @@ namespace sidfp::detail
         try { warmUpEmulation(format_.sampleRate); }
         catch (...) { /* only a head start: a load reports what is wrong */ }
 
+#ifdef _WIN32
+        // Keep the live producer ahead of ordinary workers (including both
+        // cache jobs) during CPU contention. This is a relative, non-realtime
+        // priority for this thread only. Correctness does not depend on it.
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+#endif
+
         std::vector<int16_t> chunk;
 
         while (pcmThreadRun_.load(std::memory_order_acquire))
@@ -1101,8 +1127,16 @@ namespace sidfp::detail
                         const size_t available = pcmRing_.available();
                         // Increase the reserve on a near miss too, while there
                         // is still enough live audio to cover the next block.
-                        if (underruns != voiceUnderruns_ || available < PcmPrimeSamples / 2)
+                        // The initial prime is deliberately smaller. Only
+                        // judge a drop from the normal lead after reaching it.
+                        if (available >= LiveReserve::recovered)
+                            voiceLeadFilled_ = true;
+                        if (underruns != voiceUnderruns_ || available < PcmPrimeSamples / 2
+                            || (voiceLeadFilled_ && available < LiveReserve::low))
+                        {
                             voiceLead_ = std::min(voiceLead_ * 2, pcmRing_.capacity());
+                            voiceLeadFilled_ = false;
+                        }
                         voiceUnderruns_ = underruns;
                         leadReached = available >= voiceLead_;
                     }
@@ -1195,7 +1229,7 @@ namespace sidfp::detail
             // busy one. With the device a good half second ahead, a pause between
             // chunks costs nothing and lets them in.
             else if (pcmRing_.available() >= PcmYieldLead || (callersWaiting_.load(std::memory_order_acquire) > 0
-                && pcmRing_.available() >= PcmPrimeSamples))
+                && pcmRing_.available() >= LiveReserve::low))
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
             else if (callersWaiting_.load(std::memory_order_acquire) > 0)
                 std::this_thread::yield();
@@ -1227,8 +1261,12 @@ namespace sidfp::detail
             }
         } publisher{*this, {}};
 
+        using namespace std::chrono;
+        const auto started = steady_clock::now();
         const FilterGate gate(settings_);
         const RenderStatus status = renderChunk(engine_, format_.channels, renderBuffer_, output, &publisher.stats);
+        const auto elapsed = duration_cast<microseconds>(steady_clock::now() - started).count();
+        maxLiveRenderUs_ = std::max(maxLiveRenderUs_, static_cast<uint32_t>(std::min<int64_t>(elapsed, UINT32_MAX)));
 
         switch (status)
         {
@@ -1335,6 +1373,7 @@ namespace sidfp::detail
     {
         playing_.store(false, std::memory_order_release);
         audio_.stop();
+        lastCallbackUs_.store(0, std::memory_order_relaxed);
 
         // The callback that would zero it on seeing playing_ false normally never
         // comes once the device stops, so a paused or stopped player kept showing
@@ -1348,6 +1387,7 @@ namespace sidfp::detail
     void SidFpPlayer::clearQueue()
     {
         pcmRing_.clear();
+        voiceLeadFilled_ = false;
 
         // Every caller is about to reset, reload or reconfigure the engine, which
         // also revives a CPU that had halted, so live rendering may resume.

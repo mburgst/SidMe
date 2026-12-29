@@ -22,7 +22,9 @@ static_assert(offsetof(SidFpSettings, strongPulseSaw) == 100, "SidFpSettings tai
 static_assert(offsetof(SidFpSettings, filterEnabled) == 104, "SidFpSettings tail moved - update NativeSidSettings.cs");
 static_assert(sizeof(SidFpTuneInfo) == 1688, "SidFpTuneInfo ABI changed - update NativeTuneInfo.cs and SIDFP_ABI_VERSION");
 static_assert(offsetof(SidFpTuneInfo, songLengthMs) == 1684, "SidFpTuneInfo tail moved - update NativeTuneInfo.cs");
-static_assert(sizeof(SidFpDebugInfo) == 312, "SidFpDebugInfo ABI changed - update NativeDebugInfo.cs and SIDFP_ABI_VERSION");
+static_assert(sizeof(SidFpDebugInfo) == 320, "SidFpDebugInfo ABI changed - update NativeDebugInfo.cs and SIDFP_ABI_VERSION");
+static_assert(offsetof(SidFpDebugInfo, maxCallbackGapUs) == 312 && offsetof(SidFpDebugInfo, maxLiveRenderUs) == 316,
+              "SidFpDebugInfo timing fields moved - update NativeDebugInfo.cs");
 static_assert(offsetof(SidFpDebugInfo, outputPeak) == 304, "SidFpDebugInfo tail moved - update NativeDebugInfo.cs");
 static_assert(offsetof(SidFpDebugInfo, deviceRestarts) == 308, "SidFpDebugInfo tail moved - update NativeDebugInfo.cs");
 static_assert(sizeof(SidFpCacheInfo) == 824, "SidFpCacheInfo ABI changed - update NativeCacheInfo.cs and SIDFP_ABI_VERSION");

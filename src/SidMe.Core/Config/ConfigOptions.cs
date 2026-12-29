@@ -89,10 +89,10 @@ internal static class ConfigOptions
         // effect is only visible on tunes that do not.
         new("2nd SID address",
             s => FormatOptionalAddress(s.SecondSidAddress),
-            (s, d) => s with { SecondSidAddress = SidPlaybackSettings.NextExtraSidAddress(s.SecondSidAddress, d) }),
+            (s, d) => s with { SecondSidAddress = NextAddress(s.SecondSidAddress, d, s.ThirdSidAddress) }),
         new("3rd SID address",
             s => FormatOptionalAddress(s.ThirdSidAddress),
-            (s, d) => s with { ThirdSidAddress = SidPlaybackSettings.NextExtraSidAddress(s.ThirdSidAddress, d) }),
+            (s, d) => s with { ThirdSidAddress = NextAddress(s.ThirdSidAddress, d, s.SecondSidAddress) }),
         new("Clear X/Y before init",
             s => OnOff(s.ClearXyBeforeInit),
             (s, _) => s with { ClearXyBeforeInit = !s.ClearXyBeforeInit }),
@@ -131,6 +131,8 @@ internal static class ConfigOptions
         var parts = new List<string>();
         foreach (ConfigOption option in All.Where(option => option.Differs(settings, other)))
         {
+            if (settings.EmulationEngine == 1 && other.EmulationEngine == 1 && option.Scope != OptionScope.Any)
+                continue;
             string model = option.Label.StartsWith(DefaultPrefix, StringComparison.Ordinal) ? option.Label[DefaultPrefix.Length..]
                 : option.Label.StartsWith(ForcePrefix, StringComparison.Ordinal) ? option.Label[ForcePrefix.Length..] : string.Empty;
             if (model.Length == 0)
@@ -181,6 +183,12 @@ internal static class ConfigOptions
         if (count <= 0) return 0;
         value %= count;
         return value < 0 ? value + count : value;
+    }
+
+    private static ushort NextAddress(ushort current, int delta, ushort occupied)
+    {
+        ushort next = SidPlaybackSettings.NextExtraSidAddress(current, delta);
+        return next != 0 && next == occupied ? SidPlaybackSettings.NextExtraSidAddress(next, delta) : next;
     }
 
     private static string FormatOptionalAddress(ushort address) => address == 0 ? "auto / from tune" : $"${address:X4}";

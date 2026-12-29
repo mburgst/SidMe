@@ -89,6 +89,9 @@ add_test(NAME wav_cancel_before_replace COMMAND wav_cancel_check)
 add_executable(pcm_samples_check ../../tests/native/pcm_samples.cpp src/wav_writer.cpp)
 target_include_directories(pcm_samples_check PRIVATE src)
 add_test(NAME pcm_capacity_and_waveform COMMAND pcm_samples_check)
+add_executable(live_reserve_check ../../tests/native/live_reserve.cpp)
+target_include_directories(live_reserve_check PRIVATE src)
+add_test(NAME live_reserve_hysteresis COMMAND live_reserve_check)
 
 set(SIDFP_GCC_LIKE $<OR:$<CXX_COMPILER_ID:GNU>,$<CXX_COMPILER_ID:Clang>,$<CXX_COMPILER_ID:AppleClang>>)
 target_compile_options(sidfpbridge PRIVATE
@@ -97,6 +100,7 @@ target_compile_options(sidfpbridge PRIVATE
 )
 target_compile_options(wav_cancel_check PRIVATE $<TARGET_PROPERTY:sidfpbridge,COMPILE_OPTIONS>)
 target_compile_options(pcm_samples_check PRIVATE $<TARGET_PROPERTY:sidfpbridge,COMPILE_OPTIONS>)
+target_compile_options(live_reserve_check PRIVATE $<TARGET_PROPERTY:sidfpbridge,COMPILE_OPTIONS>)
 
 # The bridge only opens a playback device and pushes int16 frames at it. Excluding
 # the decoders, encoders, resource manager, node graph and engine removes a large
