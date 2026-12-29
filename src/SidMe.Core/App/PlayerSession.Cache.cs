@@ -138,7 +138,7 @@ internal sealed partial class PlayerSession
 
         // A new export belongs to the current file, even if a shuffle or a
         // drop yielded between batches. Let auto-advance wait for the export.
-        if (_pendingFiles?.Ended is not null)
+        if (_pendingFiles?.Ended is not null || RecheckingEnd)
         {
             _endHandled = false;
             _advancePending = true;
@@ -252,7 +252,7 @@ internal sealed partial class PlayerSession
     /// <summary>X ends a comparison first, then a download, then an export or the automatic render.</summary>
     public string CancelRender()
     {
-        if (_pendingFiles is not null)
+        if (HasPendingFiles)
         {
             CancelPendingFiles();
             return "File selection cancelled.";
@@ -318,7 +318,11 @@ internal sealed partial class PlayerSession
         // The bridge knows which buffer is heard and how far it can seek.
         if (!cache.PlayingFromCache)
         {
-            if (cache.RenderedSamples == 0 || (delta > TimeSpan.Zero && cache.Rendered <= current))
+            // After live has outlasted the cache, even a backward jump
+            // may land beyond its last frame. Do not select an exhausted
+            // cache and thereby stop playback. Seeking to the end from
+            // inside the available range is still deliberate.
+            if (cache.RenderedSamples == 0 || (current >= cache.Rendered && requested >= cache.Rendered))
                 return cache.Rendering ? "Still rendering. Try again in a moment."
                     : $"The PCM cache ends at {TimeFormat.Duration(cache.Rendered)}. Staying live.";
         }

@@ -14,7 +14,7 @@ public sealed class SidPlayer : IDisposable
     private SidPlaybackSettings? _settings;
 
     /// <summary>Matches MaxSidDataLength in the bridge. libsidplayfp's own ceiling is 65662.</summary>
-    private const long MaxSidFileBytes = 1L << 20;
+    internal const long MaxSidFileBytes = 1L << 20;
 
     public SidPlayer(RomSet romSet, int sampleRate = 48_000, bool stereo = true)
     {

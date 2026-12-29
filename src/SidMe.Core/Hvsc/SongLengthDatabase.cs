@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Globalization;
 using System.Security.Cryptography;
 using SidMe.Model;
@@ -45,11 +46,15 @@ public static class SongLengthDatabase
         Lookup(databasePath, sidFilePath, tuneInfo, null);
 
     internal static SongLengthInfo? Lookup(string databasePath, string sidFilePath, SidTuneInfo tuneInfo,
-        ReadOnlyMemory<byte>? loadedData)
+        ReadOnlyMemory<byte>? loadedData) => Lookup(databasePath, sidFilePath, tuneInfo, loadedData, out _);
+
+    internal static SongLengthInfo? Lookup(string databasePath, string sidFilePath, SidTuneInfo tuneInfo,
+        ReadOnlyMemory<byte>? loadedData, out string? fileKey)
     {
         HashSet<string> wanted = new(StringComparer.OrdinalIgnoreCase);
-        if (TryComputeFullFileMd5(sidFilePath, loadedData) is string fileMd5)
-            wanted.Add(fileMd5);
+        fileKey = TryComputeFullFileMd5(sidFilePath, loadedData);
+        if (fileKey is not null)
+            wanted.Add(fileKey);
         if (IsMd5(tuneInfo.Md5))
             wanted.Add(tuneInfo.Md5);
         if (wanted.Count == 0)
@@ -138,8 +143,26 @@ public static class SongLengthDatabase
     {
         try
         {
-            ReadOnlyMemory<byte> data = loadedData ?? SidPlayer.ReadSidFile(path);
-            return Convert.ToHexStringLower(MD5.HashData(data.Span));
+            if (loadedData is { } data)
+                return Convert.ToHexStringLower(MD5.HashData(data.Span));
+
+            // A folder relying on another collection may need every hash.
+            // Read only the original bounded length, reusing one buffer per worker.
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 0);
+            long length = stream.Length;
+            if (length > SidPlayer.MaxSidFileBytes)
+                return null;
+            byte[] rented = ArrayPool<byte>.Shared.Rent((int)length);
+            try
+            {
+                Span<byte> bytes = rented.AsSpan(0, (int)length);
+                stream.ReadExactly(bytes);
+                return Convert.ToHexStringLower(MD5.HashData(bytes));
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(rented);
+            }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException or PlatformNotSupportedException or InvalidDataException)
         {

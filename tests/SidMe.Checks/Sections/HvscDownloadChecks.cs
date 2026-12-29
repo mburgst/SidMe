@@ -336,6 +336,32 @@ internal static class HvscDownloadChecks
             return true;
         }, "the archive lands in A, B or the cleared selection stays active, cancelling the picker still selects A");
 
+        r.Check("the session follows new, moved and removed STIL files in the selected folder", () =>
+        {
+            var (root, _) = Fixtures.ShortTuneCollection(folder, "live-documents", ["One.sid"], 1, "0:30");
+            using var session = Session(env, new Site(Archive));
+            session.SetHvscRoot(root);
+            int Search(string query)
+            {
+                HvscSearch search = session.Search!;
+                search.Prepare().GetAwaiter().GetResult();
+                return search.Find(query, 2).Total;
+            }
+            if (Search("stil:cherry") != 0)
+                return false;
+            string beside = Path.Combine(root, "STIL.txt");
+            string docs = Path.Combine(root, "DOCUMENTS", "STIL.txt");
+            File.WriteAllText(beside, "/MUSICIANS/T/One.sid\nCOMMENT: Cherry\n");
+            if (Search("stil:cherry") != 1)
+                return false;
+            File.WriteAllText(docs, "/MUSICIANS/T/One.sid\nCOMMENT: Apple\n");
+            if (Search("stil:apple") != 1 || Search("stil:cherry") != 0)
+                return false;
+            File.Delete(docs);
+            File.Delete(beside);
+            return Search("stil:apple") == 0;
+        });
+
         r.Check("the session discards old searches and can rebuild an unchanged catalogue on demand", () =>
         {
             (string root, string[] tunes) = Fixtures.ShortTuneCollection(folder, "reselect", ["One.sid"], 1, "0:30");

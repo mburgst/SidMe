@@ -36,5 +36,21 @@ int main()
         return 7;
     if (ring.prime(PcmPrimeSamples, [](auto&) { return false; }))
         return 8;
+    for (const int rate : {44100, 48000})
+    {
+        for (const int channels : {1, 2})
+        {
+            const AudioFormat format{rate, channels};
+            for (uint32_t ms = 0; ms <= 1005; ++ms)
+            {
+                const auto frames = static_cast<uint64_t>(ms) * rate / 1000;
+                const auto samples = format.msToSamples(ms);
+                if (samples != frames * channels || format.samplesToMs(samples) != ms)
+                    return 9;
+                if (ms && format.samplesToMs(samples - channels) != ms - 1)
+                    return 10;
+            }
+        }
+    }
     return 0;
 }

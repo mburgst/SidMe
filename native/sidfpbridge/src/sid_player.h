@@ -195,6 +195,9 @@ namespace sidfp::detail
         std::atomic<float> volume_{1.0f};
 
         PcmRing pcmRing_{PcmRingCapacity};
+        // A speculative prefix at position zero, never consumed by the device.
+        // Guarded by mutex_, like the engine that produced it.
+        bool preparedForReturn_ = false;
         std::vector<int16_t> renderBuffer_;
         std::thread pcmThread_;
         std::atomic<bool> pcmThreadRun_{false};
@@ -251,6 +254,7 @@ namespace sidfp::detail
         enum class SwitchState { None, Asked, Taken };
         std::atomic<SwitchState> switchState_{SwitchState::None};
         PcmCache* switchTarget_ = nullptr; // null selects the primed live engine
+        bool switchAccepted_ = false;
         float switchOwnGain_ = 1.0f;
         float switchOtherGain_ = 1.0f;
         bool switchFade_ = false;

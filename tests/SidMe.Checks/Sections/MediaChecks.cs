@@ -73,6 +73,40 @@ internal static class MediaChecks
                 && !session.Player.IsPlaying && !session.Player.CacheInfo.PlayingFromCache && session.Player.CurrentTime == TimeSpan.Zero;
         }, "Pause while paused is ignored, Stop returns to zero and a second Stop has no effect");
 
+        r.Check("media Pause and Stop cancel a pending file even on a silent device", () =>
+        {
+            (string root, string[] tunes) = Fixtures.ShortTuneCollection(env.Scratch, "media-pending", ["A.sid", "B.sid"], 1, "0:01");
+            string[] drop = [.. Enumerable.Range(1, 20).Select(i => Path.Combine(root, $"gone{i}.sid")), tunes[1]];
+            foreach (MediaCommand command in new[] { MediaCommand.Pause, MediaCommand.Stop })
+            foreach (string initial in new[] { "empty", "paused", "pcm" })
+            {
+                using var session = new PlayerSession(new SidPlayer(env.Roms), new AppConfiguration { HvscRootFolder = root, Volume = 0 }, env.Roms);
+                FakeMedia? fake = null;
+                using var driver = new SessionDriver(session, new StatusLine());
+                driver.UseMediaKeys(press => fake = new FakeMedia(press));
+                if (initial != "empty")
+                    session.Reopen(tunes[0], 1);
+                if (initial == "pcm")
+                {
+                    if (!Fixtures.WaitWhileRendering(session.Player, TimeSpan.FromSeconds(30)).Complete)
+                        return false;
+                    session.Seek(TimeSpan.FromMilliseconds(250));
+                }
+                session.PlayDropped(drop);
+                if (!session.HasPendingFiles)
+                    return false;
+                fake!.Press(command);
+                driver.WatchPlayback();
+                driver.WatchPlayback();
+                bool keepPosition = initial == "pcm" && command == MediaCommand.Pause;
+                if (driver.Status.Error is not null || session.HasPendingFiles || session.Player.IsPlaying ||
+                    session.CurrentFile != (initial == "empty" ? null : tunes[0]) ||
+                    session.Player.CurrentTime != TimeSpan.FromMilliseconds(keepPosition ? 250 : 0))
+                    return false;
+            }
+            return true;
+        }, "no delayed start with or without a tune, Pause retains a PCM cursor and Stop rewinds it");
+
         r.Check("Windows' media controls accept the player", () =>
         {
             if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 10240))

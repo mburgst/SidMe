@@ -70,12 +70,22 @@ internal sealed class SessionDriver(PlayerSession session, StatusLine status) : 
         while (_pressed.TryDequeue(out MediaCommand command))
         {
             bool playing = session.PlaybackRequested;
-            if (command == MediaCommand.Play && playing || command == MediaCommand.Pause && !playing)
+            if (command == MediaCommand.Play && playing)
                 continue;
-            // Stop also rewinds a paused tune and leaves cache playback.
-            if (command == MediaCommand.Stop && !playing &&
-                (!session.HasTune || session.Player.CurrentTime == TimeSpan.Zero && !session.Player.CacheInfo.PlayingFromCache))
+            // Stop still rewinds a paused tune and leaves cache playback.
+            // A quiet device can also have a file waiting to start. Cancel
+            // just that request, never toggle a paused tune back to play.
+            bool rewind = command == MediaCommand.Stop && session.HasTune
+                && (session.Player.CurrentTime != TimeSpan.Zero || session.Player.CacheInfo.PlayingFromCache);
+            if (!playing && !rewind && command is MediaCommand.Pause or MediaCommand.Stop)
+            {
+                if (session.HasPendingFiles)
+                {
+                    ran = true;
+                    Run(session.CancelRender);
+                }
                 continue;
+            }
             ran = true;
             Run(() => command switch
             {

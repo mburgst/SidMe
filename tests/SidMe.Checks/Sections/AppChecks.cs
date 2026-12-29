@@ -979,6 +979,83 @@ internal static class AppChecks
         LibraryChecks.Navigation(r, env);
         SessionTransitionChecks.Run(r, env);
 
+        r.Check("manual re-selection and the first play after reopening take over the resume point", () =>
+        {
+            var (root, tunes) = Fixtures.ShortTuneCollection(env.Scratch, "resume-intent", ["One.sid", "Two.sid"], 2, "0:04");
+            foreach (bool manual in new[] { true, false })
+            {
+                AppConfigStore.Save(new() { LastSidFile = tunes[0], LastSubtune = 1, HvscRootFolder = root, Volume = 0 });
+                using var a = new PlayerSession(new SidPlayer(env.Roms), AppConfigStore.Load().Config, env.Roms);
+                using var b = new PlayerSession(new SidPlayer(env.Roms), AppConfigStore.Load().Config, env.Roms);
+                a.Reopen(tunes[0], 1);
+                b.LoadTune(tunes[1], 2);
+                b.Stop();
+                a.AdjustVolume(1);
+                a.SavePendingSettings();
+                if (AppConfigStore.Load().Config.LastSidFile != tunes[1] || a.Library.Recent[0].Path != tunes[1])
+                    return false;
+                if (manual) a.LoadTune(tunes[0], 1);
+                else a.TogglePlay();
+                a.SavePendingSettings();
+                var saved = AppConfigStore.Load().Config;
+                if (saved.LastSidFile != tunes[0] || saved.LastSubtune != 1 || a.Library.Recent[0].Path != tunes[0])
+                    return false;
+                a.TogglePlay();
+                b.LoadTune(tunes[1], 2);
+                b.Stop();
+                a.TogglePlay();
+                a.TrySaveConfig();
+                if (AppConfigStore.Load().Config.LastSidFile != tunes[1] || a.Library.Recent[0].Path != tunes[1])
+                    return false;
+            }
+            return true;
+        }, "an explicit start wins, a volume edit or ordinary pause and resume preserves the other session's changes");
+
+        r.Check("keeping B preserves a later address edit hidden by the tune's own chip", () =>
+        {
+            var (root, tunes) = Fixtures.ShortTuneCollection(env.Scratch, "keep-address", ["Dual.sid", "Single.sid"], 1, "0:02", i =>
+            {
+                byte[] sid = Fixtures.SilentPsid(1);
+                if (i == 0) { sid[5] = 3; sid[0x7a] = 0x42; }
+                return sid;
+            });
+            using var s = new PlayerSession(new SidPlayer(env.Roms), new() { HvscRootFolder = root, Volume = 0 }, env.Roms);
+            s.Reopen(tunes[0], 1);
+            s.CompareWith(s.PlaybackSettings with { FilterEnabled = false });
+            s.ApplySettings(s.PlaybackSettings with { ThirdSidAddress = 0xd420 });
+            s.KeepCompared();
+            if (AppConfigStore.Load().Config.Playback is not { FilterEnabled: false, ThirdSidAddress: 0xd420 })
+                return false;
+            s.Reopen(tunes[1], 1);
+            if (s.Player.CurrentInfo.InstalledSids != 2)
+                return false;
+            s.Reopen(tunes[0], 1);
+            s.CompareWith(s.PlaybackSettings with { ThirdSidAddress = 0xd440 });
+            s.ApplySettings(s.PlaybackSettings with { ThirdSidAddress = 0 });
+            s.KeepCompared();
+            return s.PlaybackSettings.ThirdSidAddress == 0xd440;
+        }, "keep a later inactive edit, but honour a different actually audible B address");
+
+        r.Check("a length change before the final poll does not report a false cache end", () =>
+        {
+            var (root, tunes) = Fixtures.ShortTuneCollection(env.Scratch, "before-end", ["A.sid"], 1, "0:01");
+            var (longer, _) = Fixtures.ShortTuneCollection(env.Scratch, "after-end", ["A.sid"], 1, "0:03");
+            string sid = Path.Combine(env.Scratch, "end-poll.sid");
+            File.Copy(tunes[0], sid);
+            using var s = new PlayerSession(new SidPlayer(env.Roms), new() { HvscRootFolder = root, Volume = 0 }, env.Roms);
+            s.Reopen(sid, 1);
+            if (!Fixtures.WaitWhileRendering(s.Player, TimeSpan.FromSeconds(30)).Complete)
+                return false;
+            s.Seek(TimeSpan.FromMilliseconds(975));
+            s.TogglePlay();
+            if (!SpinWait.SpinUntil(() => !s.Player.IsPlaying, TimeSpan.FromSeconds(5)))
+                return false;
+            s.SetHvscRoot(longer);
+            string? message = s.Poll();
+            return s.Player.CacheInfo.Total == TimeSpan.FromSeconds(3) && s.Player.CurrentTime == TimeSpan.FromSeconds(1)
+                && !s.Player.IsPlaying && message?.Contains("end of the PCM cache") != true;
+        }, "a stopped player stays paused at the old end when the current cache is now longer");
+
         r.Check("rejected drops and favourites keep the original playlist and navigation", () =>
         {
             (string root, string[] tunes) = Fixtures.ShortTuneCollection(env.Scratch, "drop-kept", ["A.sid", "B.sid"], 1, "0:20");

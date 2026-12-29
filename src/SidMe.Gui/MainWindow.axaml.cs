@@ -60,7 +60,7 @@ internal sealed partial class MainWindow : Window
             new("Y", "keep the settings of B", [Key.Y], _ => player.KeepCompared()),
             new("U", "every voice on again; the buttons mute them", [Key.U], _ => player.AllVoices()),
             new("K", "write the song to a WAV file", [Key.K], _ => player.ExportWav()),
-            new("X", "end A/B, otherwise cancel HVSC download, WAV export or cache render", [Key.X], _ => player.CancelRender()),
+            new("X", "cancel file selection, end A/B, or cancel HVSC download, WAV or PCM render", [Key.X], _ => player.CancelRender()),
             new("B / O", "choose a folder of tunes", [Key.B, Key.O], _ => OnOpenFolder(null, new RoutedEventArgs())),
             new("G", "browse files / browse HVSC", [Key.G], _ => { LibraryTabs.SelectedIndex = 0; ShowView(!player.Library.IsHvsc); }),
             new("J", "show the playing tune in the browser", [Key.J], _ => ShowPlaying()),
@@ -280,13 +280,19 @@ internal sealed partial class MainWindow : Window
 
     private void OnPickSong(object? sender, RoutedEventArgs e)
     {
+        long generation = _player.Session.SongGeneration;
         var songs = new ListBox { ItemsSource = _player.SongList(), MaxHeight = 380, MinWidth = 130, Background = null, FontFeatures = FontFeatureCollection.Parse("tnum") };
         songs.SelectedIndex = _player.Session.Player.CurrentInfo.CurrentSong - 1;
         var flyout = new Flyout { Content = songs, Placement = PlacementMode.Bottom };
+        // Auto-advance and media keys can replace the tune underneath the
+        // open list. A selection event may arrive even after it has closed.
+        _player.SongChanged += flyout.Hide;
+        flyout.Closed += (_, _) => _player.SongChanged -= flyout.Hide;
         songs.SelectionChanged += (_, _) =>
         {
             flyout.Hide();
-            _player.SelectSubtune(songs.SelectedIndex + 1);
+            if (generation == _player.Session.SongGeneration && songs.SelectedIndex >= 0)
+                _player.SelectSubtune(songs.SelectedIndex + 1);
         };
         flyout.ShowAt(SongButton);
     }

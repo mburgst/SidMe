@@ -50,6 +50,8 @@ internal sealed class PlayerViewModel : ViewModel
     }
 
     public PlayerSession Session { get; }
+    private long _shownSongGeneration;
+    internal event Action? SongChanged;
     public SettingsViewModel Settings { get; }
     public LibraryViewModel Library { get; }
 
@@ -305,6 +307,11 @@ internal sealed class PlayerViewModel : ViewModel
         try
         {
             SidPlayer player = Session.Player;
+            if (_shownSongGeneration != Session.SongGeneration)
+            {
+                _shownSongGeneration = Session.SongGeneration;
+                SongChanged?.Invoke();
+            }
             HasTune = player.HasTune;
             IsPlaying = HasTune && Session.PlaybackRequested;
             TimeSpan time = HasTune ? player.CurrentTime : TimeSpan.Zero;

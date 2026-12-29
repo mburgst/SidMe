@@ -102,8 +102,7 @@ namespace sidfp::detail
             return count;
         }
 
-        /// Only safe while the consumer is known to be stopped, which every caller
-        /// guarantees by calling ma_device_stop first.
+        /// Only safe when the live consumer cannot read from this ring.
         void clear()
         {
             readPos_.store(0, std::memory_order_relaxed);

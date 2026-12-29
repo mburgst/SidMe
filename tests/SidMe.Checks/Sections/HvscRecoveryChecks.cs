@@ -88,6 +88,137 @@ internal static class HvscRecoveryChecks
                 && unpaired.Count == files.Length;
         }, "cold, warm and retry use the other catalogue's paths only through an exact MD5, even after a rename");
 
+        r.Check("reopening a search detects changed STIL and catalogue files without a manual rescan", () =>
+        {
+            var (root, files) = Fixtures.ShortTuneCollection(fixture, "refresh-search", ["A.sid", "B.sid"], 1, "0:11",
+                i => Tune(i == 0 ? "Alpha" : "Bravo"));
+            string db = Lengths(root), stil = Stil(root);
+            File.WriteAllText(stil, "/MUSICIANS/T/A.sid\nCOMMENT: Apple\n/MUSICIANS/T/B.sid\nCOMMENT: Orange\n");
+            using var search = new HvscSearch(root, db, stil);
+            search.Prepare().GetAwaiter().GetResult();
+            if (search.Find("stil:apple", 2).Total != 1 || search.Find("stil:orange", 2).Total != 1)
+                return false;
+
+            // A text-only update can reuse the loaded titles, even offline.
+            File.Delete(files[0]);
+            File.WriteAllText(stil, "/MUSICIANS/T/A.sid\nCOMMENT: Cherry\n");
+            search.Prepare().GetAwaiter().GetResult();
+            if (search.Find("title:alpha stil:cherry", 2).Total != 1 || search.Find("stil:orange", 2).Total != 0)
+                return false;
+
+            File.WriteAllText(db, "; /MUSICIANS/T/B.sid\n" + Convert.ToHexStringLower(MD5.HashData(File.ReadAllBytes(files[1]))) + "=0:12\n");
+            search.Prepare().GetAwaiter().GetResult();
+            return search.Count == 1 && search.Find("title:alpha", 2).Total == 0 && search.Find("title:bravo", 2).Total == 1;
+        });
+
+        r.Check("a new hash and path are visible despite an unchanged length and timestamp", () =>
+        {
+            var (root, files) = Fixtures.ShortTuneCollection(fixture, "new-key", ["A.sid"], 1, "0:11", _ => Tune("Alpha"));
+            string db = Lengths(root);
+            string next = Path.Combine(Path.GetDirectoryName(files[0])!, "C.sid");
+            File.WriteAllBytes(next, Tune("Chico"));
+            string Key(string file) => Convert.ToHexStringLower(MD5.HashData(File.ReadAllBytes(file)));
+            string Row(string file, int seconds) => $"; /MUSICIANS/T/{Path.GetFileName(file)}\n{Key(file)}=0:{seconds}\n";
+            File.WriteAllText(db, Row(files[0], 11));
+            DateTime stamp = File.GetLastWriteTimeUtc(db);
+            using var search = new HvscSearch(root, db, null);
+            search.Prepare().GetAwaiter().GetResult();
+            if (HvscDatabaseIndex.FindSongLengthLine(db, [Key(files[0])]) is null)
+                return false;
+            File.WriteAllText(db, Row(next, 33));
+            File.SetLastWriteTimeUtc(db, stamp);
+            if (HvscTuneMetadata.Load(next, SidTuneInfo.Empty, root).GetCurrentSongLength(1) != TimeSpan.FromSeconds(33))
+                return false;
+            search.Prepare().GetAwaiter().GetResult();
+            return search.Find("title:chico", 2).Total == 1 && search.Find("title:alpha", 2).Total == 0;
+        });
+
+        r.Check("a displaced file takes its own duration and STIL text, including after reopening the index", () =>
+        {
+            var (root, files) = Fixtures.ShortTuneCollection(fixture, "swap-text", ["A.sid", "B.sid"], 1, "0:11",
+                i => Tune(i == 0 ? "Alpha" : "Bravo"));
+            string db = Lengths(root), stil = Stil(root), cache = Path.Combine(root, "index.bin");
+            string[] lines = File.ReadAllLines(db);
+            lines[^1] = lines[^1].Replace("0:11", "0:22", StringComparison.Ordinal);
+            File.WriteAllLines(db, lines);
+            File.WriteAllText(stil, "/MUSICIANS/T/A.sid\nCOMMENT: Apple\n/MUSICIANS/T/B.sid\nCOMMENT: Berry\n");
+            byte[] alpha = File.ReadAllBytes(files[0]);
+            File.Copy(files[1], files[0], overwrite: true);
+            File.WriteAllBytes(files[1], alpha);
+            HvscTuneMetadata Active() => HvscTuneMetadata.Load(files[0], SidTuneInfo.Empty, root);
+            TuneDetails CurrentRow() => FolderDetails.Read(files, root, default, files[0]).Single()[0];
+            bool Search()
+            {
+                TuneIndex index = TuneIndex.Load(root, db, stil, null, default, cache);
+                return index.Find("title:bravo stil:berry", 2).Shown.Single().Path == "/MUSICIANS/T/A.sid"
+                    && index.Find("title:alpha stil:apple", 2).Shown.Single().Path == "/MUSICIANS/T/B.sid"
+                    && index.Find("title:bravo stil:apple", 2).Total == 0;
+            }
+            if (Active().Stil?.EntryLines.Last() != "COMMENT: Berry" || CurrentRow().Length != TimeSpan.FromSeconds(22)
+                || !Search() || !Search())
+                return false;
+            File.WriteAllBytes(files[0], Tune("Chico"));
+            var unknown = Active();
+            if (unknown.Stil is not null || unknown.SongLengths is not null || CurrentRow() is not { Length: null, HasStil: false }
+                || TuneIndex.Load(root, db, stil, null, default, cache).Find("title:chico stil:apple", 2).Total != 0)
+                return false;
+
+            // STIL alone remains useful where no catalogue can disprove a path.
+            File.Delete(db);
+            return Active().Stil?.EntryLines.Last() == "COMMENT: Apple" && CurrentRow().HasStil;
+        });
+
+        r.Check("a loose current file gets duration and STIL in a large folder", () =>
+        {
+            var (root, files) = Fixtures.ShortTuneCollection(fixture, "external", ["A.sid"], 1, "0:11");
+            File.WriteAllText(Stil(root), "/MUSICIANS/T/A.sid\nCOMMENT: Apple\n");
+            string loose = Path.Combine(Directory.CreateDirectory(Path.Combine(fixture, "outside")).FullName, "copy.sid");
+            File.Copy(files[0], loose);
+            string[] listing = [.. Enumerable.Repeat(files[0], 100), loose];
+            TuneDetails row = FolderDetails.Read(listing, root, default, loose).Last().Single();
+            TuneDetails other = FolderDetails.Read([loose], root, default, files[0]).Single().Single();
+            TuneDetails active = FolderDetails.Read([loose], root, default, loose).Single().Single();
+            return row.HasStil && row.Length == TimeSpan.FromSeconds(11)
+                && other is { HasStil: false, Length: null }
+                && active.HasStil && active.Length == row.Length;
+        });
+
+        r.Check("warm cache shares repeated routine ids, short UTF-8 credits and long fields", () =>
+        {
+            var (root, files) = Fixtures.ShortTuneCollection(fixture, "routine-pool", ["A.sid", "B.sid"], 1, "0:11");
+            string cache = Path.Combine(root, "index.bin"), db = Lengths(root);
+            string longText = new('Ö', 200);
+            var known = files.Select(file =>
+            {
+                var tune = TuneIndex.ParseTune("/MUSICIANS/T/" + Path.GetFileName(file), File.ReadAllBytes(file));
+                return tune with { Author = "Jörg", Released = longText, Facts = tune.Facts! with { Routine = "Test_1" } };
+            }).ToDictionary(t => t.Path);
+            TuneIndex.Save(root, db, known, cache);
+            var rows = TuneIndex.Load(root, db, null, null, default, cache).Find("", 2).Shown;
+            return rows.Count == 2 && rows[0].Author == "Jörg" && rows[0].Released == longText
+                && rows[0].Facts?.Routine == "Test_1" && ReferenceEquals(rows[0].Facts?.Routine, rows[1].Facts?.Routine)
+                && ReferenceEquals(rows[0].Author, rows[1].Author) && ReferenceEquals(rows[0].Released, rows[1].Released);
+        });
+
+        r.Check("a large listing pairs a second STIL catalogue by hash before falling back to individual file reads", () =>
+        {
+            var (root, files) = Fixtures.ShortTuneCollection(fixture, "bulk-stil", ["A.sid", "B.sid"], 1, "0:11",
+                i => Tune(i == 0 ? "Alpha" : "Bravo"));
+            var (other, _) = Fixtures.ShortTuneCollection(fixture, "bulk-other", ["A.sid", "Copy.sid"], 1, "0:22",
+                i => Tune(i == 0 ? "Other" : "Bravo"));
+            File.WriteAllText(Stil(other), "/MUSICIANS/T/A.sid\nCOMMENT: Other\n/MUSICIANS/T/Copy.sid\nCOMMENT: Bravo\n");
+            string[] listing = [.. Enumerable.Range(0, 128).Select(i => files[i % 2])];
+            var rows = FolderDetails.Read(listing, other, default).SelectMany(batch => batch).ToArray();
+            if (rows.Length != listing.Length || rows.Where((row, i) => row.HasStil != (i % 2 == 1)
+                || row.Length != TimeSpan.FromSeconds(11)).Any())
+                return false;
+            File.Delete(Lengths(root));
+            File.WriteAllText(Stil(root), "/MUSICIANS/T/A.sid\nCOMMENT: Local\n");
+            return FolderDetails.Read(listing, other, default).SelectMany(batch => batch)
+                .Select((row, i) => i % 2 == 0 ? row.HasStil && row.Length is null
+                    : !row.HasStil && row.Length == TimeSpan.FromSeconds(22)).All(ok => ok);
+        });
+
         r.Check("a new STIL key is visible before a stale old key is queried", () =>
         {
             var (root, files) = Fixtures.ShortTuneCollection(fixture, "stil-replaced", ["A.sid", "B.sid"], 1, "0:11");

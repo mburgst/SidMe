@@ -192,6 +192,11 @@ The window and terminal can share the same settings. Each saves only the
 values it has changed, keeping the tune and subtune together. If both change
 the same value, the last change saved wins. A settings file that becomes
 unreadable or invalid while the player is open is left untouched.
+Duplicate keys in the settings or in either playback profile are reported
+at startup. Resolve the conflicting entries and restart to enable saving.
+Selecting a tune again counts as a new choice even if the other player
+saved a different one. Reopening at startup is passive until you press
+Play. The first start updates the history and the resume point.
 If a temporary error prevents saving on exit, you can retry, keep the player
 open or quit anyway. A session that started with protected settings cannot
 write them. Restart the player after repairing the file.
@@ -294,6 +299,9 @@ If playback reaches the old end first, it continues into the longer version
 unless you pause, stop or select a different tune. A shorter version can
 reuse the beginning of a finished PCM cache. The search checks that STIL
 comments belong to the same catalogue as the song lengths.
+Opening the search checks for replaced catalogues and STIL files.
+If you edited a file without changing its size or timestamp, choose
+the same collection again with `H` for a full refresh.
 
 Technical words ask about the file, alone or beside others:
 
@@ -367,6 +375,11 @@ off. Press `X` to cancel the selection. Picking a title in a filtered playlist
 restores the whole playlist in its original order. Unfinished subtune
 numbers and slider gestures expire when the song changes.
 The window and terminal pick up favourites saved by the other player.
+While a selection is pending, Stop cancels it. Shuffle checks a sparse
+collection in batches so missing files do not exhaust a single draw.
+The history can reuse a large list of favourites when the saved file
+still matches the copy in memory. An external edit forces a fresh read
+before the next change is written.
 
 Messages appear on the status line above the key hints. A window of 21 rows or
 more gives the status two lines, so a long message wraps instead of being cut off.
@@ -377,6 +390,10 @@ samples as the live stream, so nothing repeats or drops. Going back to live
 emulation resumes where the live engine was when the cache took over. The
 player fills the live buffer before switching back. The status line names
 the position because the emulator cannot seek.
+If you start in PCM mode with an empty live buffer, the player prepares
+a short live reserve in the background without advancing the live clock.
+If live playback has passed the end of the cache, a backward jump that
+would still land beyond it leaves live playback running.
 
 The PCM cache grows in blocks of up to 128 KiB as rendering progresses.
 After cancelling an unfinished render, seek beyond its current end or request
@@ -426,7 +443,7 @@ Do not redistribute Commodore ROMs unless you have the rights to do so.
 
 ## Building
 
-SidMe 1.5.7 uses bridge ABI 17. Rebuild the native bridge before the
+SidMe 1.5.8 uses bridge ABI 17. Rebuild the native bridge before the
 .NET projects. The audio diagnostics count live underruns, PCM underruns,
 callbacks waiting for a seek and normal PCM endings separately.
 The native build scripts run the PCM, live buffer and WAV checks via CTest.

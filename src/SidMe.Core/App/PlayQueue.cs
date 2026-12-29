@@ -12,7 +12,6 @@ internal sealed class PlayQueue(AppConfiguration config)
     /// <summary>A drop of more than this is cut: it is a collection, which the shuffle over HVSC is for.</summary>
     internal const int PlaylistLimit = 10_000;
 
-    private const int MaxShuffleDraws = 1000;
     private const int HistoryLimit = 100;
 
     // The tunes loaded, newest last, for PgUp in the shuffle orders and to keep a
@@ -142,7 +141,11 @@ internal sealed class PlayQueue(AppConfiguration config)
     /// orders go on from its place in the folder, or from where it would sort when it
     /// has been deleted or renamed meanwhile.
     /// </summary>
-    public IEnumerable<string> After(string current) => config.PlayOrder switch
+    public IEnumerable<string> After(string current) => CandidatesAfter(current).OfType<string>();
+
+    // A null step still consumed a catalogue lookup. Expose it to the session
+    // so that even a largely offline collection yields between batches.
+    internal IEnumerable<string?> CandidatesAfter(string current) => config.PlayOrder switch
     {
         PlayOrders.ShuffleFolder => ShuffledFolder(current),
         PlayOrders.ShuffleHvsc => ShuffledCollection(current),
@@ -200,7 +203,7 @@ internal sealed class PlayQueue(AppConfiguration config)
         }
     }
 
-    private IEnumerable<string> ShuffledCollection(string current)
+    private IEnumerable<string?> ShuffledCollection(string current)
     {
         // A metadata-only database beside the player cannot supply files.
         if (HvscDatabaseLocator.NormalizeExistingDirectory(config.HvscRootFolder) is not string root
@@ -217,19 +220,26 @@ internal sealed class PlayQueue(AppConfiguration config)
         var moved = new Dictionary<int, int>();
         var seen = new HashSet<string>(Paths.FileNames);
         List<(int Rank, string File)>? recent = null;
-        for (int left = list.Count; left > 0 && list.Count - left < MaxShuffleDraws; left--)
+        for (int left = list.Count; left > 0; left--)
         {
             int draw = Dice.Next(left);
             int index = moved.GetValueOrDefault(draw, draw);
             moved[draw] = moved.GetValueOrDefault(left - 1, left - 1);
+            moved.Remove(left - 1);
             string file = HvscCollection.FilePath(root, list[index]);
-            if (Paths.SameFile(current, file) || !seen.Add(file) || !File.Exists(file))
+            if (Paths.SameFile(current, file) || !File.Exists(file) || !seen.Add(file))
+            {
+                yield return null;
                 continue;
+            }
             int rank = _history.FindLastIndex(item => Paths.SameFile(item, file));
             if (rank < 0)
                 yield return file;
             else
+            {
                 (recent ??= []).Add((rank, file));
+                yield return null;
+            }
         }
 
         // A small collection can fit entirely in the history. Let the

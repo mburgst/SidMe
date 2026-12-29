@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Globalization;
 using SidMe.Model;
 using SidMe.Text;
 
@@ -63,7 +64,9 @@ internal sealed class TuneDetails(string title, string author, string released, 
 internal static class FolderDetails
 {
     private const int BatchSize = 100;
-    private sealed record Metadata(string Folder, HvscCollection Collection, HvscPathMap<TimeSpan?[]>? Lengths, HvscPathMap<long>? Stil);
+    private sealed record Row(string Key, TimeSpan?[] Lengths);
+    private sealed record Metadata(string Folder, HvscCollection Collection, HvscPathMap<Row>? Lengths,
+        HvscPathMap<long>? Stil, HashSet<UInt128>? ForeignStil);
 
     /// <summary>Resolve each directory once and deliver results in the caller's order.</summary>
     public static IEnumerable<IReadOnlyList<TuneDetails>> Read(IReadOnlyList<string> files, string? hvscRoot, CancellationToken cancel,
@@ -72,6 +75,7 @@ internal static class FolderDetails
         cancel.ThrowIfCancellationRequested();
         var folders = new Dictionary<string, Metadata?>(StringComparer.Ordinal);
         var headers = new Dictionary<string, HvscPathMap<long>>(StringComparer.Ordinal);
+        var matches = new Dictionary<(string Lengths, string Stil), HashSet<UInt128>>();
         var options = new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = cancel };
         foreach (string[] batch in files.Chunk(BatchSize))
         {
@@ -84,7 +88,7 @@ internal static class FolderDetails
                 {
                     string directory = Path.GetDirectoryName(file) ?? string.Empty;
                     if (!folders.TryGetValue(directory, out data[i]) && File.Exists(file))
-                        data[i] = folders[directory] = Collection(file, hvscRoot, headers, cancel);
+                        data[i] = folders[directory] = Collection(file, hvscRoot, headers, matches, cancel);
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
                 {
@@ -94,13 +98,13 @@ internal static class FolderDetails
 
             var details = new TuneDetails[batch.Length];
             Parallel.For(0, batch.Length, options, i => details[i] = ReadOne(batch[i], data[i],
-                files.Count == 1 || string.Equals(batch[i], currentFile, OperatingSystem.IsWindows()
-                    ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal), files.Count <= BatchSize));
+                (currentFile is null && files.Count == 1) || string.Equals(batch[i], currentFile, OperatingSystem.IsWindows()
+                    ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal), files.Count <= BatchSize, cancel));
             yield return details;
         }
     }
 
-    private static TuneDetails ReadOne(string file, Metadata? data, bool current, bool checkCopies)
+    private static TuneDetails ReadOne(string file, Metadata? data, bool current, bool checkCopies, CancellationToken cancel)
     {
         byte[] header = new byte[TuneIndex.HeaderLength];
         FoundTune tune = TuneIndex.ReadHeader(file, file, header);
@@ -114,64 +118,81 @@ internal static class FolderDetails
         if (data is not null)
         {
             string path = data.Folder + Path.GetFileName(file);
-            TimeSpan?[]? all = null;
-            if (songs > 0 && data.Lengths is { } lengths && lengths.TryGetValue(path, out all) && start <= all.Length)
-                length = all[start - 1];
-            // Verify the current row even if a different SID used to be at
-            // that path. Look up unlisted copies in small listings as well.
-            // Never turn a large local collection into a full-file scan.
+            Row? listed = null;
+            if (songs > 0 && data.Lengths is { } lengths && lengths.TryGetValue(path, out listed)
+                && start <= listed.Lengths.Length)
+                length = listed.Lengths[start - 1];
+
             HvscCollection source = data.Collection;
-            SongLengthInfo? identity = null;
+            string? key = listed?.Key;
+            string? original = null;
+            bool conflict = false;
+            // Trust ordinary, non-current folder rows from the local database.
+            // A second collection's lengths need an actual file identity.
+            // Check renamed copies in small collection folders. Outside a
+            // collection only the current file needs a full content lookup.
             if (songs > 0 && source.SongLengthsPath is string database &&
-                (!source.LocalLengths || current || (checkCopies && all is null)))
+                (current || (source.RelativePath is not null && (!source.LocalLengths || (checkCopies && listed is null)))))
             {
-                identity = ByHash(database, file);
-                if (identity is not null)
-                    length = identity.GetLengthForSubtune(start);
+                cancel.ThrowIfCancellationRequested();
+                try
+                {
+                    var identity = SongLengthDatabase.Lookup(database, file, SidTuneInfo.Empty, null, out string? actual);
+                    if (actual is not null)
+                    {
+                        key = actual;
+                        original = identity?.HvscPath;
+                        conflict = listed is not null && SongLengthDatabase.IsMd5(listed.Key)
+                            && !listed.Key.Equals(actual, StringComparison.OrdinalIgnoreCase);
+                        if (identity is not null || conflict)
+                            length = identity?.GetLengthForSubtune(start);
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
             }
+
             if (data.Stil is { } entries)
             {
-                stil = source.LocalStil && entries.TryGetValue(path, out _);
-                if (!stil && source.StilLengthsPath is string paired)
+                if (data.ForeignStil is { } hashes)
+                    stil = key?.Length == 32 && UInt128.TryParse(key, NumberStyles.AllowHexSpecifier,
+                        CultureInfo.InvariantCulture, out var hash) && hashes.Contains(hash);
+                else
                 {
-                    if (paired != source.SongLengthsPath)
-                        identity = ByHash(paired, file);
-                    stil = identity?.HvscPath is string key && entries.TryGetValue(key, out _);
+                    stil = source.LocalStil && !conflict && entries.TryGetValue(path, out _);
+                    if (!stil && source.StilLengthsPath == source.SongLengthsPath && original is not null)
+                        stil = entries.TryGetValue(original, out _);
                 }
             }
         }
         return new TuneDetails(tune.Title, tune.Author, tune.Released, songs, length, stil);
     }
 
-    private static SongLengthInfo? ByHash(string database, string file)
-    {
-        try { return SongLengthDatabase.Lookup(database, file, SidTuneInfo.Empty); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
-    }
-
     private static Metadata? Collection(string file, string? hvscRoot,
-        Dictionary<string, HvscPathMap<long>> headers, CancellationToken cancel)
+        Dictionary<string, HvscPathMap<long>> headers,
+        Dictionary<(string Lengths, string Stil), HashSet<UInt128>> matches, CancellationToken cancel)
     {
         HvscCollection collection = HvscCollection.Resolve(file, hvscRoot);
-        if (collection.RelativePath is not string relative)
+        if (collection.RelativePath is null && collection.SongLengthsPath is null)
             return null;
 
+        string relative = collection.RelativePath ?? string.Empty;
         string folder = relative[..(relative.LastIndexOf('/') + 1)];
-        HvscPathMap<TimeSpan?[]>? lengths = null;
+        HvscPathMap<Row>? lengths = null;
+        HashSet<UInt128>? foreign = null;
         HvscPathMap<long>? stil = null;
         if (collection.LocalLengths && collection.SongLengthsPath is string database)
         {
             try
             {
-                var entries = new Dictionary<string, TimeSpan?[]>(StringComparer.Ordinal);
+                var entries = new Dictionary<string, Row>(StringComparer.Ordinal);
                 foreach ((string path, string line) in HvscDatabaseIndex.SongLengthsIn(database, folder, cancel))
                 {
                     cancel.ThrowIfCancellationRequested();
                     int separator = line.IndexOf('=');
                     if (separator >= 0)
-                        entries.TryAdd(path, [.. SongLengthDatabase.ParseLengthList(line[(separator + 1)..].Trim())]);
+                        entries.TryAdd(path, new Row(line[..separator].Trim(), [.. SongLengthDatabase.ParseLengthList(line[(separator + 1)..].Trim())]));
                 }
-                lengths = new HvscPathMap<TimeSpan?[]>(entries);
+                lengths = new HvscPathMap<Row>(entries);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -185,12 +206,15 @@ internal static class FolderDetails
             {
                 if (!headers.TryGetValue(stilPath, out stil))
                     stil = headers[stilPath] = HvscDatabaseIndex.GetStilHeaders(stilPath, cancel);
+                if (collection.StilLengthsPath is string paired && paired != collection.SongLengthsPath
+                    && !matches.TryGetValue((paired, stilPath), out foreign))
+                    foreign = matches[(paired, stilPath)] = HvscDatabaseIndex.StilIdentities(paired, stil, cancel);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 // No STIL indicators for this folder.
             }
         }
-        return new Metadata(folder, collection, lengths, stil);
+        return new Metadata(folder, collection, lengths, stil, foreign);
     }
 }

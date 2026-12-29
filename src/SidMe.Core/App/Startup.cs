@@ -24,6 +24,8 @@ internal static class Startup
         // tunable and the HVSC root with no message.
         string? warning = load switch
         {
+            AppConfigStore.ConfigLoadResult.Ambiguous =>
+                "Duplicate keys in settings.json. Resolve them and restart. Defaults are in use and the file is protected.",
             AppConfigStore.ConfigLoadResult.Corrupt =>
                 $"settings.json could not be parsed and was moved to {AppConfigStore.ConfigPath}.bad. Defaults are in use.",
             AppConfigStore.ConfigLoadResult.BackupFailed =>
@@ -49,7 +51,8 @@ internal static class Startup
 
         var player = new SidPlayer(roms, sampleRate: 48_000, stereo: true);
         var session = new PlayerSession(player, config, roms,
-            configWritable: load is not (AppConfigStore.ConfigLoadResult.Unreadable or AppConfigStore.ConfigLoadResult.BackupFailed));
+            configWritable: load is not (AppConfigStore.ConfigLoadResult.Unreadable or AppConfigStore.ConfigLoadResult.BackupFailed
+                or AppConfigStore.ConfigLoadResult.Ambiguous));
         if (session.FallBackToFolderOrder())
             warning ??= "The HVSC collection is unavailable. Switched to folder order.";
 

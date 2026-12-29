@@ -91,6 +91,63 @@ internal static class LibraryChecks
             return one.Recent.SequenceEqual([b, a]) && new UserLibrary(file).Recent.SequenceEqual([b, a]);
         }, "a changed order on disk invalidates the unchanged-replay shortcut");
 
+        r.Check("a passive library reader sees new revisions even when the file size and time repeat", () =>
+        {
+            string file = Path.Combine(env.Scratch, "repeated-stamp.json");
+            var a = new LibraryTune(Path.Combine(env.Scratch, "One.sid"), "One", "");
+            var b = new LibraryTune(Path.Combine(env.Scratch, "Two.sid"), "Two", "");
+            var reader = new UserLibrary(file);
+            reader.Played(a);
+            reader.Played(b);
+            reader.ToggleFavourite(a);
+            int version = reader.Version;
+            DateTime stamp = File.GetLastWriteTimeUtc(file);
+            long size = new FileInfo(file).Length;
+            var writer = new UserLibrary(file);
+            writer.Played(a);
+            writer.ToggleFavourite(a);
+            writer.ToggleFavourite(b);
+            File.SetLastWriteTimeUtc(file, stamp);
+            using (new FileStream(file + ".lock", FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                if (reader.Version != version || reader.Recent[0] != b)
+                    return false;
+            }
+            return File.GetLastWriteTimeUtc(file) == stamp && new FileInfo(file).Length == size
+                && reader.Version > version && reader.Recent.SequenceEqual([a, b])
+                && reader.IsFavourite(b.Path) && !reader.IsFavourite(a.Path);
+        }, "a busy writer leaves the previous view intact until the next refresh");
+
+        r.Check("changing recent tunes reuses a large verified library and detects a same-stamp external edit", () =>
+        {
+            string file = Path.Combine(env.Scratch, "verified-history.json");
+            var items = Enumerable.Range(0, 3000)
+                .Select(i => new LibraryTune(Path.Combine(env.Scratch, $"Song{i}.sid"), $"Title {i}", "ABC")).ToList();
+            AtomicFile.Write(file, new UserLibrary.Lists { Favourites = items }.WriteTo);
+            var library = new UserLibrary(file);
+            library.Played(items[0]);
+            library.Played(items[1]);
+            var before = library.Recent;
+            long start = GC.GetAllocatedBytesForCurrentThread();
+            library.Played(items[2]);
+            long bytes = GC.GetAllocatedBytesForCurrentThread() - start;
+            Console.WriteLine($"          change recent with 3,000 favourites: {bytes:N0} bytes allocated");
+            if (bytes >= 128 * 1024 || !before.SequenceEqual([items[1], items[0]]))
+                return false;
+            var expected = new UserLibrary.Lists { Favourites = items, Recent = [items[2], items[1], items[0]] };
+            using var stream = new MemoryStream();
+            expected.WriteTo(stream);
+            if (!File.ReadAllBytes(file).AsSpan().SequenceEqual(stream.ToArray()))
+                return false;
+            DateTime stamp = File.GetLastWriteTimeUtc(file);
+            items[^1] = items[^1] with { Author = "XYZ" };
+            AtomicFile.Write(file, expected.WriteTo);
+            File.SetLastWriteTimeUtc(file, stamp);
+            library.Played(items[3]);
+            var saved = new UserLibrary(file);
+            return saved.Favourites.SequenceEqual(items) && saved.Recent.SequenceEqual([items[3], items[2], items[1], items[0]]);
+        }, "subsequent updates allocate below 128 KiB, preserve earlier snapshots and merge a non-player edit");
+
         r.Check("streaming a library preserves the original JSON bytes and a failed replacement leaves them intact", () =>
         {
             string dir = Directory.CreateDirectory(Path.Combine(env.Scratch, "streaming-library")).FullName;

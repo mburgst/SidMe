@@ -33,11 +33,12 @@ public sealed record HvscTuneMetadata(
 
         SongLengthInfo? songLengths = null;
         string? songLengthError = null;
+        string? fileKey = null;
         if (collection.SongLengthsPath is string songLengthsPath)
         {
             try
             {
-                songLengths = SongLengthDatabase.Lookup(songLengthsPath, sidFilePath, tuneInfo, loadedData);
+                songLengths = SongLengthDatabase.Lookup(songLengthsPath, sidFilePath, tuneInfo, loadedData, out fileKey);
             }
             catch (Exception ex)
             {
@@ -62,6 +63,19 @@ public sealed record HvscTuneMetadata(
             try
             {
                 string? local = collection.LocalStil ? collection.RelativePath : null;
+                // An unavailable or pathless catalogue cannot contradict a
+                // local STIL entry. A known different tune at this path can.
+                if (local is not null && collection.LocalLengths && fileKey is not null
+                    && songLengthError is null && collection.SongLengthsPath is string database)
+                {
+                    if (songLengths?.HvscPath is string matched)
+                    {
+                        if (!local.Equals(matched, StringComparison.OrdinalIgnoreCase))
+                            local = null;
+                    }
+                    else if (songLengths is null && HvscDatabaseIndex.DeclaresPath(database, local))
+                        local = null;
+                }
                 if (local is not null)
                     stil = StilDatabase.Lookup(stilPath, local, tuneInfo);
 

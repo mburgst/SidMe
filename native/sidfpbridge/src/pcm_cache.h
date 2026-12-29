@@ -96,10 +96,9 @@ namespace sidfp::detail
         /// empty, checked under the same lock that clear() takes.
         bool setPlayback(bool enabled);
 
-        /// Turns playback on at <paramref name="sample"/>, aligned to a frame and
-        /// clamped to what has been rendered: the handover from live playback or from
-        /// another cache. False when this one is empty.
-        bool takeOverAt(uint64_t sample);
+        /// Select the frame at sample only if it can be played. Recheck
+        /// at the actual device boundary before committing either gain.
+        bool takeOverAt(uint64_t sample, float level);
 
         /// How many samples have been rendered so far, how many the render is
         /// for, and whether more are coming: false once the render is complete

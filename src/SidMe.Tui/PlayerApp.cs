@@ -131,7 +131,7 @@ internal sealed class PlayerApp : IDialogHost
                 VoiceScreen.Show(_session, this);
                 return _session.Voices.Describe();
             }, "U", "mute voices or play one alone"),
-            new([ConsoleKey.X], NeedsTune: false, Modal: false, _ => _session.CancelRender(), "X", "end A/B, otherwise cancel HVSC download, WAV export or cache render"),
+            new([ConsoleKey.X], NeedsTune: false, Modal: false, _ => _session.CancelRender(), "X", "cancel file selection, end A/B, or cancel HVSC download, WAV or PCM render"),
             new([ConsoleKey.I], NeedsTune: true, Modal: true, _ =>
             {
                 TextDialog.Show("HVSC songlength / STIL information", _session.Hvsc.DescribeFor(_session.Player.CurrentInfo), this);
@@ -241,11 +241,7 @@ internal sealed class PlayerApp : IDialogHost
                 continue;
             }
 
-            if (_driver.WatchPlayback() | _driver.SaveSettledSettings())
-                _screen.Invalidate(clear: false);
-            ApplyTypedSubtune();
-
-            if (!Console.KeyAvailable)
+            if (!InputReady(static () => Console.KeyAvailable))
             {
                 Thread.Sleep(IdlePoll);
                 continue;
@@ -255,6 +251,19 @@ internal sealed class PlayerApp : IDialogHost
             if (_quitQuestion is not null || !TakeDrop(key))
                 Dispatch(key);
         }
+    }
+
+    /// <summary>Between painting the status and reading the next key.</summary>
+    internal bool InputReady(Func<bool> keyAvailable)
+    {
+        // X belongs to the selection named on screen. Poll might load
+        // the next tune and give X a completely different meaning.
+        if (_session.HasPendingFiles && keyAvailable())
+            return true;
+        if (_driver.WatchPlayback() | _driver.SaveSettledSettings())
+            _screen.Invalidate(clear: false);
+        ApplyTypedSubtune();
+        return keyAvailable();
     }
 
     /// <summary>
@@ -306,6 +315,7 @@ internal sealed class PlayerApp : IDialogHost
     /// <summary>Plays what was dropped, as the text the terminal typed for it.</summary>
     internal void Drop(string typed)
     {
+        _subtuneDigits = string.Empty;
         _driver.Run(() =>
         {
             IReadOnlyList<string> paths = DroppedPaths.Parse(typed, OperatingSystem.IsWindows());

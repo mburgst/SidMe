@@ -1,5 +1,7 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Microsoft.Win32.SafeHandles;
 using SidMe.Config;
 
 namespace SidMe.App;
@@ -15,6 +17,10 @@ public sealed record LibraryTune(string Path, string Title, string Author);
 internal sealed partial class UserLibrary(string? path = null)
 {
     internal const int RecentLimit = 200;
+    // Inside a process there is one shared library. Queue local updates
+    // before acquiring the cross-process lock, so a burst of writes cannot
+    // repeatedly take the file away from another waiting thread.
+    private static readonly Lock Writers = new();
 
     internal sealed class Lists
     {
@@ -38,12 +44,32 @@ internal sealed partial class UserLibrary(string? path = null)
     private Lists? _lists;
     private (long Size, DateTime Written) _stamp;
     private Guid _revision;
+    private byte[]? _digest;
     private int _version;
 
     private (long Size, DateTime Written) Stamp()
     {
         _file.Refresh();
         return _file.Exists ? (_file.Length, _file.LastWriteTimeUtc) : (-1L, default);
+    }
+
+    private static Guid ReadRevision(SafeFileHandle handle)
+    {
+        Span<byte> token = stackalloc byte[16];
+        return RandomAccess.Read(handle, token, 0) == token.Length ? new Guid(token) : Guid.Empty;
+    }
+
+    // No writer retries here. A busy lock leaves the last good view on screen
+    // until the next refresh. Older libraries may not have a revision yet.
+    private Guid CurrentRevision()
+    {
+        try
+        {
+            using var handle = File.OpenHandle(FilePath + ".lock", FileMode.Open, FileAccess.Read, FileShare.Read);
+            return ReadRevision(handle);
+        }
+        catch (FileNotFoundException) { return Guid.Empty; }
+        catch (DirectoryNotFoundException) { return Guid.Empty; }
     }
 
     private Lists Current
@@ -55,9 +81,12 @@ internal sealed partial class UserLibrary(string? path = null)
                 // Sample before reading. A concurrent atomic replacement
                 // will be noticed at the next refresh, even if it races Read.
                 var stamp = Stamp();
-                if (_lists is null || stamp != _stamp)
+                Guid revision = stamp.Size < 0 ? Guid.Empty : CurrentRevision();
+                if (_lists is null || stamp != _stamp || revision != _revision)
                 {
                     _lists = Read();
+                    _digest = null;
+                    _revision = revision;
                     _stamp = stamp;
                     _version++;
                 }
@@ -141,35 +170,71 @@ internal sealed partial class UserLibrary(string? path = null)
 
     private void Change(Action<Lists> change, LibraryTune? played = null)
     {
+        lock (Writers)
+            ChangeUnderLock(change, played);
+    }
+
+    private void ChangeUnderLock(Action<Lists> change, LibraryTune? played)
+    {
         using var guard = LockLibrary();
-        // Restarting the same tune is common. Check under the writer lock,
-        // and never use the cached lists as the basis for an actual edit.
+        // Restarting the same tune is common. Check under the writer lock.
         bool Unchanged(Lists? view) => played is not null
             && view is { NeedsRepair: false, Recent.Count: > 0 and <= RecentLimit } && view.Recent[0] == played;
         // Moving an existing tune to the top changes no file size and can
         // fall in the same filesystem clock tick. Cooperating writers leave
         // a revision in the existing lock file so a replay still sees it.
-        Span<byte> token = stackalloc byte[16];
-        Guid revision = RandomAccess.Read(guard.SafeFileHandle, token, 0) == token.Length ? new Guid(token) : Guid.Empty;
-        if (Unchanged(_lists) && _revision == revision && _stamp == Stamp())
+        Guid revision = ReadRevision(guard.SafeFileHandle);
+        bool same = played is not null && _lists is not null && _revision == revision && _stamp == Stamp();
+        bool reuse = same && _digest is not null && MatchesDigest(_digest);
+        if (same && (reuse || _digest is null) && Unchanged(_lists))
             return;
 
-        Lists lists = Read(locked: true);
+        // A non-player edit can leave the revision, time and size untouched.
+        // Only a byte-verified snapshot can supply favourites for a new write.
+        // Copy the short history so a failed replacement cannot mutate the UI.
+        Lists lists = reuse
+            ? new Lists { Favourites = _lists!.Favourites, Recent = new List<LibraryTune>(_lists.Recent) }
+            : Read(locked: true);
+        byte[]? digest = null;
         if (!Unchanged(lists))
         {
             change(lists);
             // Publish the revision first. An interrupted write costs only an
             // extra read, and a successful replace remains the final operation.
             revision = Guid.NewGuid();
+            Span<byte> token = stackalloc byte[16];
             revision.TryWriteBytes(token);
             RandomAccess.Write(guard.SafeFileHandle, token, 0);
-            AtomicFile.Write(FilePath, lists.WriteTo);
+            if ((reuse || (lists.Favourites.Count > RecentLimit && lists.Favourites.TrueForAll(IsAbsolute)))
+                && lists.Recent.TrueForAll(IsAbsolute))
+                AtomicFile.Write(FilePath, stream => digest = WriteWithDigest(lists, stream));
+            else
+                AtomicFile.Write(FilePath, lists.WriteTo);
             lists.NeedsRepair = false;
         }
         _lists = lists;
+        _digest = digest;
         _revision = revision;
         _stamp = Stamp();
         _version++;
+    }
+
+    // A relative offline entry must be normalized again when it comes online.
+    private static bool IsAbsolute(LibraryTune tune) => Path.IsPathFullyQualified(tune.Path);
+
+    private bool MatchesDigest(byte[] digest)
+    {
+        using var stream = new FileStream(FilePath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        return SHA256.HashData(stream).AsSpan().SequenceEqual(digest);
+    }
+
+    private static byte[] WriteWithDigest(Lists lists, Stream stream)
+    {
+        using var hash = SHA256.Create();
+        using var writer = new CryptoStream(stream, hash, CryptoStreamMode.Write, leaveOpen: true);
+        lists.WriteTo(writer);
+        writer.FlushFinalBlock();
+        return hash.Hash!;
     }
 
     private FileStream LockLibrary()

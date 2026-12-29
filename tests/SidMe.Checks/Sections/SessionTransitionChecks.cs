@@ -1,6 +1,7 @@
 using SidMe.App;
 using SidMe.Checks.Harness;
 using SidMe.Config;
+using SidMe.Media;
 using SidMe.Model;
 using SidMe.Tui;
 
@@ -9,6 +10,17 @@ namespace SidMe.Checks.Sections;
 /// <summary>Transitions between pending operations and a new song, source or collection.</summary>
 internal static class SessionTransitionChecks
 {
+    // Visit the catalogue in reverse order, with the playable files last.
+    private sealed class LastIndex : Random
+    {
+        public int Draws { get; private set; }
+        public override int Next(int maxValue)
+        {
+            Draws++;
+            return maxValue - 1;
+        }
+    }
+
     public static void Run(CheckRunner r, TestEnv env)
     {
         PlayerSession Open(string root, bool advance = false, string order = PlayOrders.Folder) =>
@@ -63,6 +75,126 @@ internal static class SessionTransitionChecks
             return true;
         }, "19, 20 and 21 failures still lead to A, with C retained for PgUp");
 
+        r.Check("a sparse HVSC yields after twenty lookups and exhausts unheard tunes before history", () =>
+        {
+            var (root, tunes) = Fixtures.ShortTuneCollection(env.Scratch, "sparse-draw", ["A.sid", "B.sid", "C.sid"], 1, "0:01");
+            string database = Path.Combine(root, "DOCUMENTS", "Songlengths.md5");
+            File.AppendAllLines(database, Enumerable.Range(1, 1001).Select(i => $"; /MUSICIANS/T/Gone{i}.sid\n{i:x32}=0:01"));
+            var dice = new LastIndex();
+            using var session = new PlayerSession(new SidPlayer(env.Roms),
+                new AppConfiguration { HvscRootFolder = root, AutoAdvance = false, PlayOrder = PlayOrders.ShuffleHvsc, Volume = 0 }, env.Roms)
+                { Dice = dice };
+            session.Reopen(tunes[2], 1);  // C was heard, B is still new.
+            session.Reopen(tunes[0], 1);
+            session.StepFile(1);
+            if (dice.Draws != 20 || !session.HasPendingFiles)
+                return false;
+            session.CancelRender();
+            session.Poll();
+            if (dice.Draws != 20 || session.HasPendingFiles || session.CurrentFile != tunes[0])
+                return false;
+            session.StepFile(1);
+            for (int i = 0; session.HasPendingFiles && i < 55; i++)
+            {
+                int before = dice.Draws;
+                session.Poll();
+                if (dice.Draws - before > 20)
+                    return false;
+            }
+            if (session.HasPendingFiles || session.CurrentFile != tunes[1])
+                return false;
+            session.StepFile(-1);
+            return session.CurrentFile == tunes[0];
+        }, "cancel stops the scan, a fresh draw reaches B past 1001 missing entries and the more recent C");
+
+        r.Check("a rejected choice or an order change cannot swallow an auto-advance between batches", () =>
+        {
+            var (root, tunes) = Fixtures.ShortTuneCollection(env.Scratch, "reroute", ["A.sid", "B.sid"], 1, "0:00.150");
+            string[] bad = [.. Enumerable.Range(1, 40).Select(i => Path.Combine(root, $"bad{i}.sid"))];
+            File.WriteAllBytes(bad[0], [0]);
+            foreach ((int count, string action) in new (int, string)[]
+                { (19, "baseline"), (20, "refuse"), (21, "rescan"), (40, "off-on"), (20, "loop"), (40, "exhaust") })
+            {
+                using var session = Open(root, advance: true);
+                bool empty = action is "loop" or "exhaust";
+                string[] list = [tunes[0], .. bad.Take(count)];
+                session.PlayFromList(empty ? list : [.. list, tunes[1]], tunes[0]);
+                long song = session.SongGeneration;
+                if (!SpinWait.SpinUntil(() => session.Player.CurrentTime.TotalMilliseconds >= 150, TimeSpan.FromSeconds(5)))
+                    return false;
+                session.Poll();
+                if (session.HasPendingFiles != (count >= 20))
+                    return false;
+                switch (action)
+                {
+                    case "refuse":
+                        try { session.LoadTune(bad[0]); return false; }
+                        catch (Exception ex) when (ex is IOException or InvalidOperationException or InvalidDataException) { }
+                        if (!session.HasPendingFiles)
+                            return false;
+                        break;
+                    case "rescan": session.SetHvscRoot(root); break;
+                    case "off-on":
+                        session.ToggleAutoAdvance();
+                        session.Poll();
+                        if (session.SongGeneration != song)
+                            return false;
+                        session.ToggleAutoAdvance();
+                        break;
+                    case "loop": session.SetPlayOrder(PlayOrders.FolderLoop); break;
+                }
+                for (int pass = 0; pass < 4 && session.SongGeneration == song; pass++)
+                    session.Poll();
+                if (session.HasPendingFiles || session.SongGeneration == song || session.Player.IsPlaying == (action == "exhaust")
+                    || session.CurrentFile != (empty ? tunes[0] : tunes[1]))
+                    return false;
+            }
+            return true;
+        }, "19, 20, 21 or 40 failures lead to B, a new loop wraps to A and an exhausted non-loop stops");
+
+        r.Check("auto-advance at the PCM end respects cancellation and uses the new order when requested", () =>
+        {
+            var (root, tunes) = Fixtures.ShortTuneCollection(env.Scratch, "advance-cancel", ["A.sid", "B.sid"], 1, "0:00.150");
+            string[] list = [tunes[0], .. Enumerable.Range(1, 20).Select(i => Path.Combine(root, $"bad{i}.sid")), tunes[1]];
+            foreach (string action in new[] { "cancel", "stop", "loop", "loop-cancel", "loop-pause" })
+            {
+                using var session = Open(root, advance: true);
+                session.PlayFromList(list, tunes[0]);
+                session.Stop();
+                if (!Fixtures.WaitWhileRendering(session.Player, TimeSpan.FromSeconds(30)).Complete)
+                    return false;
+                session.Seek(TimeSpan.FromMilliseconds(125));
+                session.TogglePlay();
+                if (!SpinWait.SpinUntil(() => !session.Player.IsPlaying, TimeSpan.FromSeconds(5)))
+                    return false;
+                session.Poll();
+                if (!session.HasPendingFiles)
+                    return false;
+                if (action == "cancel")
+                    session.CancelRender();
+                else if (action == "stop")
+                    session.Stop();
+                else
+                {
+                    session.SetPlayOrder(PlayOrders.FolderLoop);
+                    if (action == "loop-cancel")
+                        session.CancelRender();
+                    if (action == "loop-pause")
+                    {
+                        using var driver = new SessionDriver(session, new StatusLine());
+                        driver.UseMediaKeys(press => { press(MediaCommand.Pause); return null; });
+                        driver.WatchPlayback();
+                    }
+                }
+                session.Poll();
+                session.Poll();
+                bool advance = action == "loop";
+                if (session.HasPendingFiles || session.CurrentFile != tunes[advance ? 1 : 0] || session.Player.IsPlaying != advance)
+                    return false;
+            }
+            return true;
+        }, "a new order resumes a finished PCM selection, but X, Stop and media Pause still prevent a new start");
+
         r.Check("a folder drop continues beyond twenty failures and can be superseded", () =>
         {
             var (root, tunes) = Fixtures.ShortTuneCollection(env.Scratch, "batch-drop", ["A.sid", "B.sid"], 1, "0:02");
@@ -96,6 +228,36 @@ internal static class SessionTransitionChecks
             catch (InvalidOperationException) { }
             return session.CurrentFile == tunes[0] && session.Playlist.SequenceEqual(tunes);
         }, "no premature rejection, a new command wins and an exhausted drop keeps the list");
+
+        r.Check("a terminal drop discards an unfinished number and honours queued X before another batch", () =>
+        {
+            var (root, tunes) = Fixtures.ShortTuneCollection(env.Scratch, "terminal-drop", ["Many.sid"], 12, "0:01");
+            string folder = Directory.CreateDirectory(Path.Combine(root, "drop")).FullName;
+            string good = Path.Combine(folder, "Z.sid");
+            File.WriteAllBytes(good, Fixtures.SilentPsid());
+            for (int i = 0; i < 20; i++)
+                File.WriteAllBytes(Path.Combine(folder, $"{i:D2}.sid"), []);
+            using var session = Open(root);
+            session.Reopen(tunes[0], 1);
+            var app = new PlayerApp(session, null, null);
+            app.Drop($"\"{folder}\"");
+            if (!session.HasPendingFiles || !app.InputReady(() => true))
+                return false;
+            app.Dispatch(ConsoleKey.X);
+            app.InputReady(() => false);
+            if (session.CurrentFile != tunes[0] || session.HasPendingFiles)
+                return false;
+            for (int i = 20; i < 40; i++)
+                File.WriteAllBytes(Path.Combine(folder, $"{i:D2}.sid"), []);
+            app.Dispatch(new ConsoleKeyInfo('2', ConsoleKey.D2, false, false, false));
+            app.Drop($"\"{folder}\"");
+            app.InputReady(() => false);
+            app.ApplyTypedSubtuneForChecks();
+            if (!session.HasPendingFiles || session.Player.CurrentInfo.CurrentSong != 1)
+                return false;
+            app.InputReady(() => false);
+            return session.CurrentFile == good && !session.HasPendingFiles;
+        }, "X cancels the 21st file before it loads, and the old digit cannot interrupt the 41st");
 
         r.Check("uncommitted digits never select a song on the next file or subtune", () =>
         {

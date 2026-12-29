@@ -30,6 +30,7 @@ internal sealed partial class PlayerSession : IDisposable
 
     /// <summary>Whether the tune was playing when the loop last looked.</summary>
     private bool _wasPlaying;
+    private bool _reopened;
 
     /// <summary>
     /// The song has reached its end while a WAV export was running. Moving on would
@@ -230,7 +231,10 @@ internal sealed partial class PlayerSession : IDisposable
     private LoadOutcome Load(string path, int subtune = 0, bool play = true, bool goingBack = false,
         IReadOnlyList<string>? playlist = null)
     {
-        CancelPendingFiles();
+        // A failed manual pick must leave the automatic draw intact. A
+        // successful load resets transport and disposes that draw below.
+        if (_pendingFiles is { Ended: null })
+            CancelPendingFiles(reconsiderEnd: true);
         string? abandoned = AbandonedExportNote();
 
         // No managed Stop or cache cancel first: the bridge's load already cancels
@@ -294,12 +298,14 @@ internal sealed partial class PlayerSession : IDisposable
         Hvsc = HvscTuneMetadata.Load(path, Player.CurrentInfo, Config.HvscRootFolder, Player.LoadedData);
         Header = SidHeader.Parse(Player.LoadedData.Span);
         Routine = MusicRoutines.Default.Identify(Player.LoadedData.Span);
+        _reopened = !play;
         if (play)
             Library.Played(CurrentTune(path));
         _lastDirectory = Path.GetDirectoryName(path) ?? _lastDirectory;
         Config.LastSidFile = path;
         Config.LastSubtune = Player.CurrentInfo.CurrentSong;
         Config.LastDirectory = _lastDirectory;
+        Config.ResumeSelected = play;
         string? saveWarning = TrySaveConfig();
         (TimeSpan targetLength, string? prerenderFailure) = TryStartPrerender();
 
@@ -373,6 +379,15 @@ internal sealed partial class PlayerSession : IDisposable
             return "Waiting for the longer PCM cache.";
         }
         StartPlayback();
+        if (_reopened && CurrentFile is string file)
+        {
+            // Opening at startup is passive. Only the first successful Play
+            // counts as a new choice, not every later pause and resume.
+            _reopened = false;
+            Library.Played(CurrentTune(file));
+            NoteSubtune();
+            return WithSaveWarning("Playing.", TrySaveConfig());
+        }
         return "Playing.";
     }
 
@@ -447,7 +462,7 @@ internal sealed partial class PlayerSession : IDisposable
     {
         if (delta > 0 && _pendingFiles is { Playlist: null } draw)
             return OpenNext(draw);
-        CancelPendingFiles();
+        CancelPendingFiles(reconsiderEnd: true);
         string? anchor = _lastAttempted ?? CurrentFile;
         if (anchor is null)
             return "Load a SID first.";
@@ -462,7 +477,7 @@ internal sealed partial class PlayerSession : IDisposable
         }
 
         if (delta > 0)
-            return OpenNext(new PendingFiles(_queue.After(CurrentFile ?? anchor)));
+            return OpenNext(new PendingFiles(_queue.CandidatesAfter(CurrentFile ?? anchor)));
 
         int skipped = 0;
 
@@ -498,7 +513,6 @@ internal sealed partial class PlayerSession : IDisposable
 
     public string PlayDropped(IReadOnlyList<string> paths, out bool accepted)
     {
-        CancelPendingFiles();
         accepted = false;
         if (paths.Count == 1 && !Directory.Exists(paths[0]))
         {
@@ -516,6 +530,7 @@ internal sealed partial class PlayerSession : IDisposable
         if (files.Count == 0)
             return "There is no .sid file in there.";
 
+        CancelPendingFiles(reconsiderEnd: true);
         string result = OpenNext(new PendingFiles(files, playlist: folder ? [] : files));
         accepted = _pendingFiles is null;
         return result;
@@ -593,14 +608,18 @@ internal sealed partial class PlayerSession : IDisposable
                 return null;
             (string? songLengths, string? stil) = HvscCollection.ConfiguredDatabases(root);
             if (songLengths is null)
+            {
+                _search?.Dispose();
+                _search = null;
                 return null;
+            }
             if (_search?.Root != root)
             {
                 _search?.Dispose();
                 _search = new HvscSearch(root, songLengths, stil, _rebuildSearch);
                 _rebuildSearch = false;
             }
-            _ = _search.Prepare();
+            _ = _search.Prepare(songLengths, stil);
             return _search;
         }
     }
@@ -608,7 +627,7 @@ internal sealed partial class PlayerSession : IDisposable
     public string ToggleAutoAdvance()
     {
         if (_pendingFiles?.Ended is not null)
-            CancelPendingFiles();
+            CancelPendingFiles(reconsiderEnd: true);
         Config.AutoAdvance = !Config.AutoAdvance;
         string? saveWarning = TrySaveConfig();
         return WithSaveWarning(Config.AutoAdvance
@@ -664,8 +683,9 @@ internal sealed partial class PlayerSession : IDisposable
             {
                 _endHandled = false;
                 _advancePending = false;
+                _recheckEnd = false;
             }
-            else if (!_endHandled && AutoAdvance && (playing || stoppedByItself || _advancePending))
+            else if (AutoAdvance && (_recheckEnd || (!_endHandled && (playing || stoppedByItself || _advancePending))))
             {
                 // Moving on discards the cache, and with it a WAV export the user
                 // started with K: it used to vanish with only "End of song" said.
@@ -688,8 +708,12 @@ internal sealed partial class PlayerSession : IDisposable
         if (!stoppedByItself)
             return null;
 
-        if (Player.CacheInfo.PlayingFromCache)
+        if (Player.CacheInfo is { PlayingFromCache: true } stoppedCache)
+        {
+            if (Player.CurrentTime < stoppedCache.Total)
+                return $"Paused at {TimeFormat.Position(Player.CurrentTime, stoppedCache.Total)}. Space continues from here.";
             return $"Reached the end of the PCM cache at {TimeFormat.Duration(Player.CurrentTime)}. Space plays it again.";
+        }
 
         // Live playback never ends by itself. The render thread stops it only when
         // libsidplayfp fails, for example on a tune that runs into an illegal
@@ -713,6 +737,7 @@ internal sealed partial class PlayerSession : IDisposable
         // poll while the song plays on past its end.
         _endHandled = true;
         _advancePending = false;
+        _recheckEnd = false;
         try
         {
             return AdvanceAfter(lead);
@@ -748,7 +773,7 @@ internal sealed partial class PlayerSession : IDisposable
                 prerenderFailure is null ? null : $"PCM cache not started: {prerenderFailure}");
         }
 
-        return OpenNext(new PendingFiles(CurrentFile is string current ? _queue.After(current) : [], ended));
+        return OpenNext(new PendingFiles(CurrentFile is string current ? _queue.CandidatesAfter(current) : [], ended));
     }
 
     /// <summary>Z: the next play order; the one over all of HVSC only with a collection to draw from.</summary>
@@ -764,7 +789,7 @@ internal sealed partial class PlayerSession : IDisposable
     {
         if (order == PlayOrders.ShuffleHvsc && HvscSongLengthsPath is null)
             return "There is no HVSC collection to shuffle: D downloads it, H picks its folder.";
-        CancelPendingFiles();
+        CancelPendingFiles(reconsiderEnd: true);
         Config.PlayOrder = order;
         return WithSaveWarning(PlayOrders.Describe(order), TrySaveConfig());
     }
@@ -816,7 +841,8 @@ internal sealed partial class PlayerSession : IDisposable
     public string? SavePendingSettings()
     {
         _settingsChangedUtc = null;
-        return _saveFailed || _savedVolume != Volume || _savedSubtune != Config.LastSubtune || _browserMoved ? TrySaveConfig() : null;
+        return _saveFailed || _savedVolume != Volume || _savedSubtune != Config.LastSubtune || Config.ResumeSelected || _browserMoved
+            ? TrySaveConfig() : null;
     }
 
     /// <summary>How long +/- must rest before a volume change is written.</summary>
@@ -847,7 +873,10 @@ internal sealed partial class PlayerSession : IDisposable
     /// <summary>Keeps the subtune now playing for the next start, written once the keys have rested.</summary>
     private void NoteSubtune()
     {
+        Config.LastSidFile = CurrentFile;
+        Config.LastDirectory = _lastDirectory;
         Config.LastSubtune = Player.CurrentInfo.CurrentSong;
+        Config.ResumeSelected = true;
         _settingsChangedUtc = DateTime.UtcNow;
     }
 
@@ -975,7 +1004,7 @@ internal sealed partial class PlayerSession : IDisposable
     /// <summary>Takes the collection's databases into use and saves the root. Returns why it could not be saved, or null.</summary>
     private string? UseHvscRoot(string root, bool rebuildSearch = false)
     {
-        CancelPendingFiles();
+        CancelPendingFiles(reconsiderEnd: true);
         _search?.Dispose();
         _search = null;
         HvscDatabaseIndex.Invalidate();

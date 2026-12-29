@@ -2,6 +2,8 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Input;
+using Avalonia.Interactivity;
+using Avalonia.VisualTree;
 using SidMe.App;
 using SidMe.Checks.Harness;
 using SidMe.Config;
@@ -82,6 +84,40 @@ internal static class GuiChecks
             window.Close();
             return opened && subtune && paused && next && advance;
         }, "A.sid playing and marked in its folder; N, Space, PgDn and A each did their part");
+
+        Check("a file change closes the old subtune list and ignores its late selection", () =>
+        {
+            (PlayerViewModel player, MainWindow window) = Open(new StartRequest.PlayFile(tunes[0], 0));
+            using PlayerSession session = player.Session;
+            try
+            {
+                ListBox? songs = null;
+                using var watch = Control.LoadedEvent.AddClassHandler<ListBox>((list, _) =>
+                {
+                    if (list.ItemsSource is IReadOnlyList<string> items && items.SequenceEqual(player.SongList()))
+                        songs = list;
+                });
+                void PickSong()
+                {
+                    window.FindControl<Button>("SongButton")!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+                }
+                PickSong();
+                if (songs is not { } old || !old.IsAttachedToVisualTree())
+                    return false;
+                player.NextFile();
+                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+                old.SelectedIndex = 1;
+                if (old.IsAttachedToVisualTree() || session.CurrentFile != tunes[1] || session.Player.CurrentInfo.CurrentSong != 1)
+                    return false;
+                PickSong();
+                if (songs is null || songs == old)
+                    return false;
+                songs.SelectedIndex = 1;
+                return session.Player.CurrentInfo.CurrentSong == 2;
+            }
+            finally { window.Close(); }
+        }, "an old popup cannot change the new tune, but a fresh popup still works");
 
         Check("a song change cancels a pending slider seek", () =>
         {

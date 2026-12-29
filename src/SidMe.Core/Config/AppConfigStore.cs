@@ -13,6 +13,8 @@ public sealed class AppConfiguration
     // Choosing B again is a new selection even when this player last chose
     // the same profile. A concurrent player may have chosen another one.
     internal bool ComparedSelected { get; set; }
+    // Choosing the same song again can be newer than the other player's last save.
+    internal bool ResumeSelected { get; set; }
 
     public SidPlaybackSettings Playback { get; set; } = new();
 
@@ -227,7 +229,9 @@ public static partial class AppConfigStore
         /// <summary>Present but could not be read, so it must not be overwritten.</summary>
         Unreadable,
         /// <summary>Invalid input that could not be preserved in a separate file.</summary>
-        BackupFailed
+        BackupFailed,
+        /// <summary>Conflicting keys in a settings group. Leave the original available for repair.</summary>
+        Ambiguous
     }
 
     /// <summary>
@@ -275,6 +279,33 @@ public static partial class AppConfigStore
         return (config, result);
     }
 
+    // Check exactly the objects the case-insensitive merger edits. A future
+    // extension can still use its own rules inside an unfamiliar property.
+    private static AppConfiguration? Decode(string json, out bool ambiguous)
+    {
+        static bool Conflicting(JsonElement group, bool root)
+        {
+            if (group.ValueKind != JsonValueKind.Object)
+                return false;
+            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (JsonProperty property in group.EnumerateObject())
+            {
+                string key = property.Name;
+                if (!names.Add(key))
+                    return true;
+                if (root && (key.Equals(nameof(AppConfiguration.Playback), StringComparison.OrdinalIgnoreCase)
+                        || key.Equals(nameof(AppConfiguration.Compared), StringComparison.OrdinalIgnoreCase))
+                    && Conflicting(property.Value, false))
+                    return true;
+            }
+            return false;
+        }
+
+        using var document = JsonDocument.Parse(json);
+        ambiguous = Conflicting(document.RootElement, true);
+        return ambiguous ? null : document.RootElement.Deserialize(SettingsJson.Default.AppConfiguration);
+    }
+
     private static (AppConfiguration Config, ConfigLoadResult Result) Read(string configPath, bool locked = false)
     {
         if (!File.Exists(configPath))
@@ -293,7 +324,9 @@ public static partial class AppConfigStore
 
         try
         {
-            AppConfiguration? loaded = JsonSerializer.Deserialize(json, SettingsJson.Default.AppConfiguration);
+            AppConfiguration? loaded = Decode(json, out bool ambiguous);
+            if (ambiguous)
+                return (new AppConfiguration(), ConfigLoadResult.Ambiguous);
             if (loaded is not null)
                 return (Normalize(loaded), ConfigLoadResult.Loaded);
         }
@@ -346,7 +379,23 @@ public static partial class AppConfigStore
             || saved[nameof(AppConfiguration.LastSidFile)]?.GetValue<string>() != configuration.LastSidFile
             || saved[nameof(AppConfiguration.LastSubtune)]?.GetValue<int>() != configuration.LastSubtune
             || saved[nameof(AppConfiguration.LastDirectory)]?.GetValue<string>() != configuration.LastDirectory;
-        JsonObject local = Snapshot(Normalize(configuration, validateResume));
+        var selection = (configuration.LastSidFile, configuration.LastSubtune, configuration.LastDirectory);
+        JsonObject local = Snapshot(Normalize(configuration, validateResume || configuration.ResumeSelected));
+        bool detached = !string.IsNullOrWhiteSpace(selection.LastSidFile) && configuration.LastSidFile is null;
+        try
+        {
+            WriteSnapshot(path, configuration, local, detached);
+        }
+        catch when (detached)
+        {
+            // A retry must still recognize the missing path, not see an explicit clear.
+            (configuration.LastSidFile, configuration.LastSubtune, configuration.LastDirectory) = selection;
+            throw;
+        }
+    }
+
+    private static void WriteSnapshot(string path, AppConfiguration configuration, JsonObject local, bool detached)
+    {
         using var guard = LockSettings(path);
         JsonObject result = local;
         bool write = true;
@@ -354,11 +403,11 @@ public static partial class AppConfigStore
         {
             string json = File.ReadAllText(path);
             // Validate types as well as syntax. Only startup may rescue a bad file.
-            AppConfiguration disk = JsonSerializer.Deserialize(json, SettingsJson.Default.AppConfiguration)
-                ?? throw new JsonException();
+            AppConfiguration disk = Decode(json, out bool ambiguous) ?? throw new JsonException(
+                ambiguous ? "Duplicate keys in settings.json." : "Missing settings.");
             if (configuration.SavedValues is { } before)
             {
-                if (!configuration.ComparedSelected && JsonNode.DeepEquals(before, local)
+                if (!configuration.ComparedSelected && !configuration.ResumeSelected && JsonNode.DeepEquals(before, local)
                     && !HasDuplicateAddress(disk.Playback) && !HasDuplicateAddress(disk.Compared)
                     && !MissingCollection(disk.PlayOrder, disk.HvscRootFolder))
                     return;
@@ -369,7 +418,7 @@ public static partial class AppConfigStore
                 // Discard a hidden duplicate before changing the other address,
                 // otherwise clearing SID 2 could bring SID 3 back on restart.
                 write = RemoveDuplicates(result);
-                write |= MergeChanges(result, before, local, configuration.ComparedSelected);
+                write |= MergeChanges(result, before, local, configuration.ComparedSelected, configuration.ResumeSelected, detached);
                 write |= RemoveDuplicates(result);
             }
         }
@@ -395,6 +444,7 @@ public static partial class AppConfigStore
         // would make its next save undo those changes.
         configuration.SavedValues = local;
         configuration.ComparedSelected = false;
+        configuration.ResumeSelected = false;
     }
 
     internal static string? SongLengthsForShuffle(string? folder) =>
@@ -421,14 +471,17 @@ public static partial class AppConfigStore
         return Repair(configuration[nameof(AppConfiguration.Playback)]) | Repair(configuration[nameof(AppConfiguration.Compared)]);
     }
 
-    private static bool MergeChanges(JsonObject disk, JsonObject before, JsonObject local, bool comparedSelected = false)
+    private static bool MergeChanges(JsonObject disk, JsonObject before, JsonObject local, bool comparedSelected = false,
+        bool resumeSelected = false, bool detached = false)
     {
         bool changed = false;
-        bool newSong = !JsonNode.DeepEquals(before[nameof(AppConfiguration.LastSidFile)], local[nameof(AppConfiguration.LastSidFile)])
+        bool newSong = resumeSelected || !JsonNode.DeepEquals(before[nameof(AppConfiguration.LastSidFile)], local[nameof(AppConfiguration.LastSidFile)])
             || !JsonNode.DeepEquals(before[nameof(AppConfiguration.LastSubtune)], local[nameof(AppConfiguration.LastSubtune)]);
         foreach (var (key, value) in local)
         {
             bool resume = key is nameof(AppConfiguration.LastSidFile) or nameof(AppConfiguration.LastSubtune) or nameof(AppConfiguration.LastDirectory);
+            if (resume && detached)
+                continue; // Changing a subtune on an unplugged drive is not an explicit clear.
             bool compared = key == nameof(AppConfiguration.Compared);
             if (!(resume && newSong) && !(compared && comparedSelected) && JsonNode.DeepEquals(before[key], value))
                 continue;

@@ -8,19 +8,26 @@ internal sealed partial class PlayerSession
     // fallback. Keep its exact position and give the UI a turn between batches.
     private const int AttemptsPerPoll = 20;
     private PendingFiles? _pendingFiles;
+    private bool _recheckEnd;
+    private bool RecheckingEnd => _recheckEnd && AutoAdvance && CurrentSongLength is not null;
+    internal bool HasPendingFiles => _pendingFiles is not null || RecheckingEnd;
     public long DropGeneration { get; private set; }
 
-    private sealed class PendingFiles(IEnumerable<string> files, string? ended = null, IReadOnlyList<string>? playlist = null) : IDisposable
+    private sealed class PendingFiles(IEnumerable<string?> files, string? ended = null, IReadOnlyList<string>? playlist = null) : IDisposable
     {
-        public IEnumerator<string> Candidates { get; } = files.GetEnumerator();
+        public IEnumerator<string?> Candidates { get; } = files.GetEnumerator();
         public string? Ended { get; } = ended;
         public IReadOnlyList<string>? Playlist { get; } = playlist;
         public int Skipped { get; set; }
         public void Dispose() => Candidates.Dispose();
     }
 
-    private void CancelPendingFiles()
+    private void CancelPendingFiles(bool reconsiderEnd = false)
     {
+        // A new order or catalogue invalidates the draw, not the fact that
+        // the tune ended. Poll checks the current length before trying again.
+        // Explicit cancellation, pause, stop and a successful load clear it.
+        _recheckEnd = reconsiderEnd && (_recheckEnd || _pendingFiles?.Ended is not null);
         _pendingFiles?.Dispose();
         _pendingFiles = null;
     }
@@ -31,9 +38,17 @@ internal sealed partial class PlayerSession
         _pendingFiles = null;
         try
         {
-            for (int attempts = 0; request.Candidates.MoveNext(); attempts++)
+            for (int attempts = 0; ; attempts++)
             {
-                string file = request.Candidates.Current;
+                if (attempts == AttemptsPerPoll)
+                {
+                    _pendingFiles = request;
+                    return Compose(request.Ended, SkippedNote(request.Skipped), "Checking more files. X cancels.");
+                }
+                if (!request.Candidates.MoveNext())
+                    break;
+                if (request.Candidates.Current is not string file)
+                    continue;
                 LoadOutcome loaded;
                 try
                 {
@@ -42,11 +57,6 @@ internal sealed partial class PlayerSession
                 catch (Exception ex) when (ex is InvalidOperationException or InvalidDataException or IOException or UnauthorizedAccessException)
                 {
                     request.Skipped++;
-                    if (attempts + 1 == AttemptsPerPoll)
-                    {
-                        _pendingFiles = request;
-                        return Compose(request.Ended, SkippedNote(request.Skipped), "Checking more files. X cancels.");
-                    }
                     continue;
                 }
 

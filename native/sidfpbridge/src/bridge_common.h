@@ -118,7 +118,10 @@ namespace sidfp::detail
             const uint64_t denominator = static_cast<uint64_t>(sampleRate) * static_cast<uint64_t>(channels);
             if (denominator == 0)
                 return 0;
-            return static_cast<uint32_t>((samples * 1000ull) / denominator);
+            // Invert the frame truncation in msToSamples. Report the last
+            // integer millisecond whose start frame has been reached. At
+            // 44.1 kHz, for example, 1 ms starts at frame 44, not frame 45.
+            return static_cast<uint32_t>((samples * 1000ull + 999ull * static_cast<uint64_t>(channels)) / denominator);
         }
     };
 

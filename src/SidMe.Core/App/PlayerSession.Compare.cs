@@ -8,6 +8,7 @@ internal sealed partial class PlayerSession
 {
     /// <summary>What B is rendered with. Holds only while the bridge says a comparison is active.</summary>
     private SidPlaybackSettings? _compared;
+    private ushort _addressAtComparison;
     private string _difference = string.Empty;
     private (string A, string Pending, string B) _compareNotes;
 
@@ -94,6 +95,7 @@ internal sealed partial class PlayerSession
 
         Player.StartCompare(other, CacheFiles.TargetLength(Hvsc, Player.CurrentInfo));
         _compared = other;
+        _addressAtComparison = current.ThirdSidAddress;
         // A settings change ends the comparison. Between changes the labels
         // stay the same even while the cursor and the measured gain advance.
         _difference = difference;
@@ -122,6 +124,11 @@ internal sealed partial class PlayerSession
                 DacLeakage = pending.DacLeakage, Offset6581 = pending.Offset6581,
                 DcbRes = pending.DcbRes, NoiseLevel = pending.NoiseLevel,
             };
+        // A post-selection edit covered by the tune's own chip affects
+        // future tunes only. A different effective B address still wins.
+        if (_deferredSettings is { } edited && edited.ThirdSidAddress != _addressAtComparison
+            && ForCurrentTune(edited).ThirdSidAddress == ForCurrentTune(other).ThirdSidAddress)
+            other = other with { ThirdSidAddress = edited.ThirdSidAddress };
         return ApplySettings(other);
     }
 

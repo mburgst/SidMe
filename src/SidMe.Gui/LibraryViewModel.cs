@@ -47,6 +47,8 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
     private IReadOnlyList<LibraryEntry> _all = [], _entries = [], _found = [];
     private string? _playing;
     private int _search;
+    private HvscSearch? _activeSearch;
+    private long _nextCheck;
     private bool _isHvsc;
     private CancellationTokenSource? _details;
 
@@ -346,6 +348,7 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
 
     private void HvscRootChanged()
     {
+        _activeSearch = null;
         Found = [];
         Hits = "";
         _ = SearchAsync();
@@ -387,14 +390,20 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
         string query = Query.Trim();
         if (query.Length == 0)
         {
+            _activeSearch = null;
             Found = [];
             Hits = "";
             return;
         }
 
-        // A timer only observes this build. A fresh query can restart a
-        // failed build via Session.Search after a locked file is released.
-        if ((refreshing ?? player.Session.Search) is not HvscSearch hvsc)
+        // A timer observes its build. A burst of keystrokes shares the same
+        // catalogue check. Recheck after a pause or when starting a new query.
+        if (refreshing is null && (_activeSearch is null || Environment.TickCount64 >= _nextCheck))
+        {
+            _activeSearch = player.Session.Search;
+            _nextCheck = Environment.TickCount64 + 1000;
+        }
+        if ((refreshing ?? _activeSearch) is not HvscSearch hvsc)
         {
             Found = [];
             Hits = "No HVSC yet: the button above asks for it.";

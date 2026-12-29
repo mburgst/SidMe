@@ -337,6 +337,62 @@ internal static class ConfigChecks
                 && JsonSerializer.Deserialize<SidPlaybackSettings>("{}") == config.Playback;
         }, "explicit 0 and the modern default select standard caps");
 
+        r.Check("duplicate settings are protected at startup and when another editor introduces them", () =>
+        {
+            string path = Path.Combine(env.Scratch, "ambiguous-settings.json");
+            File.WriteAllText(path, """{"volume":0.5,"Extension":{"a":1,"A":2}}""");
+            var (config, result) = AppConfigStore.LoadFrom(path);
+            if (result != AppConfigStore.ConfigLoadResult.Loaded || config.Volume != 0.5f)
+                return false;
+            config.AutoAdvance = false;
+            foreach (string json in new[]
+            {
+                """{"Volume":1,"volume":0.25}""",
+                """{"Playback":{},"PLAYBACK":{}}""",
+                """{"Playback":{"FilterEnabled":true,"filterenabled":false}}""",
+                """{"Compared":{"DigiBoost":false,"DigiBoost":true}}"""
+            })
+            {
+                File.WriteAllText(path, json);
+                if (AppConfigStore.LoadFrom(path).Result == AppConfigStore.ConfigLoadResult.Loaded)
+                    return false;
+                try { AppConfigStore.SaveTo(path, config); return false; }
+                catch (IOException) { }
+                if (!File.Exists(path) || File.ReadAllText(path) != json || File.Exists(path + ".bad"))
+                    return false;
+            }
+            return true;
+        }, "conflicting keys are reported before the first edit, unrelated extension fields stay independent");
+
+        r.Check("a detached tune cannot erase a competing resume point when its subtune changes", () =>
+        {
+            string path = Path.Combine(env.Scratch, "unplugged-settings.json");
+            string first = Path.Combine(env.Scratch, "online.sid");
+            string second = Path.Combine(env.Scratch, "still-online.sid");
+            File.WriteAllBytes(first, Fixtures.SilentPsid());
+            File.WriteAllBytes(second, Fixtures.SilentPsid());
+            AppConfigStore.SaveTo(path, new() { LastSidFile = first, LastSubtune = 1 });
+            AppConfiguration a = AppConfigStore.LoadFrom(path).Config, b = AppConfigStore.LoadFrom(path).Config;
+            b.LastSidFile = second;
+            b.LastSubtune = 2;
+            AppConfigStore.SaveTo(path, b);
+            File.Move(first, first + ".moved");
+            a.LastSubtune = 3;
+            a.ResumeSelected = true;
+            a.Volume = 0.75f;
+            // Simulate a temporary conflict, then retry after the file is repaired.
+            string valid = File.ReadAllText(path);
+            File.WriteAllText(path, """{"volume":0.2,"Volume":0.1}""");
+            try { AppConfigStore.SaveTo(path, a); return false; }
+            catch (IOException) { }
+            if (!a.ResumeSelected || a.LastSidFile != first || a.LastSubtune != 3)
+                return false;
+            File.WriteAllText(path, valid);
+            AppConfigStore.SaveTo(path, a);
+            var c = AppConfigStore.LoadFrom(path).Config;
+            return !a.ResumeSelected && c.LastSidFile == second && c.LastSubtune == 2 && c.Volume == 0.75f;
+        }, "a missing local path is not a request to discard a valid resume point");
+
         r.Check("an unchanged save validates the file without replacing it", () =>
         {
             string path = Path.Combine(env.Scratch, "unchanged-settings.json");

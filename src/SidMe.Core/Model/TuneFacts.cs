@@ -117,6 +117,8 @@ internal sealed record TuneFacts(ushort Load, int Size, ushort Init, ushort Play
         to.Write(Routine);
     }
 
-    public static TuneFacts Read(BinaryReader from) => new TuneFacts(from.ReadUInt16(), from.ReadInt32(), from.ReadUInt16(), from.ReadUInt16(), from.ReadUInt16(),
-        from.ReadBoolean(), from.ReadByte(), from.ReadUInt16(), from.ReadByte(), from.ReadByte(), from.ReadUInt32(), from.ReadByte(), from.ReadString()).Effective();
+    public static TuneFacts Read(BinaryReader from) => Read(from, from.ReadString);
+
+    internal static TuneFacts Read(BinaryReader from, Func<string> readRoutine) => new TuneFacts(from.ReadUInt16(), from.ReadInt32(), from.ReadUInt16(), from.ReadUInt16(), from.ReadUInt16(),
+        from.ReadBoolean(), from.ReadByte(), from.ReadUInt16(), from.ReadByte(), from.ReadByte(), from.ReadUInt32(), from.ReadByte(), readRoutine()).Effective();
 }

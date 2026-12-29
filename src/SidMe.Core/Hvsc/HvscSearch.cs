@@ -7,7 +7,35 @@ namespace SidMe.Hvsc;
 /// </summary>
 internal sealed class HvscSearch(string root, string songLengthsPath, string? stilPath, bool rebuild = false) : IDisposable
 {
-    private readonly CancellationTokenSource _cancel = new();
+    private CancellationTokenSource _cancel = new();
+    private Version? _lengths;
+    private Version? _stil;
+    private Version? _paired;
+    private bool _disposed;
+
+    // Check once when opening or refreshing a search, never per matched row.
+    // The small sample also catches replacements preserving size and time.
+    private sealed record Version(string Path, long Size, DateTime Modified, HvscDatabaseIndex.Sample? Sample)
+    {
+        public static Version? Read(string? path, Version? old)
+        {
+            if (path is null)
+                return null;
+            try
+            {
+                var file = new FileInfo(path);
+                if (old?.Path == path && old.Size == file.Length && old.Modified == file.LastWriteTimeUtc
+                    && old.Sample?.Matches(path) == true)
+                    return old;
+                return new Version(path, file.Length, file.LastWriteTimeUtc, HvscDatabaseIndex.Sample.Read(path));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Let the background load report the actual failure.
+                return old is { Sample: null } && old.Path == path ? old : new Version(path, -1, default, null);
+            }
+        }
+    }
     private readonly Lock _gate = new();
     private Task? _loading;
     private volatile TuneIndex? _index;
@@ -29,29 +57,58 @@ internal sealed class HvscSearch(string root, string songLengthsPath, string? st
     internal readonly record struct Result(List<FoundTune> Shown, int Total, string Note, bool Refresh, bool Technical);
 
     /// <summary>Share an active build. A subsequent request can retry a failed database read.</summary>
-    public Task Prepare()
+    public Task Prepare() => Prepare(songLengthsPath, stilPath);
+
+    internal Task Prepare(string lengthsPath, string? textPath)
     {
         lock (_gate)
         {
-            if (_loading is not null && (!_loading.IsCompleted || _failure is null || _cancel.IsCancellationRequested))
+            if (_disposed)
+                return _loading ?? Task.CompletedTask;
+            songLengthsPath = lengthsPath;
+            stilPath = textPath;
+            Version? lengths = Version.Read(lengthsPath, _lengths);
+            Version? stil = Version.Read(textPath, _stil);
+            string? companion = textPath is null ? null : HvscCollection.StilCatalogue(root, lengthsPath, textPath);
+            Version? paired = Version.Read(companion == lengthsPath ? null : companion, _paired);
+            bool sameTitles = lengths == _lengths;
+            bool sameFiles = sameTitles && stil == _stil && paired == _paired;
+            if (sameFiles && _loading is not null && (!_loading.IsCompleted || _failure is null))
                 return _loading;
+
+            if (_loading is { IsCompleted: false })
+            {
+                _cancel.Cancel();
+                _cancel = new();
+            }
+            if (!sameTitles && _lengths is not null)
+                rebuild = true; // path or bytes can change without altering the v4 stamp
+            TuneIndex? previous = sameTitles ? _index : null;
+            if (!sameFiles)
+                _index = null;
+            (_lengths, _stil, _paired) = (lengths, stil, paired);
             _failure = null;
             Volatile.Write(ref _progress, 0);
-            return _loading = Task.Run(Load);
+            CancellationToken token = _cancel.Token;
+            bool rescan = rebuild;
+            return _loading = Task.Run(() => Load(previous, lengthsPath, textPath, token, rescan));
         }
     }
 
-    private void Load()
+    private void Load(TuneIndex? previous, string lengths, string? text, CancellationToken token, bool rescan)
     {
         try
         {
-            TuneIndex index = _index is { StilError: not null } previous && stilPath is not null
-                ? previous.RetryStil(root, songLengthsPath, stilPath, _cancel.Token)
-                : TuneIndex.Load(root, songLengthsPath, stilPath, done => Volatile.Write(ref _progress, done), _cancel.Token, rebuild: rebuild);
+            TuneIndex index = previous is not null
+                ? previous.RetryStil(root, lengths, text, token)
+                : TuneIndex.Load(root, lengths, text, done => Volatile.Write(ref _progress, done), token, rebuild: rescan);
             lock (_gate)
             {
+                if (token.IsCancellationRequested)
+                    return;
                 _index = index;
                 _failure = index.StilError;
+                rebuild = false;
             }
         }
         catch (OperationCanceledException)
@@ -60,7 +117,8 @@ internal sealed class HvscSearch(string root, string songLengthsPath, string? st
         catch (Exception ex)
         {
             lock (_gate)
-                _failure = ex.Message;
+                if (!token.IsCancellationRequested)
+                    _failure = ex.Message;
         }
     }
 
@@ -99,5 +157,12 @@ internal sealed class HvscSearch(string root, string songLengthsPath, string? st
     }
 
     /// <summary>Stops a reading still going on.</summary>
-    public void Dispose() => _cancel.Cancel();
+    public void Dispose()
+    {
+        lock (_gate)
+        {
+            _disposed = true;
+            _cancel.Cancel();
+        }
+    }
 }

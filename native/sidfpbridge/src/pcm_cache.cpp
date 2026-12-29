@@ -46,7 +46,7 @@ namespace sidfp::detail
         retired.swap(previous_);
         playPrevious_ = false;
         resumeOnPlay_ = playback_.load(std::memory_order_acquire) && seekLimit_ != 0
-            && cursor_ >= samples_.size() && cursor_ < targetSamples_;
+            && cursor_ >= samples_.size() && samples_.size() < targetSamples_;
         return resumeOnPlay_;
     }
 
@@ -340,13 +340,17 @@ namespace sidfp::detail
     bool PcmCache::rewindIfFinished()
     {
         std::lock_guard<std::mutex> guard(mutex_);
-        // The same test fill() uses to end the stream: nothing more is coming.
+        // The final cursor is the end even while a replacement mix is
+        // growing. A cursor parked at its temporary frontier must wait.
         const bool finished = complete_.load(std::memory_order_acquire) || !rendering_.load(std::memory_order_acquire);
-        if (active().empty() || cursor_ < std::min<uint64_t>(targetSamples_, active().size()) || !finished)
+        if (targetSamples_ == 0 || (cursor_ < targetSamples_ && (!finished || cursor_ < active().size())))
             return false;
 
         cursor_ = 0;
-        waitingForSeek_ = false;
+        // An explicit restart is a chance to use the requested voices
+        // immediately, even when the new mix has yet to publish its first block.
+        playPrevious_ = false;
+        waitingForSeek_ = samples_.empty() && !finished;
         return true;
     }
 
@@ -375,20 +379,22 @@ namespace sidfp::detail
         return true;
     }
 
-    bool PcmCache::takeOverAt(uint64_t sample)
+    bool PcmCache::takeOverAt(uint64_t sample, float level)
     {
         std::lock_guard<std::mutex> guard(mutex_);
-        if (samples_.empty())
+        // The device can advance after switchTo validated the request.
+        // Leave this cache untouched unless a complete frame remains.
+        if (sample >= samples_.size())
             return false;
 
         const uint64_t channels = static_cast<uint64_t>(format_.channels);
-        const uint64_t rendered = static_cast<uint64_t>(samples_.size());
         sample -= sample % channels;
         playPrevious_ = false;
         resumeOnPlay_ = false;
-        cursor_ = std::min(sample, rendered - (rendered % channels));
+        cursor_ = sample;
         waitingForSeek_ = false;
-        lastGain_ = gain();   // the source switch itself already has a crossfade
+        setGain(level);
+        lastGain_ = level;   // the source switch itself already has a crossfade
         playback_.store(true, std::memory_order_release);
         return true;
     }

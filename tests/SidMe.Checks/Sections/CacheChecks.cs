@@ -122,7 +122,91 @@ internal static class CacheChecks
             return true;
         }, "no new render, exact 1005 ms prefix, clamp a later cursor, discard old WAV status and re-render a changed mix");
 
-        r.Check("switching from A or B to a cold live engine provides the first device block", () =>
+        r.Check("a backward jump that cannot reach the cache keeps live playback running", () =>
+        {
+            var (root, tunes) = Fixtures.ShortTuneCollection(env.Scratch, "seek-overrun", ["Click.sid"], 1, "0:00.250");
+            using var session = new PlayerSession(new SidPlayer(env.Roms),
+                new AppConfiguration { Volume = 0, AutoAdvance = false, HvscRootFolder = root }, env.Roms);
+            session.Reopen(tunes[0], 1);
+            var player = session.Player;
+            if (!player.IsPlaying)
+                session.TogglePlay();
+            if (!SpinWait.SpinUntil(() => player.CacheInfo.Complete && player.CurrentTime.TotalMilliseconds >= 400,
+                    TimeSpan.FromSeconds(20)))
+                return false;
+            string message = session.ToggleCacheSource();
+            session.Seek(TimeSpan.FromMilliseconds(-50));
+            if (!message.Contains("00:00.250", StringComparison.Ordinal) || !player.IsPlaying || player.CacheInfo.PlayingFromCache)
+                return false;
+            session.TogglePlay();
+            session.Seek(-player.CurrentTime);
+            if (!player.CacheInfo.PlayingFromCache || player.CurrentTime != TimeSpan.Zero)
+                return false;
+            session.Seek(1);
+            return player.CurrentTime == TimeSpan.FromMilliseconds(250);
+        }, "stay live beyond the last frame, allow a jump into the cache and a deliberate seek to its end");
+
+        r.Check("switching mixes requires one playable frame and seeking by milliseconds is stable", () =>
+        {
+            foreach (int rate in new[] { 44_100, 48_000 })
+            foreach (bool stereo in new[] { false, true })
+            {
+                using var player = new SidPlayer(env.Roms, rate, stereo);
+                player.LoadSidFile(env.TunePath);
+                player.StartCacheRender(TimeSpan.FromMilliseconds(1005), null);
+                player.StartCompare(player.Settings, TimeSpan.FromMilliseconds(250));
+                if (!SpinWait.SpinUntil(() => player.CacheInfo.Complete && player.CompareInfo.Complete, TimeSpan.FromSeconds(60)))
+                    return false;
+                player.SetCachePlayback(true);
+                for (int ms = 0; ms <= 1005; ++ms)
+                {
+                    var target = TimeSpan.FromMilliseconds(ms);
+                    player.SeekCache(target);
+                    player.SeekCache(player.CurrentTime);
+                    if (player.CurrentTime != target || player.CacheInfo.Position != target)
+                        return false;
+                }
+                player.SeekCache(TimeSpan.FromMilliseconds(250));
+                try { player.SelectCompared(true); return false; }
+                catch (InvalidOperationException ex) when (ex.Message.Contains("00:00.250", StringComparison.Ordinal)) { }
+                if (player.CompareInfo.HeardOther || player.CurrentTime.TotalMilliseconds != 250)
+                    return false;
+                player.SeekCache(TimeSpan.FromMilliseconds(249));
+                if (!player.SelectCompared(true) || !player.CompareInfo.HeardOther || player.CurrentTime.TotalMilliseconds != 249)
+                    return false;
+            }
+            return true;
+        }, "reject the exact end of B, keep A, and allow the preceding millisecond in mono and stereo");
+
+        r.Check("Space restarts at the final cursor during a remix, including after cancellation", () =>
+        {
+            using var player = new SidPlayer(env.Roms);
+            player.SetVolume(0);
+            player.LoadSidFile(env.TunePath);
+            var length = TimeSpan.FromSeconds(4);
+            player.StartCacheRender(length, null);
+            if (!Fixtures.WaitWhileRendering(player, TimeSpan.FromSeconds(60)).Complete)
+                return false;
+            player.SetCachePlayback(true);
+            foreach (bool cancel in new[] { false, true })
+            {
+                player.SeekCache(length);
+                player.SetMutedVoices(cancel ? 0u : 1u);
+                player.StartCacheRender(length, null);
+                if (cancel)
+                    player.CancelCacheRender();
+                player.Play();
+                if (!SpinWait.SpinUntil(() => player.IsPlaying && player.CurrentTime > TimeSpan.Zero
+                        && player.CurrentTime < length, TimeSpan.FromSeconds(10)))
+                    return false;
+                player.Pause();
+                if (!Fixtures.WaitWhileRendering(player, TimeSpan.FromSeconds(60)).Complete)
+                    return false;
+            }
+            return true;
+        }, "Space at the real end starts the new voice mix at zero and can recover a cancelled empty prefix");
+
+        r.Check("switching from A or B prepares only a bounded live reserve and supplies the first block", () =>
         {
             using var player = new SidPlayer(env.Roms);
             player.SetVolume(0);
@@ -139,30 +223,44 @@ internal static class CacheChecks
                 if (other && !player.SelectCompared(true))
                     return false;
                 player.SeekCache(TimeSpan.FromSeconds(1));
-                player.Play();
-                if (!SpinWait.SpinUntil(() => player.CurrentTime.TotalMilliseconds > 1050, TimeSpan.FromSeconds(10)))
+                if (player.AudioDebug.QueueSamples != 0)
                     return false;
-                var cold = player.AudioDebug;
+                player.Play();
+                if (!SpinWait.SpinUntil(() => player.AudioDebug.QueueSamples >= 24_000, TimeSpan.FromSeconds(10)))
+                    return false;
+                var buffered = player.AudioDebug;
+                Thread.Sleep(80);
+                if (buffered.QueueSamples >= 40_384 || player.AudioDebug.RenderChunkCount != buffered.RenderChunkCount)
+                    return false;
                 player.SetCachePlayback(false);
                 var ready = player.AudioDebug;
                 if (!SpinWait.SpinUntil(() => player.CurrentTime.TotalMilliseconds >= 50, TimeSpan.FromSeconds(10)))
                     return false;
                 var after = player.AudioDebug;
-                Console.WriteLine($"          from {(other ? 'B' : 'A')}, ring {cold.QueueSamples} to {ready.QueueSamples}, underruns +{after.Underruns - cold.Underruns}");
-                if (cold.QueueSamples != 0 || ready.RenderChunkCount <= cold.RenderChunkCount
-                    || player.CacheInfo.PlayingFromCache || !player.IsPlaying || env.RealtimeAudio && after.Underruns != cold.Underruns)
+                Console.WriteLine($"          from {(other ? 'B' : 'A')}, ring {buffered.QueueSamples} to {ready.QueueSamples}, underruns +{after.Underruns - buffered.Underruns}");
+                if (player.CacheInfo.PlayingFromCache || !player.IsPlaying || env.RealtimeAudio && after.Underruns != buffered.Underruns)
                     return false;
             }
+            player.Stop();
+            player.SetCachePlayback(true);
+            player.Play();
+            if (!SpinWait.SpinUntil(() => player.AudioDebug.QueueSamples >= 24_000, TimeSpan.FromSeconds(10)))
+                return false;
+            player.Pause();
+            player.SetMutedVoices(1u);
+            if (player.AudioDebug.QueueSamples != 0)
+                return false;
+            player.SetMutedVoices(0u);
             // M can arrive just before the cache ends. A short tail may
             // finish while priming or even before the call on a slow host.
             // Once priming actually began, the live source must be running.
             player.Stop();
             player.SetCachePlayback(true);
             player.Play();
-            var before = player.AudioDebug;
             player.SeekCache(length - TimeSpan.FromMilliseconds(50));
+            var before = player.AudioDebug;
             player.SetCachePlayback(false);
-            if (player.AudioDebug.RenderChunkCount > before.RenderChunkCount && !player.IsPlaying)
+            if (player.AudioDebug.RenderChunkCount > before.RenderChunkCount && !player.IsPlaying && player.AudioDebug.PcmEnds == before.PcmEnds)
                 return false;
 
             player.Stop();
@@ -171,6 +269,43 @@ internal static class CacheChecks
             player.SetCachePlayback(false);
             return !player.IsPlaying && player.CurrentTime == TimeSpan.Zero && player.AudioDebug.QueueSamples == 0;
         }, "M primes a cold ring before unmuting live output, but a paused switch leaves the engine idle");
+
+        r.Check("a failed cold live prefill cannot replace playable PCM, even on a repeated M", () =>
+        {
+            string path = Path.Combine(env.Scratch, "jam-in-prefill.sid");
+            byte[] sid = Fixtures.JamPsid();
+            sid[0x7c + 8] = 9; // Trip the existing CMP on call 9, inside the 250 ms initial reserve.
+            File.WriteAllBytes(path, sid);
+            using var player = new SidPlayer(env.Roms);
+            player.SetVolume(0);
+            player.LoadSidFile(path);
+            player.StartCacheRender(TimeSpan.FromSeconds(1), null);
+            var prefix = Fixtures.WaitWhileRendering(player, TimeSpan.FromSeconds(30));
+            if (prefix.LastResult >= 0 || prefix.RenderedSamples == 0)
+                return false;
+            player.SetCachePlayback(true);
+            // The cache itself is a short prefix. Repeat it on slow hosts
+            // until the background producer has reached the same failure.
+            if (!SpinWait.SpinUntil(() =>
+            {
+                if (!player.IsPlaying)
+                    player.Play();
+                return player.AudioDebug is { RenderChunkCount: > 1, QueueSamples: 0 };
+            }, TimeSpan.FromSeconds(10)))
+                return false;
+            player.Pause();
+            for (int attempt = 0; attempt < 2; attempt++)
+            {
+                try { player.SetCachePlayback(false); return false; }
+                catch (InvalidOperationException) { }
+                if (!player.CacheInfo.PlayingFromCache || player.AudioDebug.QueueSamples != 0)
+                    return false;
+            }
+            player.SetMutedVoices(1u);
+            player.SetCachePlayback(false);
+            player.Stop();
+            return !player.CacheInfo.PlayingFromCache && player.AudioDebug.QueueSamples == 0 && player.CurrentTime == TimeSpan.Zero;
+        }, "discard the failed live prefix, keep PCM on both attempts and reset on a voice change or stop");
 
         r.Check("waiting at a seek ahead of a growing mix is separate from starvation and natural ends", () =>
         {
