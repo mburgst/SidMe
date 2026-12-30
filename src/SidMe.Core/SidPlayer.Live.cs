@@ -136,13 +136,27 @@ public sealed partial class SidPlayer
     private static uint Microseconds(long from, long to) =>
         (uint)Math.Clamp(Stopwatch.GetElapsedTime(from, to).Ticks / 10, 0, uint.MaxValue);
 
+    // Both counts are interleaved samples. Capture the cursor and device demand
+    // at one block boundary, including when switching from live to a cache.
+    internal (long Position, long Requested) PlaybackSamples
+    {
+        get
+        {
+            lock (_boundary)
+            {
+                EnsureAlive();
+                return ((long)(HeardCache?.Position ?? _ring.ReadCount), _requestedFrames * (Stereo ? 2 : 1));
+            }
+        }
+    }
+
     private void Fill(Span<short> output)
     {
         Interlocked.Increment(ref _callbacks);
-        Interlocked.Add(ref _requestedFrames, output.Length / (Stereo ? 2 : 1));
         output.Clear();
         lock (_boundary)
         {
+            Interlocked.Add(ref _requestedFrames, output.Length / (Stereo ? 2 : 1));
             if (!Volatile.Read(ref _playing))
             {
                 Volatile.Write(ref _peak, 0);

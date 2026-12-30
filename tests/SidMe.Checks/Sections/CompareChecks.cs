@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using SidMe.App;
 using SidMe.Checks.Harness;
 using SidMe.Config;
@@ -99,26 +100,37 @@ internal static class CompareChecks
                 return false;
 
             player.Play();
-            WaitFor(() => player.CurrentTime > TimeSpan.FromMilliseconds(400));
-            var steps = new List<double>();
+            if (!WaitFor(() => player.CurrentTime > TimeSpan.FromMilliseconds(400)))
+                return false;
+
+            // A delayed device thread can request several blocks back to back.
+            // Measure the call with the stopwatch and continuity with the device's
+            // sample count. Both caches are complete, so every request must be filled.
+            var start = player.PlaybackSamples;
+            var steps = new List<(TimeSpan Duration, long Error)>();
             bool followed = true;
             for (int i = 0; i < 6; i++)
             {
                 bool other = i % 2 == 0;
-                TimeSpan before = player.CurrentTime;
-                long clock = System.Diagnostics.Stopwatch.GetTimestamp();
-                followed &= player.SelectCompared(other) && player.CompareInfo.HeardOther == other && player.CacheInfo.PlayingFromCache;
-                TimeSpan moved = player.CurrentTime - before;
-                steps.Add((moved - System.Diagnostics.Stopwatch.GetElapsedTime(clock)).TotalMilliseconds);
+                long clock = Stopwatch.GetTimestamp();
+                bool selected = player.SelectCompared(other);
+                TimeSpan duration = Stopwatch.GetElapsedTime(clock);
+                var now = player.PlaybackSamples;
+                steps.Add((duration, (now.Position - start.Position) - (now.Requested - start.Requested)));
+                followed &= selected && player.CompareInfo.HeardOther == other && player.CacheInfo.PlayingFromCache;
                 Thread.Sleep(60);
             }
 
+            var end = player.PlaybackSamples;
             CompareInfo info = player.CompareInfo;
             player.EndCompare();
-            Console.WriteLine($"          moved beyond the time it took, in ms: {string.Join(", ", steps.Select(step => $"{step:0}"))}; B is {info.DifferenceDb:0.0} dB louder, by plain level {expected:0.0} dB");
-            return followed && steps.All(step => Math.Abs(step) < 60) && info.DifferenceDb is float db && Math.Abs(db - expected) < 3
+            Console.WriteLine($"          switch ms / sample error: {string.Join(", ", steps.Select(s => $"{s.Duration.TotalMilliseconds:0.00}/{s.Error}"))}");
+            Console.WriteLine($"          {end.Position - start.Position} samples advanced for {end.Requested - start.Requested} requested. B is {info.DifferenceDb:0.0} dB louder, by plain level {expected:0.0} dB");
+            return followed && steps.All(s => s.Duration < TimeSpan.FromMilliseconds(60) && s.Error == 0)
+                && end.Requested > start.Requested && end.Position - start.Position == end.Requested - start.Requested
+                && info.DifferenceDb is float db && Math.Abs(db - expected) < 3
                 && !player.CompareInfo.Active && player.IsPlaying && player.CacheInfo.PlayingFromCache;
-        }, "six changes within 60 ms of the clock, the difference in loudness within 3 dB of that in level, and A plays on after the end");
+        }, "six changes each under 60 ms with zero sample error, loudness within 3 dB of the level difference, and A playing on after the end");
 
         r.Check("B selected before a common loudness measurement is attenuated as soon as A arrives", () =>
         {
