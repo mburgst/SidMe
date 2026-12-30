@@ -11,9 +11,15 @@ $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.e
 if (!(Test-Path -LiteralPath $vswhere)) { throw 'Install Visual Studio with Desktop development with C++.' }
 $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -format json | ConvertFrom-Json
 if (!$vs) { throw 'No Visual Studio installation with the x64 C++ tools found.' }
-$generator = "Visual Studio $($vs.installationVersion.Split('.')[0]) $($vs.catalog.productLineVersion)"
 $cmake = Join-Path $vs.installationPath 'Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin/cmake.exe'
 if (!(Test-Path -LiteralPath $cmake)) { $cmake = 'cmake' }
+
+# VS 2026 reports the major version instead of the release year in
+# productLineVersion. Use the actual generator name advertised by CMake.
+$major = $vs.installationVersion.Split('.')[0]
+$capabilities = & $cmake -E capabilities | ConvertFrom-Json
+$generator = $capabilities.generators.name | Where-Object { $_ -like "Visual Studio $major *" } | Select-Object -First 1
+if (!$generator) { throw "This CMake cannot generate projects for Visual Studio $major." }
 
 $werror = if ($env:SIDFP_WERROR) { $env:SIDFP_WERROR } else { 'OFF' }
 if ($MiniaudioSourceDir) { $MiniaudioSourceDir = (Resolve-Path -LiteralPath $MiniaudioSourceDir).Path }
