@@ -1,5 +1,7 @@
 # SidMe
 
+**[Download](https://github.com/mburgst/SidMe/releases/latest)** · [Project page](https://mburgst.github.io/projects/sidme/) · [All projects](https://mburgst.github.io/)
+
 [![CI](https://github.com/mburgst/SidMe/actions/workflows/ci.yml/badge.svg)](https://github.com/mburgst/SidMe/actions/workflows/ci.yml)
 [![License: GPL-2.0-or-later](https://img.shields.io/badge/license-GPL--2.0--or--later-blue)](LICENSE)
 
@@ -632,3 +634,8 @@ music routines come from the signature list of
 [SIDId](https://github.com/cadaver/sidid) by Cadaver and its contributors,
 used as data under its [licence](third-party/sidid/readme.txt). The Commodore ROMs are not part of this repository or its
 packages.
+
+## Related projects
+
+- [SidMixMe](https://github.com/mburgst/SidMixMe) — Mix C64 music, voice by voice.
+- [SidPlayFpNet](https://github.com/mburgst/SidPlayFpNet) — Emulate the SID in C#.
