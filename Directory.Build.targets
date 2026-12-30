@@ -1,39 +1,60 @@
 <Project>
-  <!-- The native bridge and its libraries are built by scripts/build-native-*.sh,
-       not by MSBuild. The scripts collect them in native/out/<os>, and every
-       executable gets them in its own native folder, on build and on publish. -->
+  <!-- Only the miniaudio device is native. Select its exact name even in an
+       existing build tree that still contains files from an older release. -->
   <PropertyGroup>
-    <NativeBridgeOs Condition="$([MSBuild]::IsOSPlatform('Windows'))">windows</NativeBridgeOs>
-    <NativeBridgeOs Condition="$([MSBuild]::IsOSPlatform('Linux'))">linux</NativeBridgeOs>
-    <NativeBridgeOs Condition="$([MSBuild]::IsOSPlatform('OSX'))">macos</NativeBridgeOs>
-    <NativeBridgeDir>$(MSBuildThisFileDirectory)native/out/$(NativeBridgeOs)/</NativeBridgeDir>
+    <NativeDeviceRoot>$(MSBuildThisFileDirectory)native/out/</NativeDeviceRoot>
+    <NativeDevice Condition="$([MSBuild]::IsOSPlatform('Windows'))">$(NativeDeviceRoot)windows/sidfpbridge.dll</NativeDevice>
+    <NativeDevice Condition="$([MSBuild]::IsOSPlatform('Linux'))">$(NativeDeviceRoot)linux/libsidfpbridge.so</NativeDevice>
+    <NativeDevice Condition="$([MSBuild]::IsOSPlatform('OSX'))">$(NativeDeviceRoot)macos/libsidfpbridge.dylib</NativeDevice>
   </PropertyGroup>
 
   <Target Name="CopyNativeBridge" AfterTargets="Build" Condition="'$(OutputType)' != 'Library'">
-    <CallTarget Targets="CopyNativeBridgeToOutput" />
-  </Target>
-
-  <Target Name="CopyNativeBridgeToOutput">
-    <ItemGroup>
-      <NativeBridgeFile Include="$(NativeBridgeDir)*" />
-      <!-- What an earlier bridge left: a stale libresidfp beside the new one could
-           be the one that is loaded. -->
-      <NativeBridgeStale Include="$(OutDir)native/*"
-                         Exclude="@(NativeBridgeFile->'$(OutDir)native/%(Filename)%(Extension)')"
-                         Condition="'@(NativeBridgeFile)' != ''" />
+    <ItemGroup Condition="'$(OutDir)' != ''">
+      <LegacyBuildSid Include="$(OutDir)native/libsidplayfp*;$(OutDir)native/libresidfp*" />
     </ItemGroup>
-    <Delete Files="@(NativeBridgeStale)" />
-    <Copy SourceFiles="@(NativeBridgeFile)" DestinationFolder="$(OutDir)native" SkipUnchangedFiles="true" />
-    <Message Importance="high" Condition="'@(NativeBridgeFile)' == ''"
-             Text="No native bridge in $(NativeBridgeDir). Run scripts/build-native-msys2.sh or build-native-unix.sh, then build again." />
+    <Delete Files="@(LegacyBuildSid)" />
+    <Copy SourceFiles="$(NativeDevice)" DestinationFolder="$(OutDir)native" SkipUnchangedFiles="true"
+          Condition="Exists('$(NativeDevice)')" />
+    <Message Importance="high" Condition="!Exists('$(NativeDevice)')"
+             Text="Missing audio device $(NativeDevice). Run scripts/build-native-windows.ps1 or scripts/build-native-unix.sh, then build again." />
   </Target>
 
   <Target Name="PublishNativeBridge" AfterTargets="Publish" Condition="'$(OutputType)' != 'Library'">
-    <ItemGroup>
-      <NativeBridgePublishFile Include="$(NativeBridgeDir)*" />
+    <Error Condition="!Exists('$(NativeDevice)')"
+           Text="Missing audio device $(NativeDevice). Run scripts/build-native-windows.ps1 or scripts/build-native-unix.sh first." />
+    <ItemGroup Condition="'$(PublishDir)' != ''">
+      <LegacyPublishSid Include="$(PublishDir)native/libsidplayfp*;$(PublishDir)native/libresidfp*" />
     </ItemGroup>
-    <Error Condition="'@(NativeBridgePublishFile)' == ''"
-           Text="No native bridge in $(NativeBridgeDir). Run scripts/build-native-msys2.sh or build-native-unix.sh first." />
-    <Copy SourceFiles="@(NativeBridgePublishFile)" DestinationFolder="$(PublishDir)native" SkipUnchangedFiles="true" />
+    <Delete Files="@(LegacyPublishSid)" />
+    <Copy SourceFiles="$(NativeDevice)" DestinationFolder="$(PublishDir)native" SkipUnchangedFiles="true" />
+  </Target>
+
+  <!-- Include the matching SidPlayFpNet source and notices with both NativeAOT
+       front ends. The checked-in release manifest pins the packages and source. -->
+  <Target Name="PublishSidPlayFpNetSource" AfterTargets="Publish" Condition="'$(OutputType)' != 'Library'">
+    <PropertyGroup>
+      <SidRelease>$(MSBuildThisFileDirectory)third-party/SidPlayFpNet/</SidRelease>
+      <SidSource>SidPlayFpNet-$(SidPlayFpNetVersion)-source.zip</SidSource>
+      <SidDestination>$(PublishDir)third-party/SidPlayFpNet/</SidDestination>
+    </PropertyGroup>
+    <ItemGroup>
+      <SidReleaseFile Include="$(SidRelease)SidPlayFpNet.ReSidFp.$(SidPlayFpNetVersion).nupkg" />
+      <SidReleaseFile Include="$(SidRelease)SidPlayFpNet.SidPlayFp.$(SidPlayFpNetVersion).nupkg" />
+      <SidReleaseFile Include="$(SidRelease)$(SidSource)" />
+    </ItemGroup>
+    <ReadLinesFromFile File="$(SidRelease)SHA256SUMS">
+      <Output TaskParameter="Lines" ItemName="SidExpectedHash" />
+    </ReadLinesFromFile>
+    <GetFileHash Files="@(SidReleaseFile)" Algorithm="SHA256">
+      <Output TaskParameter="Items" ItemName="SidHashedFile" />
+    </GetFileHash>
+    <ItemGroup>
+      <SidUnverified Include="@(SidHashedFile->'%(FileHash)  %(Filename)%(Extension)')" />
+      <SidUnverified Remove="@(SidExpectedHash)" />
+    </ItemGroup>
+    <Error Condition="'@(SidUnverified)' != ''" Text="SidPlayFpNet SHA256SUMS mismatch for @(SidUnverified)" />
+    <Copy SourceFiles="$(SidRelease)LICENSE;$(SidRelease)NOTICE.md;$(SidRelease)$(SidSource)"
+          DestinationFolder="$(SidDestination)" />
+    <Copy SourceFiles="$(SidRelease)licenses/emu8950.txt" DestinationFolder="$(SidDestination)licenses" />
   </Target>
 </Project>

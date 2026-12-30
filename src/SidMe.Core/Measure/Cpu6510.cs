@@ -11,7 +11,7 @@ internal interface IBus
 /// A 6510 that runs instruction by instruction and counts the cycles each takes,
 /// page crossings included. The undocumented instructions are there, because play
 /// routines use them; the few whose result depends on the chip's temperature give
-/// what they usually give. It measures; the emulation that is heard is libsidplayfp's.
+/// what they usually give. It measures; SidPlayFpNet handles playback.
 /// </summary>
 internal sealed class Cpu6510(IBus bus)
 {

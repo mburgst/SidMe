@@ -16,3 +16,6 @@ runtimes/
 
 # Local HVSC database copies.
 /databases/
+
+# Source for the packaged SID emulator.
+!third-party/SidPlayFpNet/*-source.zip

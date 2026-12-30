@@ -3,7 +3,6 @@ using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text;
 using SidMe.Config;
-using SidMe.Interop;
 using SidMe.Model;
 using SidMe.Players;
 using SidMe.Text;
@@ -619,7 +618,9 @@ internal sealed class TuneIndex
 
     private static string Text(ReadOnlySpan<byte> header, int start)
     {
-        ReadOnlySpan<byte> field = NativeText.UntilNul(header.Slice(start, 32));
+        ReadOnlySpan<byte> field = header.Slice(start, 32);
+        int nul = field.IndexOf((byte)0);
+        if (nul >= 0) field = field[..nul];
         return SidCharset.ForDisplay(SidCharset.DecodeTuneText(field)).Trim();
     }
 

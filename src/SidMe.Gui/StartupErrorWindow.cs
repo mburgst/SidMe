@@ -23,7 +23,7 @@ internal sealed class StartupErrorWindow : Window
                 new SelectableTextBlock { Text = error.Message, TextWrapping = TextWrapping.Wrap },
                 new TextBlock
                 {
-                    Text = "The folder \"native\" beside the program must hold the sidfpbridge library that belongs to this version.",
+                    Text = "The folder \"native\" beside the program must hold the miniaudio device library (sidfpbridge) that belongs to this version.",
                     TextWrapping = TextWrapping.Wrap,
                     Opacity = 0.7,
                 },

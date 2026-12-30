@@ -64,7 +64,7 @@ internal sealed record TestEnv(
 
     public void Describe()
     {
-        Console.WriteLine($"ROMs : {(Roms.HasKernal ? Roms.SourceDirectory : "none, using libsidplayfp's built-in KERNAL replacement")}");
+        Console.WriteLine($"ROMs : {(Roms.HasKernal ? Roms.SourceDirectory : "none, using SidPlayFpNet's built-in KERNAL replacement")}");
         Console.WriteLine($"Tune : {(TuneIsReal ? TunePath : "none found, using a synthetic PSID (a held triangle note)")}");
         Console.WriteLine($"HVSC : {HvscRoot ?? "none"}");
         if (!RealtimeAudio)

@@ -1,14 +1,12 @@
 using System.Text.Json.Serialization;
-using SidMe.Interop;
 
 namespace SidMe.Model;
 
 /// <summary>
-/// Every libsidplayfp/ReSIDfp option the bridge exposes, as saved in settings.json.
+/// The SidPlayFpNet options exposed by SidMe, as saved in settings.json.
 /// </summary>
 /// <remarks>
-/// A record for value equality: applying settings is destructive on the native
-/// side (it cancels the PCM render, rebuilds the engine and restarts the tune), so
+/// A record for value equality. Applying a change resets playback (it cancels the PCM render, rebuilds the engine and restarts the tune), so
 /// the config screen compares against the original and applies nothing when the
 /// user changed nothing. Every instance property takes part in that comparison
 /// automatically, so derived or cached data must not be stored on this type.
@@ -148,64 +146,6 @@ public sealed record SidPlaybackSettings : IJsonOnDeserializing, IJsonOnDeserial
         return ExtraSidAddressOptions[index];
     }
 
-    internal static SidPlaybackSettings FromNative(NativeSidSettings native) => new()
-    {
-        EmulationEngine = native.EmulationEngine,
-        DefaultC64Model = native.DefaultC64Model,
-        ForceC64Model = native.ForceC64Model != 0,
-        DefaultSidModel = native.DefaultSidModel,
-        ForceSidModel = native.ForceSidModel != 0,
-        DigiBoost = native.DigiBoost != 0,
-        CiaModel = native.CiaModel,
-        SamplingMethod = native.SamplingMethod,
-        PowerOnDelay = native.PowerOnDelay,
-        SecondSidAddress = native.SecondSidAddress,
-        ThirdSidAddress = native.ThirdSidAddress,
-        Filter6581Curve = native.Filter6581Curve,
-        Filter6581Range = native.Filter6581Range,
-        Filter8580Curve = native.Filter8580Curve,
-        Caps6581 = native.Caps6581,
-        CombinedWaveformsStrength = native.CombinedWaveformsStrength,
-        DacLeakage = native.DacLeakage,
-        Offset6581 = native.Offset6581,
-        DcbRes = native.DcbRes,
-        NoiseLevel = native.NoiseLevel,
-        StrongPulseSaw = native.StrongPulseSaw != 0,
-        FilterEnabled = native.FilterEnabled != 0,
-        ClearXyBeforeInit = native.ClearXyBeforeInit != 0
-    };
-
-    internal NativeSidSettings ToNative()
-    {
-        SidPlaybackSettings s = Normalize(this);
-        return new NativeSidSettings
-        {
-            EmulationEngine = s.EmulationEngine,
-            DefaultC64Model = s.DefaultC64Model,
-            ForceC64Model = s.ForceC64Model ? 1 : 0,
-            DefaultSidModel = s.DefaultSidModel,
-            ForceSidModel = s.ForceSidModel ? 1 : 0,
-            DigiBoost = s.DigiBoost ? 1 : 0,
-            CiaModel = s.CiaModel,
-            SamplingMethod = s.SamplingMethod,
-            PowerOnDelay = s.PowerOnDelay,
-            SecondSidAddress = s.SecondSidAddress,
-            ThirdSidAddress = s.ThirdSidAddress,
-            Filter6581Curve = s.Filter6581Curve,
-            Filter6581Range = s.Filter6581Range,
-            Filter8580Curve = s.Filter8580Curve,
-            Caps6581 = s.Caps6581,
-            CombinedWaveformsStrength = s.CombinedWaveformsStrength,
-            DacLeakage = s.DacLeakage,
-            Offset6581 = s.Offset6581,
-            DcbRes = s.DcbRes,
-            NoiseLevel = s.NoiseLevel,
-            StrongPulseSaw = s.StrongPulseSaw ? 1 : 0,
-            FilterEnabled = s.FilterEnabled ? 1 : 0,
-            ClearXyBeforeInit = s.ClearXyBeforeInit ? 1 : 0
-        };
-    }
-
     public string ToOneLineSummary()
     {
         string engine = SettingsLabels.Pick(SettingsLabels.EmulationEngines, EmulationEngine);
@@ -219,7 +159,7 @@ public sealed record SidPlaybackSettings : IJsonOnDeserializing, IJsonOnDeserial
 /// <summary>Display names for the index-valued settings, in index order.</summary>
 public static class SettingsLabels
 {
-    public static readonly string[] EmulationEngines = ["ReSIDfp / libresidfp", "SIDLite / cRSID"];
+    public static readonly string[] EmulationEngines = ["ReSIDfp / SidPlayFpNet", "SIDLite / SidPlayFpNet"];
     public static readonly string[] C64Models = ["PAL", "NTSC", "Old NTSC", "Drean PAL-N", "PAL-M"];
     public static readonly string[] SidModels = ["MOS 6581", "MOS 8580"];
     public static readonly string[] CiaModels = ["MOS 6526", "MOS 8521", "MOS 6526 4485"];

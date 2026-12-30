@@ -9,10 +9,8 @@ internal static class Startup
     internal static string LoadedMessage => $"Config loaded from {AppConfigStore.ConfigPath}.";
 
     /// <summary>
-    /// Loads the configuration, creates the native player and applies the saved
-    /// settings, falling back to defaults when the bridge rejects them. Throws only
-    /// when the player cannot be created at all, which almost always means the
-    /// bridge or its libraries are missing.
+    /// Opens the audio device for interactive playback and applies the saved
+    /// SidPlayFpNet settings. Report missing device libraries at startup.
     /// </summary>
     public static (PlayerSession Session, string? Status, Exception? Error) Open()
     {
@@ -36,7 +34,7 @@ internal static class Startup
         };
 
         // Before the player exists, so a first run writes its defaults even when the
-        // bridge then turns out to be missing.
+        // audio device then turns out to be missing.
         if (load == AppConfigStore.ConfigLoadResult.Missing)
         {
             try
@@ -50,6 +48,7 @@ internal static class Startup
         }
 
         var player = new SidPlayer(roms, sampleRate: 48_000, stereo: true);
+        _ = player.AudioBackend; // Offline users of SidPlayer can still render without miniaudio.
         var session = new PlayerSession(player, config, roms,
             configWritable: load is not (AppConfigStore.ConfigLoadResult.Unreadable or AppConfigStore.ConfigLoadResult.BackupFailed
                 or AppConfigStore.ConfigLoadResult.Ambiguous));
@@ -63,8 +62,8 @@ internal static class Startup
         }
         catch (Exception ex)
         {
-            // A stale settings.json from an older build can contain native options
-            // that the current libsidplayfp build rejects. Fall back to safe defaults
+            // A stale settings.json from an older build can contain options
+            // that the current player rejects. Fall back to safe defaults
             // instead of leaving the app unusable. If defaults apply successfully, do
             // not keep showing the old exception as the active status line.
             string originalError = ex.Message;

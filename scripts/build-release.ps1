@@ -25,8 +25,8 @@ function Invoke-Checked([string]$what) {
 }
 
 $root = Split-Path -Parent $PSScriptRoot
-# Both user interfaces, published into one folder: they share the core, the native
-# libraries and the ROM folder. Both are machine code (PublishAot) and need no .NET.
+# Both user interfaces, published into one folder: they share the core, the audio
+# device and the ROM folder. Both are machine code (PublishAot) and need no .NET.
 $projects = @(
     (Join-Path $root "src/SidMe.Tui/SidMe.Tui.csproj"),
     (Join-Path $root "src/SidMe.Gui/SidMe.Gui.csproj")
@@ -78,19 +78,13 @@ function Get-7ZipPath {
 
 # The publish copies native/out/windows, so this looks at what it copied.
 function Assert-NativePayload([string]$nativeOut) {
-    Assert-FileExists (Join-Path $nativeOut "sidfpbridge.dll") "sidfpbridge.dll was not copied. Build it first from MSYS2 UCRT64: ./scripts/build-native-msys2.sh"
+    Assert-FileExists (Join-Path $nativeOut "sidfpbridge.dll") "sidfpbridge.dll was not copied. Build it first with ./scripts/build-native-windows.ps1"
 
-    # The checks below can pass without these on a machine whose PATH reaches the
-    # MSYS2 bin folder, and the package would then fail everywhere else.
-    foreach ($required in @('libsidplayfp', 'libresidfp', 'libstdc++-6', 'libgcc_s_seh-1', 'libwinpthread-1')) {
-        if (-not (Get-ChildItem -Path $nativeOut -Filter "$required*.dll" -ErrorAction SilentlyContinue)) {
-            throw "$required DLL is missing from the package. Run ./scripts/build-native-msys2.sh from MSYS2 UCRT64."
-        }
+    $unexpected = Get-ChildItem -LiteralPath $nativeOut -File | Where-Object Name -ne 'sidfpbridge.dll'
+    if ($unexpected) {
+        throw "Unexpected files in native/ ($($unexpected.Name -join ', ')). Publish into a clean folder."
     }
 
-    # The managed and native sides share structs passed by raw pointer and the
-    # startup handshake rejects a mismatch, so shipping a bridge older than its
-    # sources produces an app that aborts on the downloader's machine.
     $bridgeBuilt = (Get-Item (Join-Path $nativeOut "sidfpbridge.dll")).LastWriteTime
     # Every file counts, not a list of extensions: sources, headers, CMakeLists.txt
     # and the linker export lists all change what gets built, and CMakeLists.txt
@@ -102,14 +96,11 @@ function Assert-NativePayload([string]$nativeOut) {
         Select-Object -First 1
 
     if ($newestSource -and $newestSource.LastWriteTime -gt $bridgeBuilt) {
-        throw "The native bridge is older than its sources ($($newestSource.Name) changed $($newestSource.LastWriteTime)).`nRebuild it from MSYS2 UCRT64: ./scripts/build-native-msys2.sh"
+        throw "The native bridge is older than its sources ($($newestSource.Name) changed $($newestSource.LastWriteTime)).`nRebuild it with ./scripts/build-native-windows.ps1"
     }
 }
 
-# Packaging for Linux or macOS has to happen on those platforms: the shared
-# libraries are a mix of real files and version symlinks that Windows cannot copy
-# faithfully, the executable bit has to survive, and the bridge links against the
-# local audio stack. Refuse before publishing anything.
+# NativeAOT and the audio device target the host platform.
 if (-not $Runtime.StartsWith("win-")) {
     throw "Runtime '$Runtime' is not packaged from Windows. Run scripts/build-release-unix.sh on the target platform."
 }
@@ -178,9 +169,10 @@ ROMs:
 HVSC:
   D in the app downloads the collection or updates it, H chooses the folder of one you have.
 
-Native libraries:
-  The native/ folder contains sidfpbridge plus libsidplayfp/libresidfp runtime libraries.
-  Keep it beside the executables.
+Audio
+  The native/ folder holds only the miniaudio playback device. Keep it beside
+  the executables. SidPlayFpNet runs inside each program. Its source and notices
+  are in third-party/SidPlayFpNet.
 
 License:
   GPL-2.0-or-later, see LICENSE. Source: https://github.com/mburgst/SidMe
@@ -188,11 +180,10 @@ License:
 
 Set-Content -Path (Join-Path $publishDir "README_RELEASE.txt") -Value $releaseNotes -Encoding UTF8
 
-# Prove the shipped bridge and the managed build still agree before packaging.
-# This is exactly the failure the ABI handshake turns into a startup abort.
+# Run the checks against the packaged audio device.
 $checks = Join-Path $root "tests/SidMe.Checks/SidMe.Checks.csproj"
 if (Test-Path $checks -PathType Leaf) {
-    Write-Host "Running interop checks against the release bridge..."
+    Write-Host "Running checks against the packaged audio device..."
 
     & dotnet build $checks -c $configuration
     Invoke-Checked 'dotnet build (checks)'
@@ -229,12 +220,12 @@ if (Test-Path $checks -PathType Leaf) {
         $PSNativeCommandUseErrorActionPreference = $true
     }
     if ($checksExit -ne 0) {
-        throw "Interop checks failed with exit code $checksExit. The release was not packaged."
+        throw "Checks failed with exit code $checksExit. The release was not packaged."
     }
 }
 
 # The checks run the same code, but not the shipped programs. So let the player
-# itself play a tune: it notes it in library.json once the bridge has taken it.
+# itself play a tune: it notes it in library.json once playback begins.
 Write-Host "Starting the packaged player..."
 $trial = Join-Path ([IO.Path]::GetTempPath()) "sidme-trial-$PID"
 New-Item -ItemType Directory -Force $trial | Out-Null
@@ -245,7 +236,7 @@ foreach ($at in $fields.Keys) { $tune[$at] = $fields[$at] }
 $savedConfig = $env:SIDFP_CONFIG_DIR
 $env:SIDFP_CONFIG_DIR = $trial
 try {
-    $player = Start-Process (Join-Path $publishDir "SidMe.Gui.exe") "`"$(Join-Path $trial 'trial.sid')`"" -PassThru
+    $player = Start-Process (Join-Path $publishDir "SidMe.Gui.exe") "`"$(Join-Path $trial 'trial.sid')`"" -WindowStyle Hidden -PassThru
     $played = $false
     for ($i = 0; $i -lt 120 -and -not $played -and -not $player.HasExited; $i++) {
         Start-Sleep -Milliseconds 500

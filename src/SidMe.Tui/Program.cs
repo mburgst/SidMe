@@ -25,13 +25,8 @@ if (Console.IsOutputRedirected || Console.IsInputRedirected)
 // Restore the terminal on Ctrl+C. Without this the cursor stays hidden and the
 // code page stays at 65001 in the shell the user goes back to.
 //
-// The process ends as soon as the handler returns, without unwinding the main
-// thread's using block, and .NET runs no finalizers on the way out, so the native
-// player is released here. Its destructor stops the device and cancels a running
-// render; a WAV export in progress then deletes its partial file instead of
-// leaving one whose header claims the full length. SidPlayer.Dispose is safe from
-// any thread, and a native call still running on the main thread holds the handle
-// until it returns.
+// Dispose the player before the process exits so the device stops and any
+// running WAV export removes its partial file.
 System.Text.Encoding originalOutputEncoding = Console.OutputEncoding;
 PlayerSession? activeSession = null;
 Console.CancelKeyPress += (_, e) =>
@@ -58,7 +53,7 @@ catch (Exception ex)
     ConsoleTheme.WriteError("Fatal startup error:");
     Console.WriteLine(ex.Message);
     Console.WriteLine();
-    Console.WriteLine("Most common cause: the native sidfpbridge library or libsidplayfp/libresidfp runtime DLLs are not beside the .NET executable.");
+    Console.WriteLine("Check that the native folder beside the executable contains the SidMe miniaudio device library (sidfpbridge).");
     return 1;
 }
 

@@ -10,14 +10,17 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <!-- The two user interfaces, and the check runner, which drives the interop
-         layer directly to prove the managed and native structs still agree. -->
+    <!-- The two user interfaces and the integration checks. -->
     <InternalsVisibleTo Include="SidMe.Tui" />
     <InternalsVisibleTo Include="SidMe.Gui" />
     <InternalsVisibleTo Include="SidMe.Checks" />
   </ItemGroup>
 
   <ItemGroup>
+    <PackageReference Include="SidPlayFpNet.SidPlayFp" Version="[$(SidPlayFpNetVersion)]" />
+    <PackageReference Include="SharpCompress" Version="0.50.12" />
+    <Content Include="..\..\third-party\SharpCompress.txt" Link="licenses\SharpCompress.txt"
+             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <!-- D-Bus, for the media keys on Linux. The version Avalonia brings too. -->
     <PackageReference Include="Tmds.DBus.Protocol" Version="0.94.1" />
   </ItemGroup>

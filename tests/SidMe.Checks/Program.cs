@@ -1,12 +1,11 @@
 using SidMe.Checks.Harness;
 using SidMe.Checks.Sections;
 using SidMe.Config;
-using SidMe.Interop;
 
 // Console check runner for the parts of this project that break silently: the
-// managed/native struct agreement, the builder lifetime across an engine switch,
+// managed SID engine, the builder lifetime across an engine switch,
 // settings clamping, old-config migration, the PCM cache render, the HVSC lookup.
-// Run it after building the native bridge:
+// Run it after building the miniaudio device library:
 //
 //   dotnet run --project tests/SidMe.Checks -- [tune.sid] [options]
 //
@@ -68,40 +67,41 @@ AppDomain.CurrentDomain.ProcessExit += (_, _) =>
 };
 env.Describe();
 
-// Nothing below works against a mismatched bridge, and the resulting stack trace
-// buries the one line that says what to do about it.
-try
+// The independent engine checks can run on a machine without miniaudio.
+if (!string.Equals(only, "SidPlayFpNet", StringComparison.OrdinalIgnoreCase))
 {
-    using var probe = new SidMe.SidPlayer(env.Roms);
-
-    // miniaudio's null backend plays silently in real time when there is no audio
-    // device at all, so timing checks against it say nothing about audio.
-    if (probe.AudioBackend == "Null" && env.RealtimeAudio)
+    try
     {
-        env = env with { RealtimeAudio = false };
-        Console.WriteLine("Audio: no audio device (miniaudio's null backend), timing checks skipped");
+        using var probe = new SidMe.SidPlayer(env.Roms);
+
+        // miniaudio's null backend plays silently in real time when there is no audio
+        // device at all, so timing checks against it say nothing about audio.
+        if (probe.AudioBackend == "Null" && env.RealtimeAudio)
+        {
+            env = env with { RealtimeAudio = false };
+            Console.WriteLine("Audio: no audio device (miniaudio's null backend), timing checks skipped");
+        }
     }
-}
-// DllNotFoundException when the bridge is absent from this project's output,
-// EntryPointNotFound when it predates an export, InvalidOperationException for a
-// version or struct-size mismatch. All three mean the same thing to the reader.
-catch (Exception ex) when (ex is InvalidOperationException or DllNotFoundException or EntryPointNotFoundException)
-{
-    Console.WriteLine();
-    Console.ForegroundColor = ConsoleColor.Red;
-    Console.WriteLine("Cannot create a player: " + ex.Message);
-    Console.ResetColor();
-    Console.WriteLine("Build the native bridge FIRST, then the managed app:");
-    Console.WriteLine("  ./scripts/build-native-unix.sh      (or build-native-msys2.sh on Windows)");
-    Console.WriteLine($"  dotnet build {Path.Combine("tests", "SidMe.Checks")}");
-    Console.WriteLine("The bridge is copied into this project's output by a post-build step, so");
-    Console.WriteLine("building the checks before the bridge exists leaves nothing to load.");
-    return 2;
+    catch (Exception ex) when (ex is InvalidOperationException or DllNotFoundException or EntryPointNotFoundException)
+    {
+        Console.WriteLine();
+        Console.ForegroundColor = ConsoleColor.Red;
+        Console.WriteLine("Cannot create a player: " + ex.Message);
+        Console.ResetColor();
+        Console.WriteLine("Build the miniaudio device library FIRST, then the managed app:");
+        Console.WriteLine("  ./scripts/build-native-unix.sh      (or build-native-windows.ps1 on Windows)");
+        Console.WriteLine($"  dotnet build {Path.Combine("tests", "SidMe.Checks")}");
+        Console.WriteLine("The device library is copied into this project's output by a post-build step, so");
+        Console.WriteLine("building the checks before the library exists leaves nothing to load.");
+        return 2;
+    }
 }
 
 var runner = new CheckRunner(env, only);
 
-AbiChecks.Run(runner, env);
+PlayerIntegrationChecks.Run(runner, env);
+ManagedEngineChecks.Run(runner, env);
+PcmSamplesChecks.Run(runner, env);
 SettingsChecks.RunSettings(runner, env);
 SettingsChecks.RunEmulationEngineSwitching(runner, env);
 SettingsChecks.RunSettingsModel(runner, env);
@@ -136,7 +136,7 @@ static int Usage(string problem)
 {
     Console.Error.WriteLine(problem);
     Console.Error.WriteLine("usage: SidMe.Checks [tune.sid] [--only <section>] [--no-roms] [--synthetic-tune] [--no-realtime]");
-    // Not 2: that tells the reader to rebuild the native bridge, which a typo in
+    // Not 2: that tells the reader to rebuild the miniaudio device library, which a typo in
     // an option does not call for.
     return 3;
 }

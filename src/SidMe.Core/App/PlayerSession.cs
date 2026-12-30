@@ -253,11 +253,8 @@ internal sealed partial class PlayerSession : IDisposable
         }
         catch
         {
-            // SidPlayer refreshes its tune info either way. A file refused on the
-            // managed side (missing, unreadable, oversized) or one libsidplayfp
-            // cannot parse never reaches the tune that is loaded, so it keeps
-            // playing, render and all. Only a failure after the bridge had let go
-            // of it leaves no tune and no render. Describe whichever is true.
+            // A failed file read or parse preserves the current tune and any render.
+            // A failure during engine setup leaves no tune. Report the actual state.
             if (!Player.HasTune)
             {
                 ResetTransport();
@@ -714,7 +711,7 @@ internal sealed partial class PlayerSession : IDisposable
             return StoppedCacheMessage(stoppedCache);
 
         // Live playback never ends by itself. The render thread stops it only when
-        // libsidplayfp fails, for example on a tune that runs into an illegal
+        // SidPlayFpNet fails, for example on a tune that runs into an illegal
         // opcode, and it records why.
         string reason = Player.AudioDebug.LastError;
         string stopped = reason.Length > 0 ? $"Playback stopped: {reason}" : "Playback stopped unexpectedly.";

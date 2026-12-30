@@ -4,7 +4,6 @@ using SidMe.App;
 using SidMe.Checks.Harness;
 using SidMe.Config;
 using SidMe.Hvsc;
-using SidMe.Interop;
 using SidMe.Model;
 using SidMe.Text;
 using SidMe.Tui;

@@ -1,75 +1,85 @@
-using System.Runtime.CompilerServices;
-using System.Runtime.ExceptionServices;
-using System.Runtime.InteropServices;
-using SidMe.Interop;
+using SharpCompress.Archives;
+using SharpCompress.Archives.SevenZip;
+using SharpCompress.Readers;
 
 namespace SidMe.Hvsc;
 
-/// <summary>Reads .7z archives, through the bridge's decoder.</summary>
-internal static unsafe class SevenZip
+/// <summary>Sequential extraction keeps solid archives on one decoder per block.</summary>
+internal static class SevenZip
 {
-    /// <param name="path">The file's path in the archive, with forward slashes.</param>
-    /// <param name="data">Its contents, only valid during the call.</param>
+    /// <param name="path">The archive path with forward slashes.</param>
+    /// <param name="data">Valid only during the call. The next file reuses the buffer.</param>
     public delegate void FileFound(string path, ReadOnlySpan<byte> data);
 
-    private sealed class Job(FileFound file, Action<long> position, CancellationToken cancel)
-    {
-        public Exception? Failure { get; private set; }
-
-        public bool Hear(ushort* name, int nameLength, byte* data, ulong size)
-        {
-            // An exception must not cross the native frames below.
-            try
-            {
-                cancel.ThrowIfCancellationRequested();
-                if (name is null)
-                    position((long)size);
-                else
-                    file(new string((char*)name, 0, nameLength).Replace('\\', '/'), new ReadOnlySpan<byte>(data, checked((int)size)));
-                return true;
-            }
-            catch (Exception ex)
-            {
-                Failure = ex;
-                return false;
-            }
-        }
-    }
-
-    /// <summary>
-    /// Hands every file of the archive to <paramref name="file"/>. The decoder unpacks
-    /// a whole block before its first file, so <paramref name="position"/> hears how
-    /// far it has read. Whatever either throws ends the unpacking and is thrown again.
-    /// </summary>
     public static void Unpack(string archive, FileFound file, Action<long> position, CancellationToken cancel)
     {
-        var job = new Job(file, position, cancel);
-        GCHandle handle = GCHandle.Alloc(job);
-        int result;
+        bool notifying = false;
         try
         {
-            result = SidFpNative.Unpack7z(archive, &Hear, GCHandle.ToIntPtr(handle));
-        }
-        finally
-        {
-            handle.Free();
-        }
-
-        if (job.Failure is Exception failure)
-            ExceptionDispatchInfo.Throw(failure);
-        if (result != 0)
-        {
-            throw new InvalidDataException(result switch
+            cancel.ThrowIfCancellationRequested();
+            using var input = File.OpenRead(archive);
+            using var zip = SevenZipArchive.OpenArchive(input);
+            using var reader = zip.ExtractAllEntries();
+            using var content = new MemoryStream();
+            long last = 0;
+            while (reader.MoveToNextEntry())
             {
-                -1 => "The archive could not be read.",
-                -3 => "The archive is packed in a way SidMe cannot read.",
-                -4 => "There is not enough memory to unpack the archive.",
-                _ => "The archive is damaged.",
-            });
+                cancel.ThrowIfCancellationRequested();
+                var entry = reader.Entry;
+                if (entry.IsDirectory) continue;
+                if (entry.Key is not { Length: > 0 } key || entry.Size < 0 || entry.Size > Array.MaxLength
+                    || entry.IsEncrypted || entry.LinkTarget is not null)
+                    throw new InvalidDataException("The archive contains an unsupported entry.");
+
+                // Grow only in response to decoded data, never from an untrusted size field.
+                content.SetLength(0);
+                using (var stream = reader.OpenEntryStream())
+                {
+                    uint crc = uint.MaxValue;
+                    int count = 0;
+                    while (count < entry.Size)
+                    {
+                        cancel.ThrowIfCancellationRequested();
+                        int wanted = (int)Math.Min(entry.Size - count, 64 * 1024);
+                        content.SetLength(count + wanted);
+                        Span<byte> block = content.GetBuffer().AsSpan(count, wanted);
+                        stream.ReadExactly(block);
+                        foreach (byte value in block)
+                            crc = CrcTable[(byte)(crc ^ value)] ^ (crc >> 8);
+                        count += wanted;
+                        if (input.Position > last)
+                        {
+                            notifying = true;
+                            position(last = input.Position);
+                            notifying = false;
+                        }
+                    }
+                    if (stream.ReadByte() != -1 || (entry.Crc != 0 && (uint)entry.Crc != ~crc))
+                        throw new InvalidDataException("The archive is damaged.");
+                }
+                cancel.ThrowIfCancellationRequested();
+                notifying = true;
+                file(key.Replace('\\', '/'), content.GetBuffer().AsSpan(0, (int)entry.Size));
+                notifying = false;
+            }
+            cancel.ThrowIfCancellationRequested();
+            if (last < input.Length)
+            {
+                notifying = true;
+                position(input.Length);
+            }
+        }
+        catch (Exception ex) when (!notifying && ex is not (OperationCanceledException or InvalidDataException or OutOfMemoryException))
+        {
+            throw new InvalidDataException("The archive could not be read.", ex);
         }
     }
 
-    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    private static int Hear(IntPtr context, ushort* name, int nameLength, byte* data, ulong size) =>
-        ((Job)GCHandle.FromIntPtr(context).Target!).Hear(name, nameLength, data, size) ? 0 : 1;
+    private static readonly uint[] CrcTable = Enumerable.Range(0, 256).Select(i =>
+    {
+        uint crc = (uint)i;
+        for (int bit = 0; bit < 8; bit++)
+            crc = (crc >> 1) ^ ((crc & 1) == 0 ? 0u : 0xedb88320u);
+        return crc;
+    }).ToArray();
 }

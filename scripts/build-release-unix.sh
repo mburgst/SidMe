@@ -3,10 +3,8 @@ set -euo pipefail
 
 # Build a redistributable package on Linux or macOS.
 #
-# Packaging for these platforms has to happen ON them: the shared libraries are
-# a mix of real files and version symlinks, the executable bit has to survive,
-# and the native bridge links against the local audio stack. build-release.ps1
-# covers Windows only and points here for the rest.
+# NativeAOT and the audio device target the host platform. Use build-release.ps1
+# on Windows.
 #
 #   ./scripts/build-release-unix.sh [--include-roms] [--zip]
 #
@@ -45,9 +43,7 @@ if [ ! -f "$BRIDGE" ]; then
   exit 1
 fi
 
-# The managed and native sides share structs passed by raw pointer, and the
-# startup handshake rejects a mismatch, so never ship a bridge older than its
-# sources. Every file counts, not a list of extensions: sources, headers,
+# Never package an outdated audio device. Every file counts, not a list of extensions: sources, headers,
 # CMakeLists.txt and the linker export lists all change what gets built, and
 # CMakeLists.txt makes each of them a link dependency so a rebuild always clears
 # this. Hidden files (.DS_Store, editor swap files) do not count.
@@ -67,8 +63,8 @@ rm -rf "$PUBLISH_DIR" "$STAGE_DIR"
 mkdir -p "$PUBLISH_DIR" "$STAGE_DIR" "$RELEASE_DIR"
 
 echo "==== publishing $RUNTIME ===="
-# Both user interfaces, into one folder: they share the core, the native
-# libraries and the ROM folder. Both are machine code (PublishAot) and need no .NET.
+# Both user interfaces, into one folder: they share the core, the audio
+# device and the ROM folder. Both are machine code (PublishAot) and need no .NET.
 for app in SidMe.Tui SidMe.Gui; do
   dotnet publish "$ROOT_DIR/src/$app/$app.csproj" \
     -c Release -r "$RUNTIME" -o "$PUBLISH_DIR" \
@@ -80,9 +76,9 @@ rm -rf "$PUBLISH_DIR"/*.pdb "$PUBLISH_DIR"/*.dbg "$PUBLISH_DIR"/*.dSYM   # debug
 
 echo "==== native payload ===="
 NATIVE_OUT="$PUBLISH_DIR/native"
-for stem in libsidfpbridge libresidfp libsidplayfp; do
-  ls "$NATIVE_OUT/$stem".* >/dev/null 2>&1 || { echo "$stem is missing from the package. Run ./scripts/build-native-unix.sh, with SIDFP_PREFIX set to where the libraries are installed." >&2; exit 1; }
-done
+[ -f "$NATIVE_OUT/libsidfpbridge.$LIB_EXT" ] || { echo "The miniaudio device is missing." >&2; exit 1; }
+unexpected="$(find "$NATIVE_OUT" -type f ! -name "libsidfpbridge.$LIB_EXT" -print -quit)"
+[ -z "$unexpected" ] || { echo "Unexpected native file: $unexpected" >&2; exit 1; }
 
 # The checks below run on this machine, where an absolute RUNPATH in the bridge
 # would find the libraries whether or not the package holds them. Only $ORIGIN
@@ -127,20 +123,19 @@ ROMs:
 HVSC:
   D in the app downloads the collection or updates it, H chooses the folder of one you have.
 
-Native libraries:
-  The native/ folder holds sidfpbridge plus libsidplayfp and libresidfp. Keep it
-  beside the executables. The app loads them from there explicitly, so no
-  LD_LIBRARY_PATH or DYLD_LIBRARY_PATH is needed.
+Audio
+  The native/ folder holds only the miniaudio playback device. Keep it beside
+  the executables. SidPlayFpNet runs inside each program. Its source and notices
+  are in third-party/SidPlayFpNet.
 
 License:
   GPL-2.0-or-later, see LICENSE. Source: https://github.com/mburgst/SidMe
 NOTES
 
-# Prove the shipped bridge and the managed build agree before packaging. This is
-# exactly the failure the ABI handshake turns into a startup abort.
+# Run the checks against the packaged audio device.
 CHECKS="$ROOT_DIR/tests/SidMe.Checks/SidMe.Checks.csproj"
 if [ -f "$CHECKS" ]; then
-  echo "==== interop checks against the release bridge ===="
+  echo "==== checks against the packaged audio device ===="
   # Quiet, not silenced: under set -e a failing build used to stop the script
   # with no compiler error shown.
   dotnet build "$CHECKS" -c Release -v quiet -nologo
@@ -156,13 +151,13 @@ if [ -f "$CHECKS" ]; then
   checks_exit=$?
   set -e
   if [ "$checks_exit" != 0 ]; then
-    echo "Interop checks failed with exit code $checks_exit. Nothing was packaged." >&2
+    echo "Checks failed with exit code $checks_exit. Nothing was packaged." >&2
     exit 1
   fi
 fi
 
 # The checks run the same code, but not the shipped programs. So let the player
-# itself play a tune: it notes it in library.json once the bridge has taken it.
+# itself play a tune: it notes it in library.json once playback begins.
 DISPLAY_RUN=()
 if [ "$LIB_EXT" = so ] && [ -z "${DISPLAY:-}" ]; then
   if command -v xvfb-run >/dev/null; then DISPLAY_RUN=(xvfb-run -a); else DISPLAY_RUN=(none); fi

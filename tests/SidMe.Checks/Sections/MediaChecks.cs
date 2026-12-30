@@ -1,7 +1,6 @@
 using SidMe.App;
 using SidMe.Checks.Harness;
 using SidMe.Config;
-using SidMe.Interop;
 using SidMe.Media;
 
 namespace SidMe.Checks.Sections;

@@ -2,3 +2,5 @@
 # LF everywhere: WSL and MSYS2 build from the same working tree as Windows.
 *.png binary
 *.ico binary
+*.zip binary
+*.nupkg binary

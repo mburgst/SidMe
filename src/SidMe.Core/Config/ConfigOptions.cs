@@ -83,7 +83,7 @@ internal static class ConfigOptions
             (s, d) => s with { SamplingMethod = Wrap(s.SamplingMethod + d, SettingsLabels.SamplingMethods.Length) },
             OptionScope.IgnoredBySidLite),
         new("Power-on delay",
-            s => s.PowerOnDelay < 0 ? "libsidplayfp default/random" : $"{s.PowerOnDelay} cycles / ${s.PowerOnDelay:X4}",
+            s => s.PowerOnDelay < 0 ? "Random per file" : $"{s.PowerOnDelay} cycles / ${s.PowerOnDelay:X4}",
             (s, d) => s with { PowerOnDelay = StepPowerOnDelay(s.PowerOnDelay, d) }),
         // A tune that declares its own second or third base overrides these, so the
         // effect is only visible on tunes that do not.

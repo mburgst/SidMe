@@ -11,9 +11,9 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 
-# Directory.Build.targets copies the bridge from here beside every executable.
+# Directory.Build.targets copies the audio library from here beside every executable.
 if (-not (Test-Path (Join-Path $root 'native/out/windows/sidfpbridge.dll'))) {
-    throw "No native bridge in native/out/windows. Run ./scripts/build-native-msys2.sh from MSYS2 UCRT64 first."
+    throw "Missing miniaudio device library. Run ./scripts/build-native-windows.ps1 first."
 }
 
 if ($Clean) {

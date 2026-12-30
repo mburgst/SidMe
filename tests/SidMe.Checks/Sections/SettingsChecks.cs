@@ -4,14 +4,13 @@ using SidMe.App;
 using SidMe.Checks.Harness;
 using SidMe.Config;
 using SidMe.Hvsc;
-using SidMe.Interop;
 using SidMe.Model;
 using SidMe.Text;
 using SidMe.Tui;
 
 namespace SidMe.Checks.Sections;
 
-/// <summary>Settings: what the bridge accepts, the engine switch, and the managed model.</summary>
+/// <summary>Settings accepted by the player, the engine switch, and the managed model.</summary>
 internal static class SettingsChecks
 {
     public static void RunSettings(CheckRunner r, TestEnv env)
@@ -23,11 +22,8 @@ internal static class SettingsChecks
         {
             player.LoadSidFile(env.TunePath);
 
-            r.Check("a fresh bridge's defaults are the app's defaults, field for field", () =>
+            r.Check("a fresh player's defaults are the app's defaults, field for field", () =>
             {
-                // The bridge's defaultSettings and the managed initializers are written
-                // twice, in two languages; a setting added to one only would start out
-                // different in a settings.json than in a fresh bridge.
                 SidPlaybackSettings native = player.Settings;
                 var managed = new SidPlaybackSettings();
                 foreach (var property in typeof(SidPlaybackSettings).GetProperties())
@@ -38,11 +34,8 @@ internal static class SettingsChecks
                 return native == managed && native.DacLeakage == 1.0 && native.NoiseLevel == 5;
             }, "the two compare equal, with ReSIDfpBuilder's DAC leakage 1.0 and libresidfp's noise level 5 among them");
 
-            r.Check("every option the config screen can change reaches the bridge and comes back", () =>
+            r.Check("every option the config screen can change reaches the player and comes back", () =>
             {
-                // The round trip used to cover 6 of the 20 fields: a mapping lost in
-                // ToNative or FromNative for any other, the engine or the SID model say,
-                // passed. One step of every row, compared as a whole record.
                 using var bare = new SidPlayer(env.Roms);
                 var defaults = new SidPlaybackSettings();
                 bool ok = true;
@@ -59,14 +52,12 @@ internal static class SettingsChecks
                     }
                 }
                 return ok;
-            }, "for every row, the settings read back from the bridge equal the ones applied");
+            }, "for every row, the settings read back from the player equal the ones applied");
 
-            r.Check("the bridge clamps what it is given itself", () =>
+            r.Check("the player clamps values passed directly", () =>
             {
-                // The app normalises before it hands anything over, so the bridge's own
-                // clamps were never reached by a check; emptying them passed.
                 using var bare = new SidPlayer(env.Roms);
-                NativeSidSettings raw = new SidPlaybackSettings().ToNative();
+                SidPlaybackSettings raw = new();
                 raw.NoiseLevel = -3;
                 raw.Caps6581 = 9;
                 raw.CombinedWaveformsStrength = -3;
@@ -74,14 +65,12 @@ internal static class SettingsChecks
                 raw.PowerOnDelay = 99999;
                 raw.EmulationEngine = 5;
                 raw.DefaultC64Model = 12;
-                if (SidFpNative.sidfp_set_settings(bare.NativeHandle, in raw) < 0
-                    || SidFpNative.sidfp_get_settings(bare.NativeHandle, out NativeSidSettings back) < 0)
-                    return false;
+                bare.ApplySettings(raw);
+                var back = bare.Settings;
 
                 raw.NoiseLevel = 42;
-                if (SidFpNative.sidfp_set_settings(bare.NativeHandle, in raw) < 0
-                    || SidFpNative.sidfp_get_settings(bare.NativeHandle, out NativeSidSettings high) < 0)
-                    return false;
+                bare.ApplySettings(raw);
+                var high = bare.Settings;
 
                 Console.WriteLine($"          noise {back.NoiseLevel} and {high.NoiseLevel}, caps {back.Caps6581}, waveforms {back.CombinedWaveformsStrength}, leakage {back.DacLeakage}, delay {back.PowerOnDelay}, engine {back.EmulationEngine}, C64 {back.DefaultC64Model}");
                 return back.NoiseLevel == 0 && high.NoiseLevel == 8 && back.Caps6581 == 2 && back.CombinedWaveformsStrength == 0
@@ -89,7 +78,7 @@ internal static class SettingsChecks
                     && back.EmulationEngine == 1 && back.DefaultC64Model == 4;
             }, "noise -3 and 42 come back as 0 and 8, and every other out-of-range value at its nearest bound");
 
-            r.Check("settings round-trip through the native bridge unchanged", () =>
+            r.Check("settings round-trip through the player unchanged", () =>
             {
                 SidPlaybackSettings s = player.Settings;
                 s.DacLeakage = 0.35;

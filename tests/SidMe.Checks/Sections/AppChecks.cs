@@ -5,7 +5,6 @@ using SidMe.App;
 using SidMe.Checks.Harness;
 using SidMe.Config;
 using SidMe.Hvsc;
-using SidMe.Interop;
 using SidMe.Model;
 using SidMe.Players;
 using SidMe.Text;

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Verify that a built sidfpbridge exports exactly the functions declared with
-# SIDFP_API in native/sidfpbridge/include/sidfp_bridge.h, and nothing else.
+# SIDFP_API in native/sidfpbridge/include/sidfp_audio.h, and nothing else.
 #
 #   ./scripts/check-bridge-exports.sh path/to/sidfpbridge.dll|libsidfpbridge.so|.dylib
 #
@@ -12,7 +12,7 @@ set -euo pipefail
 
 LIB="${1:?usage: check-bridge-exports.sh <library>}"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-HEADER="$ROOT_DIR/native/sidfpbridge/include/sidfp_bridge.h"
+HEADER="$ROOT_DIR/native/sidfpbridge/include/sidfp_audio.h"
 
 expected="$(grep -oE '^SIDFP_API[^(]*\b(sidfp_[a-z0-9_]+)\(' "$HEADER" | grep -oE 'sidfp_[a-z0-9_]+' | sort -u)"
 
@@ -32,9 +32,9 @@ case "$LIB" in
 esac
 
 if [ "$expected" != "$actual" ]; then
-  echo "sidfpbridge export table does not match sidfp_bridge.h:" >&2
+  echo "sidfpbridge export table does not match sidfp_audio.h:" >&2
   diff <(echo "$expected") <(echo "$actual") | sed -n 's/^</  missing: /p; s/^>/  unexpected: /p' >&2
   exit 1
 fi
 
-echo "Exports OK: $(echo "$expected" | wc -l | tr -d ' ') functions, matching sidfp_bridge.h."
+echo "Exports OK: $(echo "$expected" | wc -l | tr -d ' ') functions, matching sidfp_audio.h."

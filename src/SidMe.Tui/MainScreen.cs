@@ -110,7 +110,7 @@ internal sealed class MainScreen
             _repaintedInFullUtc = now;
         }
 
-        Screen.Banner("SidMe - libsidplayfp + libresidfp + miniaudio");
+        Screen.Banner("SidMe - SidPlayFpNet + miniaudio");
         // Blank rows are written too, so a full repaint leaves nothing standing
         // that something else printed there.
         Screen.WriteAt(FileRow - 1, string.Empty, ConsoleColor.Gray);

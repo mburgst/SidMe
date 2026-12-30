@@ -3,7 +3,7 @@ using SidMe.Model;
 
 namespace SidMe.Tui;
 
-/// <summary>The libsidplayfp/ReSIDfp configuration screen.</summary>
+/// <summary>The SidPlayFpNet configuration screen.</summary>
 internal static class ConfigScreen
 {
     /// <param name="Compare">Hear them beside the settings in use, rather than apply them.</param>

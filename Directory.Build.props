@@ -2,7 +2,9 @@
   <!-- Shared by the app and the check runner, so the two cannot drift onto
        different frameworks or different strictness. -->
   <PropertyGroup>
-    <Version>1.5.9</Version>
+    <Version>1.6.0</Version>
+    <SidPlayFpNetVersion>0.1.0-alpha.10</SidPlayFpNetVersion>
+    <RestoreAdditionalProjectSources>$(MSBuildThisFileDirectory)third-party/SidPlayFpNet;$(RestoreAdditionalProjectSources)</RestoreAdditionalProjectSources>
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>

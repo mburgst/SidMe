@@ -19,7 +19,7 @@ internal sealed partial class GuiApp : Application
                 var player = new PlayerViewModel(session, status, error);
                 player.UseMediaKeys();
                 desktop.MainWindow = new MainWindow(player, Program.Start);
-                // Its destructor stops the device and ends a running render cleanly.
+                // Disposing the session stops the device and ends a running render cleanly.
                 desktop.Exit += (_, _) =>
                 {
                     player.LeaveMediaKeys();
@@ -28,7 +28,7 @@ internal sealed partial class GuiApp : Application
             }
             catch (Exception ex)
             {
-                // Almost always a missing or mismatched native bridge, which the
+                // Almost always a missing or mismatched audio library, which the
                 // message explains. There is no console to print it to.
                 desktop.MainWindow = new StartupErrorWindow(ex);
             }

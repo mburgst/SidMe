@@ -135,7 +135,7 @@ namespace sidfp::detail
         // device before every load, and that must not hide minutes of idling.
         std::chrono::steady_clock::time_point idleSince{};
 
-        AudioFormat format{48000, 2};
+        AudioFormat format{48000, 2, false};
         Callback callback = nullptr;
         void* user = nullptr;
 
@@ -178,7 +178,8 @@ namespace sidfp::detail
             releaseContext();
 
             ma_result result = MA_NO_BACKEND;
-            for (int candidate = 0; candidate <= static_cast<int>(ma_backend_null); ++candidate)
+            const int first = format.nullDevice ? static_cast<int>(ma_backend_null) : 0;
+            for (int candidate = first; candidate <= static_cast<int>(ma_backend_null); ++candidate)
             {
                 const auto backend = static_cast<ma_backend>(candidate);
                 if (backend == ma_backend_custom)
@@ -227,7 +228,7 @@ namespace sidfp::detail
             // was restarted, with the clock running as if all were well. Every
             // start from the stopped state tries the real backends again first.
             if (context.backend == ma_backend_null)
-                return true;
+                return !format.nullDevice;
 
             return context.backend == ma_backend_pulseaudio
                 && std::chrono::steady_clock::now() - idleSince >= PulseReopenAfterIdle;
@@ -321,18 +322,16 @@ namespace sidfp::detail
         device_->idleSince = std::chrono::steady_clock::now();
     }
 
-    bool AudioOutput::restart(const std::atomic<bool>& playing)
+    bool AudioOutput::restart()
     {
         std::lock_guard<std::mutex> guard(device_->lock);
-        if (!playing.load(std::memory_order_acquire)
-            || !device_->initialized || !ma_device_is_started(&device_->device))
+        if (!device_->initialized || !ma_device_is_started(&device_->device))
             return false;
 
         device_->close();
         if (device_->open() != MA_SUCCESS && device_->openOnAnyBackend() != MA_SUCCESS)
             return false;
-        ma_device_start(&device_->device);
-        return true;
+        return ma_device_start(&device_->device) == MA_SUCCESS;
     }
 
     void AudioOutput::uninit()

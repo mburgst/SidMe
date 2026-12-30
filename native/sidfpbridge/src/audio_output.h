@@ -3,14 +3,18 @@
 // A thin owner of one miniaudio playback device. It keeps miniaudio.h, all
 // 95,000 lines of it, out of every other translation unit.
 
-#include <atomic>
 #include <cstdint>
 #include <memory>
 
-#include "bridge_common.h"
-
 namespace sidfp::detail
 {
+    struct AudioFormat
+    {
+        int sampleRate;
+        int channels;
+        bool nullDevice;
+    };
+
     class AudioOutput
     {
     public:
@@ -38,9 +42,8 @@ namespace sidfp::detail
         void stop();
 
         /// Closes and reopens a device that is started but does not keep time, and
-        /// starts it again. Does nothing once playing is false: whoever cleared it
-        /// is about to stop the device, or has. True when the device was reopened.
-        bool restart(const std::atomic<bool>& playing);
+        /// starts it again. Does nothing when stopped.
+        bool restart();
 
         /// Releases the device and its context. Idempotent.
         void uninit();
