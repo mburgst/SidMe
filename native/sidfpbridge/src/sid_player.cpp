@@ -554,6 +554,10 @@ namespace sidfp::detail
             // Even while paused, keep the usable PCM source selected.
             if (preparedForReturn_ && liveExhausted_.load(std::memory_order_acquire))
                 return fail("Live preparation failed. Press S to reset the tune.", -32);
+            // A later failure can still have a playable tail. Once that
+            // tail has been consumed even a paused M must keep PCM selected.
+            if (liveExhausted_.load(std::memory_order_acquire) && pcmRing_.available() == 0)
+                return fail("Live playback stopped after an emulation error. Press S to start the tune again.", -32);
 
             // Finish any outstanding prefill before handing the device to
             // live. A failed prime leaves the cache playing. While paused,
@@ -644,18 +648,23 @@ namespace sidfp::detail
         // or a device that is still playing. A new draft may need time to
         // render to the same end before it can be selected.
         bool pausedEnd = false;
-        if (heard != 0 && heard == cached.target && !playing_.load(std::memory_order_acquire))
+        if (heard != 0 && (heard == cached.target || cached.failed) && !playing_.load(std::memory_order_acquire))
         {
             const auto* from = heardCache();
             if (from && from != &target)
             {
                 const auto source = from->extent();
-                if (heard == source.target)
+                if (heard == source.target && heard == cached.target)
                 {
                     if (source.growing || cached.growing)
                         return fail("Waiting for both mixes to reach the end.", -86);
                     pausedEnd = heard == source.samples && heard == cached.samples;
                 }
+                // Two emulations can halt on the same instruction. Their
+                // common playable prefix ends before the scheduled length.
+                // A cancelled or still growing mix is not a terminal failure.
+                else if (source.failed && cached.failed)
+                    pausedEnd = heard == source.samples && heard == cached.samples;
             }
         }
         if (!pausedEnd && (heard >= cached.samples || (cached.growing && heard + reserve > cached.samples)))

@@ -65,6 +65,31 @@ internal static class ConfigChecks
             return taken && AppConfigStore.LoadFrom(current).Config.Volume == 0.75f;
         }, "copied when there are no settings yet, never over existing ones, and the old file stays");
 
+        r.Check("a rescued settings file cannot cause a second import of the former profile", () =>
+        {
+            foreach (bool damagedLegacy in new[] { false, true })
+            {
+                string former = Path.Combine(env.Scratch, $"former-{damagedLegacy}.json");
+                string current = Path.Combine(env.Scratch, $"current-{damagedLegacy}.json");
+                const string broken = "{ \"Volume\": ";
+                File.WriteAllText(former, damagedLegacy ? broken : """{ "Volume": 0.6 }""");
+                if (!damagedLegacy)
+                    File.WriteAllText(current, broken);
+                AppConfigStore.ImportFormerSettings(former, current);
+                if (AppConfigStore.LoadFrom(current).Result != AppConfigStore.ConfigLoadResult.Corrupt)
+                    return false;
+                AppConfigStore.ImportFormerSettings(former, current);
+                if (AppConfigStore.LoadFrom(current).Result != AppConfigStore.ConfigLoadResult.Missing
+                    || File.ReadAllText(current + ".bad") != broken)
+                    return false;
+                AppConfigStore.SaveTo(current, new() { Volume = 0.8f });
+                AppConfigStore.ImportFormerSettings(former, current);
+                if (AppConfigStore.LoadFrom(current).Config.Volume != 0.8f)
+                    return false;
+            }
+            return true;
+        });
+
         r.Check("a settings.json from before the three-way 6581 caps keeps the old 2200pF choice", () =>
         {
             // EnableOld6581Caps was an on/off switch until libsidplayfp 3.2 added the

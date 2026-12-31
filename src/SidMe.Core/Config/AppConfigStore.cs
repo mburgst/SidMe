@@ -16,6 +16,10 @@ public sealed class AppConfiguration
     internal bool ComparedSelected { get; set; }
     // Choosing the same song again can be newer than the other player's last save.
     internal bool ResumeSelected { get; set; }
+    // Clearing an already empty view is still a deliberate action. A
+    // refresh of the current folder must leave a newer choice alone.
+    internal bool ClearCollectionRequested { get; set; }
+    internal bool CollectionDiffersOnDisk { get; set; }
 
     public SidPlaybackSettings Playback { get; set; } = new();
 
@@ -260,11 +264,14 @@ public static partial class AppConfigStore
     {
         try
         {
-            if (File.Exists(path) || !File.Exists(formerPath))
+            if (File.Exists(path) || File.Exists(path + ".bad") || !File.Exists(formerPath))
                 return;
 
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            File.Copy(formerPath, path);
+            // A rescue can move settings.json to .bad between starts, or
+            // while a second instance is checking whether to import it.
+            using var guard = LockSettings(path);
+            if (!File.Exists(path) && !File.Exists(path + ".bad"))
+                File.Copy(formerPath, path);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -428,10 +435,14 @@ public static partial class AppConfigStore
                 ambiguous ? "Duplicate keys in settings.json." : "Missing settings.");
             if (configuration.SavedValues is { } before)
             {
-                if (!configuration.ComparedSelected && !configuration.ResumeSelected && JsonNode.DeepEquals(before, local)
+                if (!configuration.ComparedSelected && !configuration.ResumeSelected && !configuration.ClearCollectionRequested
+                    && JsonNode.DeepEquals(before, local)
                     && !HasDuplicateAddress(disk.Playback) && !HasDuplicateAddress(disk.Compared)
                     && !MissingCollection(disk.PlayOrder, disk.HvscRootFolder))
+                {
+                    configuration.CollectionDiffersOnDisk = disk.HvscRootFolder != configuration.HvscRootFolder;
                     return;
+                }
 
                 // Patch only fields this player changed. Keep unknown settings and
                 // the other player's latest changes, even inside Playback.
@@ -440,6 +451,12 @@ public static partial class AppConfigStore
                 // otherwise clearing SID 2 could bring SID 3 back on restart.
                 write = RemoveDuplicates(result);
                 write |= MergeChanges(result, before, local, configuration.ComparedSelected, configuration.ResumeSelected, detached);
+                if (configuration.ClearCollectionRequested && configuration.HvscRootFolder is null
+                    && (!result.TryGetPropertyValue(nameof(AppConfiguration.HvscRootFolder), out var savedRoot) || savedRoot is not null))
+                {
+                    result[nameof(AppConfiguration.HvscRootFolder)] = null;
+                    write = true;
+                }
                 write |= RemoveDuplicates(result);
             }
         }
@@ -449,10 +466,10 @@ public static partial class AppConfigStore
             throw new IOException("settings.json is no longer valid. The existing file was left untouched.", ex);
         }
 
+        string? root = result.TryGetPropertyValue(nameof(AppConfiguration.HvscRootFolder), out var node)
+            ? node?.GetValue<string>() : DefaultHvscRootFolder;
         if (result[nameof(AppConfiguration.PlayOrder)]?.GetValue<string>() == PlayOrders.ShuffleHvsc)
         {
-            string? root = result.TryGetPropertyValue(nameof(AppConfiguration.HvscRootFolder), out var node)
-                ? node?.GetValue<string>() : DefaultHvscRootFolder;
             if (MissingCollection(PlayOrders.ShuffleHvsc, root))
             {
                 result[nameof(AppConfiguration.PlayOrder)] = PlayOrders.Folder;
@@ -474,6 +491,8 @@ public static partial class AppConfigStore
         configuration.SavedValues = local;
         configuration.ComparedSelected = false;
         configuration.ResumeSelected = false;
+        configuration.ClearCollectionRequested = false;
+        configuration.CollectionDiffersOnDisk = root != configuration.HvscRootFolder;
     }
 
     internal static string? SongLengthsForShuffle(string? folder) =>

@@ -139,7 +139,7 @@ public static class SongLengthDatabase
     /// from libsidplayfp still matches then. A failure here used to be reported as
     /// the database being unreadable, or, for the FIPS case, broke every load.
     /// </summary>
-    private static string? TryComputeFullFileMd5(string path, ReadOnlyMemory<byte>? loadedData)
+    internal static string? TryComputeFullFileMd5(string path, ReadOnlyMemory<byte>? loadedData)
     {
         try
         {
@@ -164,7 +164,7 @@ public static class SongLengthDatabase
                 ArrayPool<byte>.Shared.Return(rented);
             }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException or PlatformNotSupportedException or InvalidDataException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException or PlatformNotSupportedException or InvalidDataException or ArgumentException)
         {
             return null;
         }

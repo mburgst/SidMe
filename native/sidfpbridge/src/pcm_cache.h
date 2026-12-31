@@ -98,7 +98,7 @@ namespace sidfp::detail
 
         /// Select the frame at sample only if it can be played. Recheck
         /// at the actual device boundary before committing either gain.
-        /// A paused comparison may also select the exact end of a complete mix.
+        /// A paused comparison may also select a shared final cursor.
         bool takeOverAt(uint64_t sample, float level, bool pausedEnd);
 
         /// How many samples have been rendered so far, how many the render is
@@ -113,6 +113,7 @@ namespace sidfp::detail
             size_t loudnessSteps;
             uint64_t generation;
             bool releasedSolo;
+            bool failed;
         };
         Extent extent() const;
 

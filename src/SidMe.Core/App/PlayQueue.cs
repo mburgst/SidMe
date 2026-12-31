@@ -209,7 +209,7 @@ internal sealed class PlayQueue(AppConfiguration config)
         if (HvscDatabaseLocator.NormalizeExistingDirectory(config.HvscRootFolder) is not string root
             || HvscCollection.ConfiguredDatabases(root).SongLengthsPath is not string songLengths)
             yield break;
-        HvscPathList list = HvscDatabaseIndex.GetPathList(songLengths);
+        HvscPathList list = HvscDatabaseIndex.CurrentPaths(songLengths);
         if (list.Count == 0)
             yield break;
 

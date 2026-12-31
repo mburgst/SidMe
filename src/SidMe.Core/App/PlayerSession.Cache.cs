@@ -90,7 +90,8 @@ internal sealed partial class PlayerSession
     // pause must still be able to withdraw the request to carry on.
     public bool PlaybackRequested => Player.IsPlaying || WaitingForExtension;
     private bool WaitingForExtension => _wasPlaying && AtExtensionBoundary;
-    private bool AtExtensionBoundary => _resizeAfterExport && HasTune
+    private bool AtExtensionBoundary => _resizeAfterExport && AtShorterCacheEnd;
+    private bool AtShorterCacheEnd => HasTune
         && Player.CacheInfo is { PlayingFromCache: true } cache
         && cache.Position == cache.Total && cache.Total < CacheFiles.TargetLength(Hvsc, Player.CurrentInfo);
 
@@ -98,6 +99,16 @@ internal sealed partial class PlayerSession
     // external SID. Let an existing WAV finish against its original length.
     private void RefreshRenderLength(bool held = false)
     {
+        // Poll may already have handed playback to auto-advance while
+        // waiting for the WAV. The new duration moves the end forward.
+        // Carry that request into the extension, even if the export just
+        // finished. Pause and Stop both withdraw the pending advance.
+        if (_advancePending && AutoAdvance && AtShorterCacheEnd)
+        {
+            _advancePending = false;
+            _wasPlaying = true;
+            _resizeAfterExport = true;
+        }
         if (ExportInProgress is not null)
         {
             _resizeAfterExport = true;
@@ -190,7 +201,16 @@ internal sealed partial class PlayerSession
             return $"Playback source: live SID emulation, resuming at {TimeFormat.Position(Player.CurrentTime, CurrentSongLength)}.";
         }
 
-        if (RestartIdlePrerender(cache, needed: null) is string restarted)
+        // A failed emulation may still have a playable prefix. Repeating M
+        // at its end must not relaunch the same failing job on every press.
+        if (cache is { Rendering: false, Complete: false, LastResult: < 0 })
+        {
+            if (cache.RenderedSamples == 0)
+                return $"No PCM audio was rendered. {cache.LastError}";
+            if (Player.CurrentTime >= cache.Rendered)
+                return $"PCM rendering stopped at {TimeFormat.Duration(cache.Rendered)}. Seek back to play the rendered part.";
+        }
+        else if (RestartIdlePrerender(cache, needed: null) is string restarted)
             return restarted + " M works in a moment.";
 
         // Enabled goes true the moment rendering starts, but the cache is empty
@@ -282,13 +302,18 @@ internal sealed partial class PlayerSession
         RenderChanged();
         if (held)
             SyncPlaybackState();
-        if (Player.CacheInfo.Complete)
+        AudioCacheInfo cache = Player.CacheInfo;
+        if (cache.Complete)
             return "PCM cache ready. The export has stopped.";
+        if (held && cache.Position == cache.Total)
+            return _advancePending && AutoAdvance
+                ? "WAV export cancelled. Moving on at the end of the song."
+                : "PCM cache render cancelled at the end. Space renders the new mix and plays it from the start.";
         if (held)
             return "PCM cache render cancelled. Paused at the same position. Space renders the new mix and resumes here.";
         if (Player.CompareInfo.HeardOther)
             return "A's render was cancelled. B stays selected. Switch to A or press K to render A again.";
-        if (Player.CacheInfo.PlayingFromCache)
+        if (cache.PlayingFromCache)
             return "PCM cache render cancelled. Seek past the rendered part or press K to render it again.";
         return "PCM cache render cancelled. ←/→ or M render it again.";
     }

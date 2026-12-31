@@ -366,15 +366,32 @@ public static class FileBrowser
     {
         private CancellationTokenSource? _cancel;
         private ConcurrentDictionary<string, TuneDetails> _known = new();
+        // Playback runs on the dialog thread. Keep verified rows separate
+        // from the folder reader, whose late batches may still be arriving.
+        private readonly Dictionary<string, TuneDetails> _verified = new();
+        private string? _playing;
+        private HvscTuneMetadata? _metadata;
         private int _version;
         private int _generation;
 
         public int Version => Volatile.Read(ref _version);
         public bool CollectionChanged => session is not null && session.HvscGeneration != _generation;
-        public TuneDetails? For(string file) => _known.GetValueOrDefault(file);
+        public TuneDetails? For(string file)
+        {
+            TuneDetails? row = _verified.GetValueOrDefault(file) ?? _known.GetValueOrDefault(file);
+            if (session?.CurrentFile is not string current || row is null ||
+                (_playing == file && ReferenceEquals(_metadata, session.Hvsc)) || !IsPlaying(file, current))
+                return row;
+            _playing = file;
+            _metadata = session.Hvsc;
+            return _verified[file] = session.PlayingDetails(row);
+        }
 
         public void Start(string[] files)
         {
+            _verified.Clear();
+            _playing = null;
+            _metadata = null;
             _generation = session?.HvscGeneration ?? 0;
             _cancel?.Cancel();
             _cancel?.Dispose();
@@ -430,6 +447,8 @@ public static class FileBrowser
             : name + credits + new string(' ', room - TextColumns.Width(credits) + 2) + facts;
     }
 
+    internal static bool IsPlaying(string file, string? playing) => playing is not null && Paths.SameFile(file, playing);
+
     internal static void Draw(BrowseMode mode, string title, string current, List<Entry> entries, int selected, int scroll, int pageRows, string? filterLine,
         Func<string, TuneDetails?>? details = null, string? playing = null)
     {
@@ -457,7 +476,7 @@ public static class FileBrowser
             // always drawn it; on a light terminal theme the bar is what keeps the
             // yellow and gray entries readable.
             Screen.WriteAt(row++, line,
-                isSelected ? ConsoleColor.Black : entry.Kind == EntryKind.Sid && entry.Path == playing ? ConsoleColor.Green : Colour(entry.Kind),
+                isSelected ? ConsoleColor.Black : entry.Kind == EntryKind.Sid && IsPlaying(entry.Path, playing) ? ConsoleColor.Green : Colour(entry.Kind),
                 background: isSelected ? ConsoleColor.White : ConsoleColor.Black);
         }
 

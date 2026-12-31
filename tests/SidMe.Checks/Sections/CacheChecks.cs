@@ -313,6 +313,51 @@ internal static class CacheChecks
             return player.IsPlaying && SpinWait.SpinUntil(() => player.CurrentTime > TimeSpan.Zero, TimeSpan.FromSeconds(5));
         }, "no stale samples on direct retry, preserve PCM on M, a new mask reinitializes the engine and a healthy tune plays");
 
+        r.Check("M keeps usable PCM after a later live failure has exhausted its tail", () =>
+        {
+            string path = Path.Combine(env.Scratch, "jam-after-start.sid");
+            byte[] sid = Fixtures.JamPsid();
+            sid[0x7c + 8] = 120; // about 2.4 s, well after the initial live reserve
+            File.WriteAllBytes(path, sid);
+            using var session = new PlayerSession(new SidPlayer(env.Roms),
+                new AppConfiguration { AutoAdvance = false, Volume = 0, HvscRootFolder = null }, env.Roms);
+            var player = session.Player;
+            session.Reopen(path, 1);
+            var prefix = Fixtures.WaitWhileRendering(player, TimeSpan.FromSeconds(30));
+            if (prefix.LastResult >= 0 || prefix.Rendered < TimeSpan.FromSeconds(1))
+                return false;
+            session.TogglePlay();
+            if (!SpinWait.SpinUntil(() => !player.IsPlaying, TimeSpan.FromSeconds(15))
+                || player.AudioDebug.QueueSamples != 0 || player.CurrentTime != prefix.Rendered)
+                return false;
+            try { session.Poll(); return false; }
+            catch (InvalidOperationException ex) when (ex.Message.Contains("Playback stopped", StringComparison.Ordinal)) { }
+
+            long generation = session.RenderGeneration;
+            for (int attempt = 0; attempt < 2; attempt++)
+                if (!session.ToggleCacheSource().Contains("Seek back", StringComparison.Ordinal)
+                    || session.RenderGeneration != generation || player.CacheInfo.Rendering)
+                    return false;
+
+            var position = TimeSpan.FromMilliseconds(200);
+            session.Seek(position - player.CurrentTime);
+            foreach (bool playing in new[] { false, true })
+            {
+                if (playing) session.TogglePlay();
+                try { session.ToggleCacheSource(); return false; }
+                catch (InvalidOperationException ex) when (ex.Message.Contains("emulation error", StringComparison.Ordinal)) { }
+                if (!player.CacheInfo.PlayingFromCache || player.IsPlaying != playing
+                    || (!playing && player.CurrentTime != position))
+                    return false;
+            }
+            session.Stop();
+            session.ToggleCacheSource();
+            if (!player.CacheInfo.PlayingFromCache || session.RenderGeneration != generation)
+                return false;
+            session.ToggleCacheSource();
+            return !player.CacheInfo.PlayingFromCache && !player.IsPlaying && player.CurrentTime == TimeSpan.Zero;
+        }, "no render loop at the failed end, reject M both paused and playing, and reset the live engine on Stop");
+
         r.Check("a failed cold live prefill cannot replace playable PCM, even on a repeated M", () =>
         {
             string path = Path.Combine(env.Scratch, "jam-in-prefill.sid");

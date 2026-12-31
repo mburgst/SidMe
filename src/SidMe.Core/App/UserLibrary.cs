@@ -147,16 +147,22 @@ internal sealed partial class UserLibrary(string? path = null)
     private bool ChangeFavourite(LibraryTune tune, bool? desired)
     {
         bool added = false;
-        Change(lists =>
+        Change((lists, shared) =>
         {
             int at = IndexOf(lists.Favourites, tune.Path);
             added = desired ?? (at < 0);
-            if (added && at < 0)
-                lists.Favourites.Add(tune);
-            else if (!added && at >= 0)
-                lists.Favourites.RemoveAt(at);
-            else
+            if (added == (at >= 0))
                 return false;
+            if (shared)
+            {
+                var copy = new List<LibraryTune>(lists.Favourites.Count + (added ? 1 : 0));
+                copy.AddRange(lists.Favourites);
+                lists.Favourites = copy;
+            }
+            if (added)
+                lists.Favourites.Add(tune);
+            else
+                lists.Favourites.RemoveAt(at);
             return true;
         });
         return added;
@@ -168,8 +174,10 @@ internal sealed partial class UserLibrary(string? path = null)
         try
         {
             tune = Canonical(tune);
-            Change(lists =>
+            Change((lists, shared) =>
             {
+                if (shared)
+                    lists.Recent = new List<LibraryTune>(lists.Recent);
                 int at = IndexOf(lists.Recent, tune.Path);
                 if (at >= 0)
                     lists.Recent.RemoveAt(at);
@@ -215,13 +223,13 @@ internal sealed partial class UserLibrary(string? path = null)
         return -1;
     }
 
-    private void Change(Func<Lists, bool> change, LibraryTune? played = null)
+    private void Change(Func<Lists, bool, bool> change, LibraryTune? played = null)
     {
         lock (Writers)
             ChangeUnderLock(change, played);
     }
 
-    private void ChangeUnderLock(Func<Lists, bool> change, LibraryTune? played)
+    private void ChangeUnderLock(Func<Lists, bool, bool> change, LibraryTune? played)
     {
         using var guard = LockLibrary();
         // Restarting the same tune is common. Check under the writer lock.
@@ -231,19 +239,22 @@ internal sealed partial class UserLibrary(string? path = null)
         // fall in the same filesystem clock tick. Cooperating writers leave
         // a revision in the existing lock file so a replay still sees it.
         Guid revision = ReadRevision(guard.SafeFileHandle);
-        bool same = played is not null && _lists is not null && _revision == revision && _stamp == Stamp();
+        bool same = _lists is not null && _revision == revision && _stamp == Stamp();
         bool reuse = same && _digest is not null && MatchesDigest(_digest);
         if (reuse && Unchanged(_lists))
             return;
 
         // A non-player edit can leave the revision, time and size untouched.
-        // Only a byte-verified snapshot can supply favourites for a new write.
-        // Copy the short history so a failed replacement cannot mutate the UI.
+        // Share only byte-verified lists. The callback copies the list it
+        // changes before mutating it so a failed write cannot affect the UI.
         byte[]? digest = null;
         Lists lists = reuse
-            ? new Lists { Favourites = _lists!.Favourites, Recent = new List<LibraryTune>(_lists.Recent) }
+            ? new Lists { Favourites = _lists!.Favourites, Recent = _lists.Recent }
             : Read(out digest, locked: true);
-        if (!Unchanged(lists) && (change(lists) || lists.NeedsRepair))
+        bool changed = !Unchanged(lists) && change(lists, reuse);
+        if (reuse && !changed)
+            return;
+        if (changed || lists.NeedsRepair)
         {
             // Publish the revision first. An interrupted write costs only an
             // extra read, and a successful replace remains the final operation.
@@ -251,7 +262,7 @@ internal sealed partial class UserLibrary(string? path = null)
             Span<byte> token = stackalloc byte[16];
             revision.TryWriteBytes(token);
             RandomAccess.Write(guard.SafeFileHandle, token, 0);
-            if ((reuse || lists.Favourites.TrueForAll(IsAbsolute)) && lists.Recent.TrueForAll(IsAbsolute))
+            if (((reuse && played is not null) || lists.Favourites.TrueForAll(IsAbsolute)) && lists.Recent.TrueForAll(IsAbsolute))
                 AtomicFile.Write(FilePath, stream => digest = WriteWithDigest(lists, stream));
             else
             {

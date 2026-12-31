@@ -300,6 +300,32 @@ internal static class GuiChecks
             return first && second && memory && folder && parsed.SequenceEqual(["/a b/c.sid", "/d e.sid", @"C:\a b\c.sid", @"D:\d.sid"]);
         }, "B then A as dropped, $1000-$103F, one folder plays as a folder, quoted and escaped paths read");
 
+        Check("S and Stop cancel a first drop before a tune is loaded", () =>
+        {
+            var (player, window) = Open(new StartRequest.Nothing());
+            using PlayerSession session = player.Session;
+            string[] drop = [.. Enumerable.Range(1, 60).Select(i => Path.Combine(root, $"gone{i}.sid")), tunes[0]];
+            try
+            {
+                foreach (bool keyboard in new[] { false, true })
+                {
+                    window.OpenDropped(drop);
+                    if (session.HasTune || !session.HasPendingFiles)
+                        return false;
+                    if (keyboard)
+                        Press(window, PhysicalKey.S);
+                    else
+                        player.Stop();
+                    for (int i = 0; i < 4; i++)
+                        player.Tick();
+                    if (session.HasPendingFiles || session.HasTune || session.Player.IsPlaying || session.DropGeneration != 0)
+                        return false;
+                }
+                return true;
+            }
+            finally { window.Close(); }
+        }, "a queued initial file cannot start after Stop, even on a silent device");
+
         Check("a rejected drop preserves the active tab and the filtered folder", () =>
         {
             (PlayerViewModel player, MainWindow window) = Open(new StartRequest.BrowseFolder(Path.GetDirectoryName(tunes[0])!));
@@ -537,6 +563,25 @@ internal static class GuiChecks
                 return false;
             player.NextFile();
             if (!second.IsCurrent || second.Facts != "0:01  2 songs")
+                return false;
+
+            // Repeat in a fresh list and move off Alpha before the very
+            // first folder batch arrives. The third row signals its arrival.
+            string folder = Path.GetDirectoryName(files[0])!;
+            File.WriteAllBytes(Path.Combine(folder, "Third.sid"), Fixtures.SilentPsid(3));
+            library.Open(folder);
+            first = library.Entries.Single(entry => entry.Path == files[0]);
+            second = library.Entries.Single(entry => entry.Path == files[1]);
+            LibraryEntry third = library.Entries.Single(entry => entry.Name == "Third.sid");
+            library.Activate(first);
+            player.NextFile();
+            player.Stop();
+            if (!SpinWait.SpinUntil(() =>
+                {
+                    Dispatcher.UIThread.RunJobs();
+                    return third.Facts.Length > 0;
+                }, TimeSpan.FromSeconds(10)) || first.IsCurrent || !second.IsCurrent ||
+                first.Facts != "0:02  2 songs  STIL" || second.Facts != "0:01  2 songs")
                 return false;
 
             string[] copies = [Path.Combine(env.Scratch, "First-copy.sid"), Path.Combine(env.Scratch, "Second-copy.sid")];

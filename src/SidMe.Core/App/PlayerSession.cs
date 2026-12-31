@@ -231,10 +231,9 @@ internal sealed partial class PlayerSession : IDisposable
     private LoadOutcome Load(string path, int subtune = 0, bool play = true, bool goingBack = false,
         IReadOnlyList<string>? playlist = null)
     {
-        // A failed manual pick must leave the automatic draw intact. A
-        // successful load resets transport and disposes that draw below.
-        if (_pendingFiles is { Ended: null })
-            CancelPendingFiles(reconsiderEnd: true);
+        // A rejected pick leaves a draw, drop or history walk intact. A
+        // successful load disposes it when resetting the transport below.
+        bool hadTune = Player.HasTune;
         string? abandoned = AbandonedExportNote();
 
         // No managed Stop or cache cancel first: the bridge's load already cancels
@@ -258,7 +257,7 @@ internal sealed partial class PlayerSession : IDisposable
             // cannot parse never reaches the tune that is loaded, so it keeps
             // playing, render and all. Only a failure after the bridge had let go
             // of it leaves no tune and no render. Describe whichever is true.
-            if (!Player.HasTune)
+            if (hadTune && !Player.HasTune)
             {
                 ResetTransport();
                 DropSheet();
@@ -382,8 +381,12 @@ internal sealed partial class PlayerSession : IDisposable
             _wasPlaying = true;
             return "Waiting for the longer PCM cache.";
         }
+        // A stopped PCM cursor at the real end rewinds on Play. An
+        // ordinary pause (including a seek back to zero) only resumes.
+        bool replay = _recordOnPlay || (Player.CacheInfo is { PlayingFromCache: true } cache
+            && cache.Total > TimeSpan.Zero && cache.Position == cache.Total);
         StartPlayback();
-        if (_recordOnPlay && CurrentFile is string file)
+        if (replay && CurrentFile is string file)
             return WithSaveWarning("Playing.", RecordSelection(file));
         return "Playing.";
     }
@@ -401,6 +404,8 @@ internal sealed partial class PlayerSession : IDisposable
 
     public string Stop()
     {
+        if (!HasTune)
+            return HasPendingFiles ? Pause() : "Load a SID first.";
         Player.Stop();
         // The next explicit start is a new choice. Pause leaves this alone.
         _recordOnPlay = true;
@@ -524,7 +529,6 @@ internal sealed partial class PlayerSession : IDisposable
         if (files.Count == 0)
             return "There is no .sid file in there.";
 
-        CancelPendingFiles(reconsiderEnd: true);
         string result = OpenNext(new PendingFiles(files, playlist: folder ? [] : files));
         accepted = _pendingFiles is null;
         return result;
@@ -789,7 +793,11 @@ internal sealed partial class PlayerSession : IDisposable
             return "There is no HVSC collection to shuffle: D downloads it, H picks its folder.";
         InvalidateDraw();
         Config.PlayOrder = order;
-        return WithSaveWarning(PlayOrders.Describe(order), TrySaveConfig());
+        string? warning = TrySaveConfig();
+        string status = PlayOrders.Describe(order);
+        if (order == PlayOrders.ShuffleHvsc && warning is null && Config.CollectionDiffersOnDisk)
+            status += " The saved collection differs from the one in this session.";
+        return WithSaveWarning(status, warning);
     }
 
     private static string? SkippedNote(int skipped) => skipped switch
@@ -986,9 +994,11 @@ internal sealed partial class PlayerSession : IDisposable
             return WithSaveWarning("HVSC root cleared; local database fallback remains active." + switched, saveWarning);
 
         // Never "saved" next to "not saved" in the same line.
-        return saveWarning is null
-            ? $"HVSC root saved: {activeRoot}{switched}"
-            : WithSaveWarning($"HVSC root set: {activeRoot}.{switched}", saveWarning);
+        if (saveWarning is not null)
+            return WithSaveWarning($"HVSC root set: {activeRoot}.{switched}", saveWarning);
+        if (Config.CollectionDiffersOnDisk)
+            return $"Refreshed HVSC for this session. The saved collection is unchanged.{switched}";
+        return $"HVSC root saved: {activeRoot}{switched}";
     }
 
     internal bool FallBackToFolderOrder()
@@ -1009,6 +1019,7 @@ internal sealed partial class PlayerSession : IDisposable
         _rebuildSearch = rebuildSearch;
         HvscGeneration++;
         Config.HvscRootFolder = string.IsNullOrWhiteSpace(root) ? null : root;
+        Config.ClearCollectionRequested = Config.HvscRootFolder is null;
         FallBackToFolderOrder();
 
         // Reload before saving, so a save failure cannot leave the HVSC row showing

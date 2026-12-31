@@ -37,6 +37,8 @@ internal sealed class SessionDriver(PlayerSession session, StatusLine status) : 
     // ---- the media keys ----------------------------------------------------
 
     private readonly ConcurrentQueue<MediaCommand> _pressed = new();
+    private readonly Queue<int> _steps = new();
+    private long _stepGeneration;
     private ISystemMedia? _media;
     private NowPlaying _shown = NowPlaying.Nothing;
 
@@ -66,12 +68,25 @@ internal sealed class SessionDriver(PlayerSession session, StatusLine status) : 
 
     private bool RunMediaCommands()
     {
+        // Never replay keys left over from a selection the user cancelled
+        // or a song they have since replaced from the keyboard or window.
+        if (_steps.Count > 0 && _stepGeneration != session.SelectionGeneration)
+            _steps.Clear();
+
         bool ran = false;
         while (_pressed.TryDequeue(out MediaCommand command))
         {
-            bool playing = session.PlaybackRequested;
-            if (command == MediaCommand.Play && playing)
+            if (command is MediaCommand.Next or MediaCommand.Previous)
+            {
+                _steps.Enqueue(command == MediaCommand.Next ? 1 : -1);
                 continue;
+            }
+            bool playing = session.PlaybackRequested;
+            if (command == MediaCommand.Play && (playing || _steps.Count > 0))
+                continue;
+            // A pause or stop in the same burst must take effect right
+            // away, without more queued steps starting a tune afterwards.
+            _steps.Clear();
             // Stop still rewinds a paused tune and leaves cache playback.
             // A quiet device can also have a file waiting to start. Cancel
             // just that request, never toggle a paused tune back to play.
@@ -89,14 +104,22 @@ internal sealed class SessionDriver(PlayerSession session, StatusLine status) : 
             ran = true;
             Run(() => command switch
             {
-                MediaCommand.Next => session.StepFile(+1),
-                MediaCommand.Previous => session.StepFile(-1),
                 MediaCommand.Stop => session.Stop(),
                 MediaCommand.Pause => session.Pause(),
                 _ => session.TogglePlay(),
-            }, needsTune: command is not (MediaCommand.Next or MediaCommand.Previous));
+            }, needsTune: true);
         }
-        return ran;
+
+        // At most one batch per UI pass. Separate successful steps still
+        // count, but repeats during a search only continue that same draw.
+        if (!_steps.TryDequeue(out int delta))
+            return ran;
+        Run(() => session.StepFile(delta));
+        _stepGeneration = session.SelectionGeneration;
+        if (session.HasPendingFiles)
+            while (_steps.TryPeek(out int repeat) && repeat == delta)
+                _steps.Dequeue();
+        return true;
     }
 
     private void ShowMedia()

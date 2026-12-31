@@ -385,9 +385,16 @@ namespace sidfp::detail
         // The device can advance after switchTo validated the request.
         // A real handover always needs a playable frame. At a shared,
         // paused end the next Play will rewind the selected mix instead.
-        if (sample >= samples_.size() && !(pausedEnd && sample == targetSamples_
-            && sample == samples_.size() && complete_.load(std::memory_order_acquire)))
-            return false;
+        if (sample >= samples_.size())
+        {
+            if (!pausedEnd || sample != samples_.size())
+                return false;
+            const bool full = sample == targetSamples_ && complete_.load(std::memory_order_acquire);
+            const bool failed = !rendering_.load(std::memory_order_acquire)
+                && lastResult_.load(std::memory_order_acquire) < 0;
+            if (!full && !failed)
+                return false;
+        }
 
         const uint64_t channels = static_cast<uint64_t>(format_.channels);
         sample -= sample % channels;
@@ -405,8 +412,11 @@ namespace sidfp::detail
     {
         std::lock_guard<std::mutex> guard(mutex_);
         // The same "nothing more is coming" test fill() and rewindIfFinished() use.
-        const bool finished = complete_.load(std::memory_order_acquire) || !rendering_.load(std::memory_order_acquire);
-        return Extent{ static_cast<uint64_t>(samples_.size()), targetSamples_, !finished, steps_.size(), generation_, releasedSolo_ };
+        const bool rendering = rendering_.load(std::memory_order_acquire);
+        const bool complete = complete_.load(std::memory_order_acquire);
+        const bool failed = !rendering && !complete && lastResult_.load(std::memory_order_acquire) < 0;
+        return Extent{ static_cast<uint64_t>(samples_.size()), targetSamples_, rendering && !complete,
+            steps_.size(), generation_, releasedSolo_, failed };
     }
 
     PcmCache::Block PcmCache::fill(int16_t* out, size_t requestedSamples, float volume,

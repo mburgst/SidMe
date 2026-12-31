@@ -106,7 +106,7 @@ internal sealed class PlayerApp : IDialogHost
             new([ConsoleKey.E], NeedsTune: true, Modal: false, _ => _session.ToggleCompare(), "E", "compare two settings (A/B): start, then change over at the same position; C sets B"),
             new([ConsoleKey.Y], NeedsTune: true, Modal: false, _ => _session.KeepCompared(), "Y", "keep the settings of B; X ends the comparison"),
             new([ConsoleKey.Spacebar], NeedsTune: true, Modal: false, _ => _session.TogglePlay(), "Space", "play / pause"),
-            new([ConsoleKey.S], NeedsTune: true, Modal: false, _ => _session.Stop(), "S", "stop and rewind to the start of the song"),
+            new([ConsoleKey.S], NeedsTune: false, Modal: false, _ => _session.Stop(), "S", "stop and rewind, or cancel a file selection"),
             new([ConsoleKey.N], NeedsTune: true, Modal: false, _ => _session.StepSubtune(+1), "N", "next subtune"),
             new([ConsoleKey.P], NeedsTune: true, Modal: false, _ => _session.StepSubtune(-1), "P", "previous subtune"),
             // Not NeedsTune: after a file in the folder failed to load, the next
@@ -203,11 +203,13 @@ internal sealed class PlayerApp : IDialogHost
         }
     }
 
+    internal void UseMediaKeys(Func<Action<MediaCommand>, ISystemMedia?> open) => _driver.UseMediaKeys(open);
+
     public void Run()
     {
         ResizeTracker resize = ResizeTracker.Start();
         _driver.Start();
-        _driver.UseMediaKeys(SystemMedia.Open);
+        UseMediaKeys(SystemMedia.Open);
         using SessionDriver driver = _driver;
 
         while (!_quit)
@@ -637,9 +639,13 @@ internal sealed class PlayerApp : IDialogHost
         long renderGeneration = _session.RenderGeneration;
         _meanwhile.Watch(() =>
         {
-            _meanwhile.Add(_driver.RunMedia(out Exception? failed));
+            string? media = _driver.RunMedia(out Exception? failed);
+            _meanwhile.Add(media);
             _meanwhile.Add(failed);
-            _meanwhile.Add(_session.Poll());
+            // As on the main screen, a media key may already have used
+            // this pass to try a batch of files.
+            if (media is null && failed is null)
+                _meanwhile.Add(_session.Poll());
         });
         _driver.Rebaseline(renderGeneration);
 

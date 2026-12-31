@@ -169,10 +169,43 @@ internal static class LibraryChecks
                     return false;
                 var token = File.ReadAllBytes(path + ".lock");
                 if (reader.SetFavourite(a, desired) != desired || new UserLibrary(path).IsFavourite(a.Path) != desired
-                    || !File.ReadAllBytes(path + ".lock").SequenceEqual(token))
+                    || !File.ReadAllBytes(path + ".lock").SequenceEqual(token) || reader.Version != view.Version)
                     return false;
             }
             return true;
+        });
+
+        r.Check("verified star edits copy only the changed list and keep previous snapshots intact", () =>
+        {
+            string path = Path.Combine(env.Scratch, "large-star-edit.json");
+            var stars = Enumerable.Range(0, 3000)
+                .Select(i => new LibraryTune(Path.Combine(env.Scratch, $"Star{i:D4}.sid"), $"Title {i}", "Author")).ToList();
+            var extra = new LibraryTune(Path.Combine(env.Scratch, "Extra.sid"), "Extra", "");
+            AtomicFile.Write(path, new UserLibrary.Lists { Favourites = stars, Recent = [extra] }.WriteTo);
+            var library = new UserLibrary(path);
+            var original = library.Snapshot(extra.Path);
+            if (library.SetFavourite(extra, false) || original.Version != library.Version)
+                return false;
+            long start = GC.GetAllocatedBytesForCurrentThread();
+            bool added = library.SetFavourite(extra, true);
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - start;
+            var updated = library.Snapshot(extra.Path);
+            Console.WriteLine($"          add star with 3,000 favourites: {allocated:N0} bytes allocated");
+            if (!added || allocated >= 256 * 1024 || !updated.IsFavourite || updated.Favourites.Count != stars.Count + 1
+                || !original.Favourites.SequenceEqual(stars) || !ReferenceEquals(updated.Recent, original.Recent))
+                return false;
+            if (library.SetFavourite(extra, false) || !updated.Favourites.Contains(extra))
+                return false;
+
+            var stamp = File.GetLastWriteTimeUtc(path);
+            long size = new FileInfo(path).Length;
+            stars.Reverse();
+            AtomicFile.Write(path, new UserLibrary.Lists { Favourites = stars, Recent = [extra] }.WriteTo);
+            File.SetLastWriteTimeUtc(path, stamp);
+            if (new FileInfo(path).Length != size || !library.SetFavourite(extra, true))
+                return false;
+            var saved = new UserLibrary(path);
+            return saved.Favourites.SequenceEqual(stars.Append(extra)) && saved.Recent.SequenceEqual([extra]);
         });
 
         r.Check("a cached star follows the title and rechecks case-dependent matches", () =>

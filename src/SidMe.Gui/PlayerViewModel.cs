@@ -74,7 +74,7 @@ internal sealed class PlayerViewModel : ViewModel
     public void PlayFromList(IReadOnlyList<string> files, string file) => Run(() => Session.PlayFromList(files, file));
     public void ToggleFavourite() => Run(Session.ToggleFavourite, needsTune: true);
     public void TogglePlay() => Run(Session.TogglePlay, needsTune: true);
-    public void Stop() => Run(Session.Stop, needsTune: true);
+    public void Stop() => Run(Session.Stop);
     public void NextSubtune() => Run(() => Session.StepSubtune(+1), needsTune: true);
     public void PreviousSubtune() => Run(() => Session.StepSubtune(-1), needsTune: true);
     public void SelectSubtune(int subtune) => Run(() => Session.SelectSubtune(subtune), needsTune: true);

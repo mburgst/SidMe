@@ -271,6 +271,66 @@ internal static class PlaybackTransitionChecks
             return WaitFor(() => !player.IsPlaying) && player.CurrentTime == end;
         }, "play to the end of the interrupted mix, never the end of the longer original");
 
+        r.Check("a longer catalogue entry keeps the play request on both sides of the end-of-song poll", () =>
+        {
+            var (shortRoot, files) = Fixtures.ShortTuneCollection(env.Scratch, "extension-before", ["A.sid", "B.sid"], 1, "0:06");
+            var (longRoot, _) = Fixtures.ShortTuneCollection(env.Scratch, "extension-after", ["A.sid", "B.sid"], 1, "0:09");
+            string outside = Directory.CreateDirectory(Path.Combine(env.Scratch, "extension-files")).FullName;
+            foreach (string file in files)
+                File.Copy(file, Path.Combine(outside, Path.GetFileName(file)));
+            var oldEnd = TimeSpan.FromSeconds(6);
+            var newEnd = TimeSpan.FromSeconds(9);
+
+            bool Check(string name, bool pollFirst, bool cancel)
+            {
+                using var session = new PlayerSession(new SidPlayer(env.Roms),
+                    new AppConfiguration { AutoAdvance = true, Volume = 0, HvscRootFolder = shortRoot }, env.Roms);
+                var player = session.Player;
+                string wav = Path.Combine(env.Scratch, $"extension-{name}.wav");
+                string first = Path.Combine(outside, "A.sid");
+                session.Reopen(first, 1);
+                if (!WaitFor(() => player.CacheInfo.Complete) || player.CacheInfo.Total != oldEnd)
+                    return false;
+                session.Seek(TimeSpan.FromMilliseconds(100));
+                session.TogglePlay();
+                // Play the old mix to its end while the new mix owns the export.
+                session.ToggleVoice(session.Voices.Voices.First());
+                player.StartCacheRender(oldEnd, wav);
+                session.Seek(2);
+                if (!WaitFor(() => !player.IsPlaying) || player.CurrentTime != oldEnd || session.ExportInProgress is null)
+                    return false;
+                if (pollFirst && session.Poll()?.Contains("Moving on", StringComparison.Ordinal) != true)
+                    return false;
+                if (name == "advance")
+                {
+                    string message = session.CancelRender();
+                    session.Poll();
+                    return message.Contains("Moving on", StringComparison.Ordinal)
+                        && session.CurrentFile == Path.Combine(outside, "B.sid") && player.IsPlaying;
+                }
+                if (name == "pause") session.Pause();
+                if (name == "stop") session.Stop();
+                session.SetHvscRoot(longRoot);
+                if (cancel) session.CancelRender();
+                bool continuePlaying = name is not ("pause" or "stop");
+                if (!WaitFor(() =>
+                    {
+                        session.Poll();
+                        return player.CacheInfo.Total == newEnd
+                            && (continuePlaying ? player.CurrentTime > oldEnd : player.CacheInfo.Complete);
+                    }))
+                    return false;
+                if (cancel ? File.Exists(wav) : !File.Exists(wav) || new FileInfo(wav).Length != 44 + 6 * 48_000 * 4)
+                    return false;
+                return session.CurrentFile == first && player.IsPlaying == continuePlaying
+                    && (continuePlaying || player.CurrentTime == (name == "stop" ? TimeSpan.Zero : oldEnd));
+            }
+
+            return Check("before-poll", false, false) && Check("after-poll", true, false)
+                && Check("cancel", true, true) && Check("pause", true, true)
+                && Check("stop", true, true) && Check("advance", true, true);
+        }, "finish or cancel the old WAV, continue at 6 s unless paused or stopped, and announce an actual advance");
+
         r.Check("a new HVSC length updates both mixes, but a WAV already started keeps its length", () =>
         {
             var (shortRoot, files) = Fixtures.ShortTuneCollection(env.Scratch, "short-root", ["A.sid"], 1, "0:02");
@@ -481,6 +541,56 @@ internal static class PlaybackTransitionChecks
             Console.WriteLine($"          {allocated} bytes, {initial} / {started} / {session.CompareNote}");
             return allocated < 32_000 && replaced && session.CompareNote is string changed && changed != initial;
         }, "100 status polls under 32 KB, a fresh label for the new B");
+
+        r.Check("X exits B at the shared end of two failed renders without another render", () =>
+        {
+            string path = Path.Combine(env.Scratch, "compare-failed-end.sid");
+            byte[] sid = Fixtures.JamPsid();
+            sid[0x7c + 8] = 9;
+            File.WriteAllBytes(path, sid);
+            using var session = new PlayerSession(new SidPlayer(env.Roms),
+                new AppConfiguration { AutoAdvance = false, Volume = 0, HvscRootFolder = null }, env.Roms);
+            session.Reopen(path, 1);
+            var player = session.Player;
+            session.ToggleCompare();
+            if (!WaitFor(() => !player.CompareInfo.Rendering && !player.CacheInfo.Rendering)
+                || player.CacheInfo.LastResult >= 0 || player.CompareInfo.LastResult >= 0)
+                return false;
+            if (session.IsComparePending)
+            {
+                try { session.Poll(); }
+                catch (InvalidOperationException ex) when (ex.Message.Contains("could not be rendered", StringComparison.Ordinal)) { }
+            }
+            if (!player.CompareInfo.HeardOther)
+                session.ToggleCompare();
+            var end = player.CompareInfo.Rendered;
+            session.Seek(1);
+            if (!player.CompareInfo.HeardOther || end <= TimeSpan.Zero || player.CurrentTime != end
+                || player.CacheInfo.Rendered != end)
+                return false;
+            long generation = session.RenderGeneration;
+            session.CancelRender();
+            return !player.CompareInfo.Active && !session.IsReturnPending && !player.IsPlaying
+                && player.CacheInfo.PlayingFromCache && player.CurrentTime == end
+                && session.RenderGeneration == generation;
+        }, "the exact shared prefix remains selected at its end on A, with no pending handover");
+
+        r.Check("a cancelled voice change at the last sample announces a restart", () =>
+        {
+            var (root, files) = Fixtures.ShortTuneCollection(env.Scratch, "mute-end", ["A.sid"], 1, "0:04");
+            using var session = new PlayerSession(new SidPlayer(env.Roms),
+                new AppConfiguration { AutoAdvance = false, Volume = 0, HvscRootFolder = root }, env.Roms);
+            session.Reopen(files[0], 1);
+            var player = session.Player;
+            var end = TimeSpan.FromSeconds(4);
+            if (!WaitFor(() => player.CacheInfo.Complete))
+                return false;
+            session.Seek(1);
+            session.ToggleVoice(session.Voices.Voices.First());
+            string message = session.CancelRender();
+            return !player.IsPlaying && player.CurrentTime == end
+                && message.Contains("from the start", StringComparison.Ordinal);
+        }, "Space restarts the mix at the final position, while an interior cancellation still resumes in place");
 
         r.Check("a comparison can switch, replace B and exit at the shared end of both mixes", () =>
         {

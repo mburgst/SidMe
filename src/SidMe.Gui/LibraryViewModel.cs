@@ -8,7 +8,7 @@ namespace SidMe.Gui;
 /// <summary>A folder or a tune in the library.</summary>
 internal sealed class LibraryEntry(string name, string path, bool isFolder, string detail = "") : ViewModel
 {
-    private bool _isCurrent;
+    private bool _isCurrent, _verified;
     private string _detail = detail, _facts = "";
     private TuneDetails? _details;
 
@@ -20,14 +20,25 @@ internal sealed class LibraryEntry(string name, string path, bool isFolder, stri
     public bool HasDetail => !isFolder || _detail.Length > 0;
 
     /// <summary>At the right: the song's length, how many songs, and whether STIL knows it.</summary>
-    public string Facts { get => _facts; set => Set(ref _facts, value); }
+    public string Facts { get => _facts; private set => Set(ref _facts, value); }
 
-    public void SetDetails(TuneDetails details, string? playingFacts = null)
+    public void Verify(string facts)
+    {
+        _verified = true;
+        Facts = facts;
+    }
+
+    public void ForgetVerification() => _verified = false;
+
+    public void SetDetails(TuneDetails details)
     {
         _details = details;
         if (Set(ref _detail, details.Credits(name), nameof(Detail)))
             Raise(nameof(HasDetail));
-        Facts = playingFacts ?? details.Facts;
+        // A late folder batch may arrive after playback has already moved
+        // on. Keep the facts verified while this row was current.
+        if (!_verified)
+            Facts = details.Facts;
     }
 
     // The title can be hidden when it resembles the file name.
@@ -221,11 +232,7 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
                         if (token.IsCancellationRequested || _all != displayed)
                             return;
                         for (int i = 0; i < batch.Count; i++)
-                        {
-                            LibraryEntry entry = tunes[first + i];
-                            // Playback may have moved on since this batch started.
-                            entry.SetDetails(batch[i], entry.IsCurrent ? _playingFacts : null);
-                        }
+                            tunes[first + i].SetDetails(batch[i]);
                         // A filter entered while reading must see the final batch too.
                         if (first + batch.Count == tunes.Count && Filter.Length > 0)
                             ApplyFilter();
@@ -347,15 +354,7 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
         bool sameFile = _playing == file;
         _playing = file;
         _playingMetadata = session.Hvsc;
-        string? facts = null;
-        if (file is not null && file == session.CurrentFile)
-        {
-            // Folder rows normally use inexpensive path matches. Only the
-            // loaded file has verified metadata, even for an external copy.
-            var info = session.Player.CurrentInfo;
-            facts = new TuneDetails("", "", "", info.Songs, session.LengthOf(info.StartSong),
-                session.Hvsc.Stil is { EntryLines.Count: > 1 }).Facts;
-        }
+        string? facts = file is not null && file == session.CurrentFile ? session.PlayingDetails().Facts : null;
         if (sameFile && _playingFacts == facts)
             return;
         _playingFacts = facts;
@@ -379,6 +378,9 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
         if (Folder == PlaylistName)
         {
             _details?.Cancel();
+            foreach (LibraryEntry entry in _all)
+                if (!entry.IsCurrent)
+                    entry.ForgetVerification();
             _ = ReadDetailsAsync(_all);
         }
         else if (IsHvsc)
@@ -393,7 +395,7 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
         {
             entry.IsCurrent = !entry.IsFolder && _playing is not null && Paths.SameFile(entry.Path, _playing);
             if (entry.IsCurrent && _playingFacts is not null)
-                entry.Facts = _playingFacts;
+                entry.Verify(_playingFacts);
         }
         foreach (LibraryEntry entry in Found.Concat(Favourites).Concat(Recent))
             entry.IsCurrent = !entry.IsFolder && _playing is not null && Paths.SameFile(entry.Path, _playing);

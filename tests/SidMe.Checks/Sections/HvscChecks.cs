@@ -353,6 +353,32 @@ internal static class HvscChecks
                 && !HvscDatabaseIndex.HasStilEntry(stil, "/DEMO.sid");
         }, "a unique case change still matches and distinct entries keep their own text");
 
+        r.Check("overlapping readers keep their own STIL text and the same header fields across refreshes", () =>
+        {
+            string dir = Directory.CreateDirectory(Path.Combine(fixture, "shared-fields")).FullName;
+            string db = Path.Combine(dir, "Songlengths.md5"), stil = Path.Combine(dir, "STIL.txt");
+            string[] names = ["Amber", "Bronze", "Copper"];
+            foreach (string name in names)
+                File.WriteAllBytes(Path.Combine(dir, name + ".sid"), Fixtures.SilentPsid());
+            File.WriteAllLines(db, names.Select(name => $"; /{name}.sid"));
+            File.WriteAllText(stil, "/Amber.sid\nCOMMENT: Zircon\n");
+            var first = TuneIndex.Load(dir, db, stil, null, default, Path.Combine(dir, "index.bin"));
+            var blank = first.RetryStil(dir, db, null, default);
+            File.WriteAllText(stil, "/Copper.sid\nCOMMENT: Zircon\n");
+            var latest = blank.RetryStil(dir, db, stil, default);
+            TuneIndex[] views = [first, blank, latest];
+            bool[] results = new bool[12];
+            Parallel.For(0, results.Length, i =>
+            {
+                int row = i % views.Length;
+                var match = views[row].Find("stil:zircon", 1);
+                var header = views[row].Find("title:" + names[row], 1);
+                results[i] = header.Total == 1 && header.Shown[0].Path == "/" + names[row] + ".sid"
+                    && (row == 1 ? match.Total == 0 : match.Total == 1 && match.Shown[0].Path == header.Shown[0].Path);
+            });
+            return results.All(ok => ok);
+        });
+
         r.Check("a partially entered or deleted surrogate pair does not break the search", () =>
         {
             string db = Path.Combine(mainRoot, "DOCUMENTS", "Songlengths.md5");
@@ -364,13 +390,14 @@ internal static class HvscChecks
 
         r.Check("spelling suggestions allocate for distinct words and retain first occurrence order", () =>
         {
-            string[][] keys = [.. Enumerable.Repeat<string[]>([" alpha one beta alpha ", " two gamma beta ", " ignored ", " ignored "], 5000),
-                [" gamma delta ", " epsilon delta ", " ignored ", " ignored "]];
+            string[] row = [" alpha one beta alpha ", " two gamma beta ", " ignored "];
+            string[] keys = [.. Enumerable.Repeat(row, 5000).SelectMany(fields => fields),
+                " gamma delta ", " epsilon delta ", " ignored "];
             _ = TuneIndex.SpellingWords(keys);
             long before = GC.GetAllocatedBytesForCurrentThread();
             string[] words = TuneIndex.SpellingWords(keys);
             long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
-            Console.WriteLine($"          spelling dictionary for {keys.Length} repeated rows: {allocated:N0} bytes");
+            Console.WriteLine($"          spelling dictionary for {keys.Length / row.Length} repeated rows: {allocated:N0} bytes");
             return allocated < 32 * 1024 && words.SequenceEqual(["alpha", "beta", "gamma", "delta", "epsilon"]);
         }, "title and author words longer than three characters, no per-row strings or arrays");
 

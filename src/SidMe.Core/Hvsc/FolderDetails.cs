@@ -71,6 +71,13 @@ internal static class FolderDetails
     private sealed record Metadata(string Folder, HvscCollection Collection, HvscPathMap<Row>? Lengths,
         HvscPathMap<long>? Stil, Func<UInt128, bool>? ForeignStil);
 
+    // Most rows are siblings. Reuse an exact directory spelling without
+    // allocating a substring on both the grouping and the reading pass.
+    // Other spellings still use the platform's separator normalization.
+    private static string DirectoryOf(string file, string previous) =>
+        Path.GetDirectoryName(file.AsSpan()).SequenceEqual(previous.AsSpan())
+            ? previous : Path.GetDirectoryName(file) ?? string.Empty;
+
     /// <summary>Resolve each directory once and deliver results in the caller's order.</summary>
     public static IEnumerable<IReadOnlyList<TuneDetails>> Read(IReadOnlyList<string> files, string? hvscRoot, CancellationToken cancel,
         string? currentFile = null)
@@ -79,10 +86,21 @@ internal static class FolderDetails
         var folders = new Dictionary<string, Metadata?>(StringComparer.Ordinal);
         var headers = new Dictionary<string, HvscPathMap<long>>(StringComparer.Ordinal);
         var matches = new Dictionary<(string Lengths, string Stil), Func<UInt128, bool>>();
-        // Partial listings can cover only a handful of files in a folder
-        // of thousands. Share one filename filter across their directories.
-        HashSet<string>? names = files.Count <= 128
-            ? new(files.Select(file => Path.GetFileName(file)), StringComparer.OrdinalIgnoreCase) : null;
+        // Group on demand. A long playlist may request only a few names
+        // in each directory. Full folders need no filename filter.
+        ILookup<string, string>? groups = null;
+        HashSet<string>? SelectNames(string directory, int folderCount)
+        {
+            groups ??= files.ToLookup(file =>
+            {
+                cancel.ThrowIfCancellationRequested();
+                return DirectoryOf(file, directory);
+            }, StringComparer.Ordinal);
+            var selection = groups[directory];
+            return selection.Count() >= folderCount ? null
+                : new(selection.Select(file => Path.GetFileName(file)), StringComparer.OrdinalIgnoreCase);
+        }
+        string directory = string.Empty;
         var options = new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = cancel };
         foreach (string[] batch in files.Chunk(BatchSize))
         {
@@ -93,10 +111,10 @@ internal static class FolderDetails
                 string file = batch[i];
                 try
                 {
-                    string directory = Path.GetDirectoryName(file) ?? string.Empty;
+                    directory = DirectoryOf(file, directory);
                     if (!folders.TryGetValue(directory, out data[i]) && File.Exists(file))
                         data[i] = folders[directory] = Collection(file, hvscRoot, headers, matches,
-                            names, files.Count <= DirectLookupLimit, cancel);
+                            directory, SelectNames, files.Count <= DirectLookupLimit, cancel);
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
                 {
@@ -192,7 +210,7 @@ internal static class FolderDetails
     private static Metadata? Collection(string file, string? hvscRoot,
         Dictionary<string, HvscPathMap<long>> headers,
         Dictionary<(string Lengths, string Stil), Func<UInt128, bool>> matches,
-        HashSet<string>? names, bool directLookup, CancellationToken cancel)
+        string directory, Func<string, int, HashSet<string>?> selectNames, bool directLookup, CancellationToken cancel)
     {
         HvscCollection collection = HvscCollection.Resolve(file, hvscRoot);
         if (collection.RelativePath is null && collection.SongLengthsPath is null)
@@ -208,7 +226,7 @@ internal static class FolderDetails
             try
             {
                 var entries = new Dictionary<string, Row>(StringComparer.Ordinal);
-                foreach ((string path, string line) in HvscDatabaseIndex.SongLengthsIn(database, folder, cancel, names))
+                foreach ((string path, string line) in HvscDatabaseIndex.SongLengthsIn(database, folder, cancel, count => selectNames(directory, count)))
                 {
                     cancel.ThrowIfCancellationRequested();
                     int separator = line.IndexOf('=');

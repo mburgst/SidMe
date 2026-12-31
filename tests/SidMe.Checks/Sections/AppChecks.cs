@@ -1029,6 +1029,74 @@ internal static class AppChecks
             return AppConfigStore.Load().Config.LastSidFile == tunes[1] && a.Library.Recent[0].Path == tunes[1];
         });
 
+        r.Check("explicit replay at the PCM end restores the selection both before and after Poll", () =>
+        {
+            var (root, tunes) = Fixtures.ShortTuneCollection(env.Scratch, "replay-intent", ["One.sid", "Two.sid"], 2, "0:01");
+            AppConfigStore.Save(new() { HvscRootFolder = root, Volume = 0, AutoAdvance = false });
+            using var a = new PlayerSession(new SidPlayer(env.Roms), AppConfigStore.Load().Config, env.Roms);
+            foreach (string mode in new[] { "before poll", "after poll", "paused end", "seek back" })
+            {
+                a.Reopen(tunes[0], 2);
+                if (!SpinWait.SpinUntil(() => a.Player.CacheInfo.Complete, TimeSpan.FromSeconds(20)))
+                    return false;
+                a.Player.SetCachePlayback(true);
+                a.TogglePlay();
+                if (mode == "paused end")
+                {
+                    a.Pause();
+                    a.Seek(TimeSpan.FromSeconds(2));
+                }
+                else if (!SpinWait.SpinUntil(() => !a.Player.IsPlaying, TimeSpan.FromSeconds(10)))
+                    return false;
+                if (a.Player.CurrentTime != TimeSpan.FromSeconds(1))
+                    return false;
+                if (mode != "before poll")
+                    a.Poll();
+                if (mode == "seek back")
+                    a.Seek(TimeSpan.FromSeconds(-2));
+                var newer = AppConfigStore.Load().Config;
+                newer.LastSidFile = tunes[1];
+                newer.LastSubtune = 1;
+                AppConfigStore.Save(newer);
+                new UserLibrary().Played(new LibraryTune(tunes[1], "Two", ""));
+                a.TogglePlay();
+                a.SavePendingSettings();
+                var saved = AppConfigStore.Load().Config;
+                bool restart = mode != "seek back";
+                string expected = tunes[restart ? 0 : 1];
+                if (saved.LastSidFile != expected || saved.LastSubtune != (restart ? 2 : 1) || a.Library.Recent[0].Path != expected)
+                    return false;
+                a.Stop();
+            }
+            return true;
+        });
+
+        r.Check("refreshing an open collection keeps another choice and distinguishes local shuffle from saved settings", () =>
+        {
+            var (root, _) = Fixtures.ShortTuneCollection(env.Scratch, "root-selection", ["One.sid"], 1, "0:02");
+            var (other, _) = Fixtures.ShortTuneCollection(env.Scratch, "root-other", ["Two.sid"], 1, "0:02");
+            AppConfigStore.Save(new() { HvscRootFolder = root, Volume = 0 });
+            using var a = new PlayerSession(new SidPlayer(env.Roms), AppConfigStore.Load().Config, env.Roms);
+            using var b = new PlayerSession(new SidPlayer(env.Roms), AppConfigStore.Load().Config, env.Roms);
+            b.SetHvscRoot(other);
+            if (!a.SetHvscRoot(root).Contains("this session", StringComparison.Ordinal)
+                || AppConfigStore.Load().Config.HvscRootFolder != other || a.Config.HvscRootFolder != root)
+                return false;
+            b.SetHvscRoot("");
+            a.SetHvscRoot(root);
+            if (!a.SetPlayOrder(PlayOrders.ShuffleHvsc).Contains("saved collection differs", StringComparison.Ordinal)
+                || AppConfigStore.Load().Config is not { HvscRootFolder: null, PlayOrder: PlayOrders.Folder })
+                return false;
+            // An explicit clear is meaningful even if B's own view is empty.
+            a.SetHvscRoot(other);
+            b.AdjustVolume(1);
+            b.SavePendingSettings();
+            if (AppConfigStore.Load().Config.HvscRootFolder != other)
+                return false;
+            b.SetHvscRoot("");
+            return AppConfigStore.Load().Config is { HvscRootFolder: null, PlayOrder: PlayOrders.Folder };
+        });
+
         r.Check("a delayed explicit subtune change wins when it is the last save", () =>
         {
             var (root, tunes) = Fixtures.ShortTuneCollection(env.Scratch, "delayed-subtune", ["First.sid", "Next.sid"], 2, "0:30");

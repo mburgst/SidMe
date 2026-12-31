@@ -127,6 +127,17 @@ internal static class Paths
     }
 
     /// <summary>One full path per file, preserving the input order.</summary>
-    public static IEnumerable<string> UniqueFiles(IEnumerable<string> files) =>
-        files.Select(FullPath).OfType<string>().Distinct(FileNames);
+    public static IEnumerable<string> UniqueFiles(IEnumerable<string> files)
+    {
+        // Only spelling collisions need directory scans. Share those scans
+        // within one enumeration, never with a later drop or a second pass.
+        NameScan? scan = null;
+        var comparer = EqualityComparer<string>.Create(
+            (a, b) => a == b || (a is not null && b is not null && SameFile(a, b, scan ??= new())),
+            StringComparer.OrdinalIgnoreCase.GetHashCode);
+        var seen = new HashSet<string>(comparer);
+        foreach (string file in files)
+            if (FullPath(file) is string path && seen.Add(path))
+                yield return path;
+    }
 }

@@ -27,6 +27,61 @@ internal static class SessionTransitionChecks
             new(new SidPlayer(env.Roms), new AppConfiguration { HvscRootFolder = root, AutoAdvance = advance, PlayOrder = order, Volume = 0 }, env.Roms)
             { Dice = new Random(13) };
 
+        r.Check("a playlist shares directory scans only within the current enumeration", () =>
+        {
+            string dir = Directory.CreateDirectory(Path.Combine(env.Scratch, "drop-spelling")).FullName;
+            string[] names = [.. Enumerable.Range(1, 128).Select(i => Path.Combine(dir, $"Tune{i}.sid"))];
+            string[] variants = [.. names.Select(file => Path.ChangeExtension(file, ".SID"))];
+            foreach (string file in names)
+                File.WriteAllBytes(file, []);
+            bool separate = !File.Exists(variants[0]);
+            if (separate)
+                foreach (string file in variants)
+                    File.WriteAllBytes(file, []);
+            string later = Path.Combine(dir, "Added.sid"), other = Path.Combine(dir, "Added.SID");
+            string[] expected = separate ? [.. names, .. variants] : names;
+            IEnumerable<string> files = Paths.UniqueFiles([.. names, .. variants, .. names, later, other]);
+            if (!files.SequenceEqual([.. expected, later, other]) || FileBrowser.IsPlaying(names[0], variants[0]) == separate)
+                return false;
+            File.WriteAllBytes(later, []);
+            if (separate)
+                File.WriteAllBytes(other, []);
+            long start = GC.GetAllocatedBytesForCurrentThread();
+            string[] result = [.. files];
+            long bytes = GC.GetAllocatedBytesForCurrentThread() - start;
+            Console.WriteLine($"          {result.Length} distinct paths, {bytes:N0} bytes");
+            string[] revised = separate ? [.. expected, later, other] : [.. expected, later];
+            return bytes < 1_000_000 && result.SequenceEqual(revised);
+        }, "keep distinct names on sensitive volumes and detect new files without rescanning a folder for every alias");
+
+        r.Check("terminal browser facts follow media Next while the dialog stays open", () =>
+        {
+            var (root, tunes) = Fixtures.ShortTuneCollection(env.Scratch, "tui-identity", ["Alpha.sid", "Beta.sid"], 2, "0:11");
+            string docs = Path.Combine(root, "DOCUMENTS");
+            string database = Path.Combine(docs, "Songlengths.md5");
+            string text = File.ReadAllText(database);
+            int last = text.LastIndexOf("0:11 0:11", StringComparison.Ordinal);
+            File.WriteAllText(database, text[..last] + "0:22 0:33\n");
+            File.WriteAllText(Path.Combine(docs, "STIL.txt"), "/MUSICIANS/T/Beta.sid\nCOMMENT: Only Beta has this entry.\n\n");
+            byte[] alpha = File.ReadAllBytes(tunes[0]);
+            File.WriteAllBytes(tunes[0], File.ReadAllBytes(tunes[1]));
+            File.WriteAllBytes(tunes[1], alpha);
+            using var session = Open(root);
+            session.Reopen(tunes[1], 1);
+            using var reader = new FileBrowser.DetailsReader(session);
+            reader.Start(tunes);
+            if (!SpinWait.SpinUntil(() => reader.For(tunes[1]) is not null, TimeSpan.FromSeconds(10)) ||
+                reader.For(tunes[1])?.Facts != "0:11  2 songs")
+                return false;
+            var app = new PlayerApp(session, null, null);
+            app.UseMediaKeys(press => { press(MediaCommand.Next); return null; });
+            app.IdleForChecks();
+            session.SelectSubtune(2);
+            return !reader.CollectionChanged && session.CurrentFile == tunes[0] &&
+                session.CurrentSongLength == TimeSpan.FromSeconds(33) &&
+                reader.For(tunes[0])?.Facts == "0:22  2 songs  STIL" && reader.For(tunes[1])?.Facts == "0:11  2 songs";
+        }, "verified length and STIL follow the file's contents and show the start song even after a subtune change");
+
         r.Check("a rejected manual file does not redirect PgUp out of the playlist", () =>
         {
             var (root, tunes) = Fixtures.ShortTuneCollection(env.Scratch, "manual-rejected", ["A.sid", "B.sid", "C.sid"], 1, "0:02");
@@ -37,6 +92,56 @@ internal static class SessionTransitionChecks
             session.StepFile(-1);
             return session.CurrentFile == tunes[2] && session.Playlist.Count == 2;
         }, "A and C stay together and PgUp goes from A to C");
+
+        r.Check("a rejected replacement preserves a pending drop even before the first tune", () =>
+        {
+            var (root, tunes) = Fixtures.ShortTuneCollection(env.Scratch, "pending-rejected", ["A.sid", "B.sid"], 1, "0:02");
+            string[] drop = [.. Enumerable.Range(1, 20).Select(i => Path.Combine(root, $"gone{i}.sid")), tunes[1]];
+            string broken = Path.Combine(root, "broken.sid");
+            File.WriteAllBytes(broken, [0]);
+            foreach (bool loaded in new[] { false, true })
+            {
+                using var session = Open(root);
+                if (loaded)
+                    session.Reopen(tunes[0], 1);
+                session.PlayDropped(drop);
+                foreach (Func<string> replace in new Func<string>[]
+                {
+                    () => session.LoadTune(drop[0]), () => session.LoadTune(broken),
+                    () => session.PlayDropped([drop[1]]), () => session.PlayDropped([drop[1], broken])
+                })
+                {
+                    try { replace(); return false; }
+                    catch (Exception ex) when (ex is IOException or InvalidOperationException or InvalidDataException) { }
+                    if (!session.HasPendingFiles || session.CurrentFile != (loaded ? tunes[0] : null))
+                        return false;
+                }
+                session.PlayDropped([.. drop.Take(20), broken]);
+                try { session.Poll(); return false; }
+                catch (InvalidOperationException) { }
+                if (!session.HasPendingFiles || session.Poll()?.Contains("Skipped 20 files") != true || session.CurrentFile != tunes[1] ||
+                    !session.Playlist.SequenceEqual(drop) || session.DropGeneration != 1)
+                    return false;
+            }
+            return true;
+        }, "missing and broken picks leave the original list, skip count and continuation intact");
+
+        r.Check("terminal Stop cancels the very first drop without a loaded tune", () =>
+        {
+            var (root, tunes) = Fixtures.ShortTuneCollection(env.Scratch, "terminal-stop-empty", ["A.sid"], 1, "0:02");
+            string[] drop = [.. Enumerable.Range(1, 20).Select(i => Path.Combine(root, $"gone{i}.sid")), tunes[0]];
+            using var session = Open(root);
+            var app = new PlayerApp(session, null, null);
+            app.Dispatch(ConsoleKey.S);
+            if (app.StatusMessage != "Load a SID first.")
+                return false;
+            app.Drop(string.Join(" ", drop.Select(path => $"\"{path}\"")));
+            if (!session.HasPendingFiles || !app.InputReady(() => true))
+                return false;
+            app.Dispatch(ConsoleKey.S);
+            app.InputReady(() => false);
+            return !session.HasPendingFiles && !session.HasTune && !session.Player.IsPlaying && session.DropGeneration == 0;
+        }, "no delayed start after S while the first batch of missing files is on screen");
 
         r.Check("shuffle reaches history beyond a batch of broken tunes on PgDn and auto-advance", () =>
         {
@@ -111,8 +216,13 @@ internal static class SessionTransitionChecks
                 }
                 else if (failures == 20)
                     session.StepFile(-1);
-                else if (failures == 21 && session.Poll()?.Contains("Skipped 21 files") != true)
-                    return false;
+                else if (failures == 21)
+                {
+                    try { session.LoadTune(tunes[2]); return false; }
+                    catch (IOException) { }
+                    if (!session.HasPendingFiles || session.Poll()?.Contains("Skipped 21 files") != true)
+                        return false;
+                }
                 if (session.HasPendingFiles || session.CurrentFile != tunes[1])
                     return false;
                 session.StepFile(-1);

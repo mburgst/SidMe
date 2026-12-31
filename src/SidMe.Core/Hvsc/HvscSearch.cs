@@ -91,27 +91,31 @@ internal sealed class HvscSearch(string root, string songLengthsPath, string? st
                 _cancel.Cancel();
                 _cancel = new();
             }
-            if (!sameTitles && _lengths is not null)
-                rebuild = true; // the previously loaded catalogue changed
-            TuneIndex? previous = sameTitles && !retry ? _index : null;
-            if (!sameFiles || retry)
+            // Changed attributes trigger a new catalogue read. The content
+            // fingerprint decides whether the persisted titles are still valid.
+            // Only an explicit rescan bypasses them unconditionally.
+            TuneIndex? previous = sameTitles ? _index : null;
+            bool refreshStil = !sameFiles || _failure is not null;
+            if (!sameFiles)
                 _index = null;
             (_lengths, _stil, _paired) = (lengths, stil, paired);
             _failure = null;
             Volatile.Write(ref _progress, 0);
             CancellationToken token = _cancel.Token;
             bool rescan = rebuild;
-            return _loading = Task.Run(() => Load(previous, lengthsPath, textPath, token, rescan));
+            return _loading = Task.Run(() => Load(previous, lengthsPath, textPath, token, rescan, retry, refreshStil));
         }
     }
 
-    private void Load(TuneIndex? previous, string lengths, string? text, CancellationToken token, bool rescan)
+    private void Load(TuneIndex? previous, string lengths, string? text, CancellationToken token,
+        bool rescan, bool retry, bool refreshStil)
     {
         try
         {
-            TuneIndex index = previous is not null
-                ? previous.RetryStil(root, lengths, text, token)
-                : TuneIndex.Load(root, lengths, text, done => Volatile.Write(ref _progress, done), token, rebuild: rescan);
+            TuneIndex index = previous is null
+                ? TuneIndex.Load(root, lengths, text, done => Volatile.Write(ref _progress, done), token, rebuild: rescan)
+                : retry ? previous.RetryTitles(root, lengths, text, refreshStil, token)
+                : previous.RetryStil(root, lengths, text, token);
             lock (_gate)
             {
                 if (token.IsCancellationRequested)
@@ -136,8 +140,10 @@ internal sealed class HvscSearch(string root, string songLengthsPath, string? st
     {
         TuneIndex? index;
         string? failure;
+        bool pending;
         lock (_gate)
         {
+            pending = _loading is { IsCompleted: false };
             index = _index;
             failure = _failure;
         }
@@ -152,7 +158,7 @@ internal sealed class HvscSearch(string root, string songLengthsPath, string? st
                 string missing = $"unavailable SID files: {index.Unavailable}, rescan HVSC to retry";
                 hint = hint.Length == 0 ? missing : $"{hint}; {missing}";
             }
-            return new Result(matches.Shown, matches.Total, hint, Refresh: warning is not null && failure is null, Technical: hasFacts);
+            return new Result(matches.Shown, matches.Total, hint, Refresh: pending, Technical: hasFacts);
         }
 
         string note = TechnicalTerm.NoteOn(query, out bool technical);

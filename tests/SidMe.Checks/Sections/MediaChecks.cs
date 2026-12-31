@@ -3,12 +3,23 @@ using SidMe.Checks.Harness;
 using SidMe.Config;
 using SidMe.Interop;
 using SidMe.Media;
+using SidMe.Tui;
 
 namespace SidMe.Checks.Sections;
 
 /// <summary>Media keys: the system's controls, and what their commands do to a session.</summary>
 internal static class MediaChecks
 {
+    private sealed class LastIndex : Random
+    {
+        public int Draws { get; private set; }
+        public override int Next(int maxValue)
+        {
+            Draws++;
+            return maxValue - 1;
+        }
+    }
+
     private sealed class FakeMedia(Action<MediaCommand> press) : ISystemMedia
     {
         public Action<MediaCommand> Press => press;
@@ -51,6 +62,95 @@ internal static class MediaChecks
             Console.WriteLine($"          {first}; {(quiet, ignored, paused, playing, next)}");
             return quiet && ignored && paused && playing && next && first is { HasTune: true, Playing: true, Title: "A" } && first.Length == TimeSpan.FromSeconds(30);
         }, "Pause, Toggle and Next act on the loop's next pass, and the shown state follows");
+
+        r.Check("media bursts use one batch per pass on the main screen and in terminal dialogs", () =>
+        {
+            var (root, tunes) = Fixtures.ShortTuneCollection(env.Scratch, "media-burst", ["A.sid", "B.sid"], 1, "0:05");
+            string database = Path.Combine(root, "DOCUMENTS", "Songlengths.md5");
+            File.AppendAllLines(database, Enumerable.Range(1, 150).Select(i => $"; /MUSICIANS/T/Gone{i}.sid\n{i:x32}=0:05"));
+            foreach (bool dialog in new[] { false, true })
+            {
+                var dice = new LastIndex();
+                using var session = new PlayerSession(new SidPlayer(env.Roms),
+                    new AppConfiguration { HvscRootFolder = root, AutoAdvance = false, PlayOrder = PlayOrders.ShuffleHvsc, Volume = 0 },
+                    env.Roms) { Dice = dice };
+                session.Reopen(tunes[0], 1);
+                session.Reopen(tunes[1], 1);
+                using var driver = new SessionDriver(session, new StatusLine());
+                var app = new PlayerApp(session, null, null);
+                Action<MediaCommand>? send = null;
+                ISystemMedia? Attach(Action<MediaCommand> press) { send = press; return null; }
+                if (dialog)
+                    app.UseMediaKeys(Attach);
+                else
+                    driver.UseMediaKeys(Attach);
+                void Watch()
+                {
+                    if (dialog)
+                        app.IdleForChecks();
+                    else
+                        driver.WatchPlayback();
+                }
+                void Burst()
+                {
+                    for (int i = 0; i < 7; i++)
+                        send!(MediaCommand.Next);
+                }
+                Burst();
+                Watch();
+                if (!session.HasPendingFiles || dice.Draws != 20)
+                    return false;
+                Watch();
+                if (dice.Draws != 40)
+                    return false;
+                send!(MediaCommand.Previous);
+                Watch();
+                if (session.CurrentFile != tunes[0] || session.HasPendingFiles || dice.Draws != 40)
+                    return false;
+                foreach (var command in new[] { MediaCommand.Pause, MediaCommand.Stop })
+                {
+                    Burst();
+                    Watch();
+                    int before = dice.Draws;
+                    if (!session.HasPendingFiles)
+                        return false;
+                    Burst();
+                    send!(command);
+                    Watch();
+                    Watch();
+                    if (dice.Draws != before || session.HasPendingFiles || session.Player.IsPlaying)
+                        return false;
+                }
+            }
+            return true;
+        }, "seven Next events cost 20 lookups, a reversal goes back and Pause or Stop clears later starts");
+
+        r.Check("queued successful media steps retain their order across passes", () =>
+        {
+            var (root, tunes) = Fixtures.ShortTuneCollection(env.Scratch, "media-repeat", ["A.sid", "B.sid", "C.sid"], 1, "0:05");
+            using var session = new PlayerSession(new SidPlayer(env.Roms),
+                new AppConfiguration { HvscRootFolder = root, AutoAdvance = false, Volume = 0 }, env.Roms);
+            session.Reopen(tunes[0], 1);
+            using var driver = new SessionDriver(session, new StatusLine());
+            driver.UseMediaKeys(press =>
+            {
+                press(MediaCommand.Next);
+                press(MediaCommand.Next);
+                press(MediaCommand.Previous);
+                press(MediaCommand.Next);
+                return null;
+            });
+            driver.WatchPlayback();
+            if (session.CurrentFile != tunes[1])
+                return false;
+            driver.WatchPlayback();
+            if (session.CurrentFile != tunes[2])
+                return false;
+            driver.WatchPlayback();
+            session.TogglePlay(); // the user pauses before the last queued Next
+            driver.WatchPlayback();
+            return session.CurrentFile == tunes[1] && !session.Player.IsPlaying;
+        }, "B then C then B on three consecutive passes, with a manual pause cancelling the fourth step");
 
         r.Check("the system Stop command rewinds a paused tune", () =>
         {

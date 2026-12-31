@@ -43,7 +43,10 @@ internal sealed class TuneIndex
     // different STIL key or the actual hash for another catalogue.
     private readonly IReadOnlyDictionary<int, Redirect> _redirects;
 
-    private sealed record StilTable(HvscPathMap<string> Paths, Dictionary<UInt128, string?>? Foreign = null);
+    private sealed record StilTable(HvscPathMap<string> Paths, Dictionary<UInt128, string?>? Foreign = null)
+    {
+        public IReadOnlyDictionary<int, Redirect>? Verified { get; init; }
+    }
 
     private string StilKey(int row, StilTable entries)
     {
@@ -57,9 +60,24 @@ internal sealed class TuneIndex
         return path is not null && entries.Paths.TryGetValue(path, out string? text) ? FieldKey(text) : " ";
     }
 
-    internal int Unavailable { get; }
+    private readonly int[] _unavailable;
+    private string CatalogueId { get; init; } = string.Empty;
+    internal int Unavailable => _unavailable.Length;
 
-    private readonly string[][] _keys;
+    private static int[] MissingRows(FoundTune[] tunes)
+    {
+        List<int>? missing = null;
+        for (int i = 0; i < tunes.Length; i++)
+            if (tunes[i].ReadFailed)
+                (missing ??= []).Add(i);
+        return missing?.ToArray() ?? [];
+    }
+
+    // Keep the three immutable fields next to each other without allocating
+    // an array per tune. A STIL refresh only replaces the comments.
+    private const int HeaderFields = Stil;
+    private readonly string[] _keys;
+    private readonly string[] _comments;
     private readonly int[] _years;
     private readonly Lazy<string[]> _words;
 
@@ -98,23 +116,22 @@ internal sealed class TuneIndex
 
     private TuneIndex(FoundTune[] tunes, StilTable entries, IReadOnlyDictionary<int, Redirect> redirects)
     {
-        _redirects = redirects;
-        Unavailable = tunes.Count(tune => tune.ReadFailed);
+        _redirects = entries.Verified ?? redirects;
+        _unavailable = MissingRows(tunes);
         var fields = new TextPool(tunes.Length);
         _tunes = tunes;
-        _keys = new string[tunes.Length][];
+        _keys = new string[checked(tunes.Length * HeaderFields)];
+        _comments = new string[tunes.Length];
         _years = new int[tunes.Length];
         Parallel.For(0, tunes.Length, i =>
         {
             FoundTune tune = tunes[i];
             int slash = tune.Path.LastIndexOf('/');
-            _keys[i] =
-            [
-                FieldKey(tune.Title, Path.GetFileNameWithoutExtension(tune.Path.AsSpan(slash + 1))),
-                FieldKey(tune.Author, default, fields),
-                FieldKey(tune.Released, tune.Path.AsSpan(0, Math.Max(slash, 0)), fields),
-                StilKey(i, entries),
-            ];
+            int row = i * HeaderFields;
+            _keys[row + Name] = FieldKey(tune.Title, Path.GetFileNameWithoutExtension(tune.Path.AsSpan(slash + 1)));
+            _keys[row + Author] = FieldKey(tune.Author, default, fields);
+            _keys[row + Rest] = FieldKey(tune.Released, tune.Path.AsSpan(0, Math.Max(slash, 0)), fields);
+            _comments[i] = StilKey(i, entries);
             _years[i] = tune.Released.Length >= 4 && int.TryParse(tune.Released.AsSpan(0, 4), NumberStyles.None, CultureInfo.InvariantCulture, out int year) ? year : 0;
         });
         _words = new Lazy<string[]>(() => SpellingWords(_keys));
@@ -125,32 +142,33 @@ internal sealed class TuneIndex
     private TuneIndex(TuneIndex previous, StilTable entries, CancellationToken cancel)
     {
         _tunes = previous._tunes;
-        _redirects = previous._redirects;
+        _redirects = entries.Verified ?? previous._redirects;
         _words = previous._words;
         _years = previous._years;
-        _keys = (string[][])previous._keys.Clone();
-        Unavailable = previous.Unavailable;
+        _keys = previous._keys;
+        _comments = new string[_tunes.Length];
+        _unavailable = previous._unavailable;
+        CatalogueId = previous.CatalogueId;
         for (int i = 0; i < _tunes.Length; i++)
         {
             cancel.ThrowIfCancellationRequested();
             string next = StilKey(i, entries);
-            string[] row = _keys[i];
-            if (row[Stil] != next)
-                _keys[i] = [row[Name], row[Author], row[Rest], next];
+            string old = previous._comments[i];
+            _comments[i] = old == next ? old : next;
         }
     }
 
     /// <summary>First occurrence order, with just one string per distinct spelling.</summary>
-    internal static string[] SpellingWords(string[][] keys)
+    internal static string[] SpellingWords(string[] keys)
     {
         var words = new HashSet<string>(StringComparer.Ordinal);
         var seen = words.GetAlternateLookup<ReadOnlySpan<char>>();
         List<string> ordered = [];
-        foreach (string[] row in keys)
+        for (int row = 0; row < keys.Length; row += HeaderFields)
         {
             for (int field = Name; field <= Author; field++)
             {
-                ReadOnlySpan<char> text = row[field];
+                ReadOnlySpan<char> text = keys[row + field];
                 foreach (Range range in text.Split(' '))
                 {
                     ReadOnlySpan<char> part = text[range];
@@ -320,27 +338,28 @@ internal sealed class TuneIndex
         int rank = 0;
         foreach (Term term in terms)
         {
-            rank = Math.Max(rank, FieldOf(_keys[tune], term));
+            rank = Math.Max(rank, FieldOf(tune, term));
             if (rank == Fields)
                 break;
         }
         return rank;
     }
 
-    private static int FieldOf(string[] keys, Term term)
+    private int FieldOf(int tune, Term term)
     {
         for (int field = Math.Max(term.Field, 0); field < (term.Field < 0 ? Fields : term.Field + 1); field++)
         {
+            string key = field == Stil ? _comments[tune] : _keys[tune * HeaderFields + field];
             foreach (string text in term.Texts)
             {
-                if (keys[field].Contains(text, StringComparison.Ordinal))
+                if (key.Contains(text, StringComparison.Ordinal))
                     return field;
             }
             if (field > Author)
                 continue;
             foreach (string text in term.Guesses)
             {
-                if (keys[field].Contains(text, StringComparison.Ordinal))
+                if (key.Contains(text, StringComparison.Ordinal))
                     return field;
             }
         }
@@ -477,7 +496,7 @@ internal sealed class TuneIndex
                 // in the checkpoint. Its retry bit can also mean the file
                 // contradicted its path. Never attach that path's text until
                 // we can verify the identity again.
-                if (cached?.Facts is not null)
+                if (cached is not null)
                     redirects[i] = default;
                 return cached is null ? Failed(path) : cached with { ReadFailed = true };
             }
@@ -499,7 +518,7 @@ internal sealed class TuneIndex
             FoundTune current = tunes[i] = Read(i, old);
             // Compare what would actually be persisted. A verified but
             // displaced file still carries the retry bit on disk.
-            needsSave |= old != (redirects.ContainsKey(i) ? current with { ReadFailed = true } : current);
+            needsSave |= old != Persisted(i, current, redirects);
         }
         if (needsSave && tunes.Length == paths.Count)
             WriteCache(cacheFile, stamp, tunes, cancel, redirects);
@@ -514,15 +533,77 @@ internal sealed class TuneIndex
             ready = next;
             WriteCache(cacheFile, stamp, new ArraySegment<FoundTune>(tunes, 0, ready), cancel, redirects);
         }
+        return Build(root, songLengthsPath, stilPath, paths, tunes, redirects, cancel);
+    }
+
+    private static TuneIndex Build(string root, string lengths, string? stil, HvscPathList paths, FoundTune[] tunes,
+        IReadOnlyDictionary<int, Redirect> redirects, CancellationToken cancel)
+    {
         cancel.ThrowIfCancellationRequested();
-        string? failure = null;
-        var index = new TuneIndex(tunes, ReadStil(root, songLengthsPath, stilPath, cancel, out failure), redirects)
-            { StilError = failure };
+        StilTable entries = ReadStil(root, lengths, stil, redirects, cancel, out string? failure);
+        var index = new TuneIndex(tunes, entries, redirects) { CatalogueId = paths.CatalogueId, StilError = failure };
         cancel.ThrowIfCancellationRequested();
         _ = index._words.Value;   // here, in the background: the first misspelt word waited a second for them
         cancel.ThrowIfCancellationRequested();
         return index;
     }
+
+    // Keep every good row from this search. The profile's single cache
+    // file might now describe a different collection opened in another window.
+    internal TuneIndex RetryTitles(string root, string lengths, string? stil, bool refreshStil, CancellationToken cancel)
+    {
+        HvscPathList paths = HvscDatabaseIndex.CurrentPaths(lengths, cancel);
+        if (paths.CatalogueId != CatalogueId)
+            return Load(root, lengths, stil, null, cancel);
+
+        FoundTune[]? changed = null;
+        Dictionary<int, Redirect>? redirects = null;
+        Func<int, byte[], Redirect?>? verify = null;
+        bool save = false;
+        foreach (int i in _unavailable)
+        {
+            cancel.ThrowIfCancellationRequested();
+            FoundTune old = _tunes[i];
+            byte[] data;
+            try
+            {
+                data = SidPlayer.ReadSidFile(HvscCollection.FilePath(root, old.Path));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or InvalidDataException)
+            {
+                continue;
+            }
+
+            verify ??= HvscDatabaseIndex.VerifyPaths(lengths, paths, cancel);
+            FoundTune current = ParseTune(old.Path, data);
+            Redirect? redirect = verify(i, data);
+            Redirect? previous = _redirects.TryGetValue(i, out var known) ? known : null;
+            if (current == old && redirect == previous)
+                continue;
+
+            changed ??= (FoundTune[])_tunes.Clone();
+            redirects ??= new(_redirects);
+            changed[i] = current;
+            if (redirect is { } actual)
+                redirects[i] = actual;
+            else
+                redirects.Remove(i);
+            save |= old != Persisted(i, current, redirects);
+        }
+
+        cancel.ThrowIfCancellationRequested();
+        if (changed is null || redirects is null)
+            return refreshStil ? RetryStil(root, lengths, stil, cancel) : this;
+        if (save)
+            WriteCache(CacheFile, Stamp(root, lengths, paths), changed, cancel, redirects);
+        return Build(root, lengths, stil, paths, changed, redirects, cancel);
+    }
+
+    // A verified, displaced title carries the retry bit on disk. A digest
+    // used only for foreign STIL on an otherwise unkeyed path does not.
+    private static FoundTune Persisted(int row, FoundTune tune, IReadOnlyDictionary<int, Redirect>? redirects) =>
+        !tune.ReadFailed && redirects is not null && redirects.TryGetValue(row, out Redirect actual) && actual.Path != tune.Path
+            ? tune with { ReadFailed = true } : tune;
 
     private static string CacheFile => Path.Combine(AppConfigStore.ConfigDirectory, "hvsc-index.bin");
 
@@ -625,7 +706,7 @@ internal sealed class TuneIndex
 
     /// <summary>Each tune's STIL entry by its path; folder comments are left out.</summary>
     private static StilTable ReadStil(string root, string lengths, string? stilPath,
-        CancellationToken cancel, out string? failure)
+        IReadOnlyDictionary<int, Redirect> redirects, CancellationToken cancel, out string? failure)
     {
         failure = null;
         var entries = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -653,7 +734,7 @@ internal sealed class TuneIndex
             if (catalogue is null)
                 entries.Clear();
             else if (catalogue != lengths)
-                return MatchStil(entries, catalogue, lengths, cancel);
+                return MatchStil(root, entries, catalogue, lengths, redirects, cancel);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -665,33 +746,36 @@ internal sealed class TuneIndex
 
     // Only the fallback case needs the two catalogues. Join their hashes in
     // memory, without reopening each SID in a collection of tens of thousands.
-    private static StilTable MatchStil(Dictionary<string, string> entries, string source,
-        string target, CancellationToken cancel)
+    private static StilTable MatchStil(string root, Dictionary<string, string> entries, string source,
+        string target, IReadOnlyDictionary<int, Redirect> redirects, CancellationToken cancel)
     {
-        static IEnumerable<(string Path, UInt128 Hash)> Identities(string file, CancellationToken cancel)
-        {
-            cancel.ThrowIfCancellationRequested();
-            foreach (var (path, line) in HvscDatabaseIndex.SongLengthsIn(File.ReadAllBytes(file)))
-            {
-                cancel.ThrowIfCancellationRequested();
-                int separator = line.IndexOf('=');
-                if (separator <= 0)
-                    continue;
-                ReadOnlySpan<char> key = line.AsSpan(0, separator).Trim();
-                if (key.Length == 32 && UInt128.TryParse(key, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var hash))
-                    yield return (path, hash);
-            }
-        }
-
         var texts = new HvscPathMap<string>(entries);
-        var byHash = new Dictionary<UInt128, string?>();
-        foreach (var (path, hash) in Identities(source, cancel))
-            byHash.TryAdd(hash, texts.TryGetValue(path, out string? text) ? text : null);
+        var byHash = new Dictionary<UInt128, string?>(entries.Count);
+        foreach (var (_, path, hash) in HvscDatabaseIndex.Identities(source, cancel))
+            if (hash is { } key)
+                byHash.TryAdd(key, texts.TryGetValue(path, out string? text) ? text : null);
+
         var matched = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var (path, hash) in Identities(target, cancel))
+        Dictionary<int, Redirect>? verified = null;
+        foreach (var (row, path, declared) in HvscDatabaseIndex.Identities(target, cancel))
+        {
+            UInt128? hash = declared;
+            // Redirects already carry the real key from the header read.
+            // Only a warm, unkeyed row may need a separate bounded read.
+            if (hash is null && !redirects.ContainsKey(row)
+                && SongLengthDatabase.TryComputeFullFileMd5(HvscCollection.FilePath(root, path), null) is string md5
+                && UInt128.TryParse(md5, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var actual))
+            {
+                // A later STIL-only refresh can now use this digest even
+                // if the SID has gone offline in the meantime.
+                verified ??= new(redirects);
+                verified[row] = new Redirect(path, actual);
+                hash = actual;
+            }
             // An unmatched case variant must not alias a different, matched SID.
-            matched.TryAdd(path, byHash.GetValueOrDefault(hash) ?? string.Empty);
-        return new StilTable(new(matched), byHash);
+            matched.TryAdd(path, hash is { } key ? byHash.GetValueOrDefault(key) ?? string.Empty : string.Empty);
+        }
+        return new StilTable(new(matched), byHash) { Verified = verified };
     }
 
     // On a retry keep all the header work and the previous index visible.
@@ -699,7 +783,7 @@ internal sealed class TuneIndex
     internal TuneIndex RetryStil(string root, string lengths, string? stilPath, CancellationToken cancel)
     {
         string? failure = null;
-        var entries = ReadStil(root, lengths, stilPath, cancel, out failure);
+        var entries = ReadStil(root, lengths, stilPath, _redirects, cancel, out failure);
         cancel.ThrowIfCancellationRequested();
         return new TuneIndex(this, entries, cancel) { StilError = failure };
     }
@@ -735,6 +819,20 @@ internal sealed class TuneIndex
         return bytes[..size].SequenceEqual(bytes[size..]);
     }
 
+    // A timestamp change is a reason to fingerprint the catalogue again.
+    // Once that fingerprint matches, retain offline headers across touches.
+    // Compare the entire prefix up to the timestamp so even roots containing
+    // a pipe, where permitted, remain distinct.
+    private static bool SameCatalogue(ReadOnlySpan<char> saved, ReadOnlySpan<char> expected)
+    {
+        int id = expected.LastIndexOf('|');
+        int ticks = expected[..id].LastIndexOf('|') + 1;
+        int previousId = saved.LastIndexOf('|');
+        return previousId > ticks && saved[previousId..].SequenceEqual(expected[id..])
+            && saved[..ticks].SequenceEqual(expected[..ticks])
+            && long.TryParse(saved[ticks..previousId], NumberStyles.None, CultureInfo.InvariantCulture, out _);
+    }
+
     private static FoundTune[]? ReadCache(string file, string stamp, HvscPathList paths, TextPool credits,
         CancellationToken cancel, out bool needsSave, out bool verifyLegacy)
     {
@@ -746,8 +844,8 @@ internal sealed class TuneIndex
             bool legacy = saved.StartsWith("3|", StringComparison.Ordinal);
             if (!legacy && !saved.StartsWith("4|", StringComparison.Ordinal))
                 return null;
-            bool unbound = !saved.AsSpan(1).SequenceEqual(stamp.AsSpan(1));
-            if (unbound && !saved.AsSpan(1).SequenceEqual(stamp.AsSpan(1, stamp.LastIndexOf('|') - 1)))
+            bool unbound = saved.AsSpan(1).SequenceEqual(stamp.AsSpan(1, stamp.LastIndexOf('|') - 1));
+            if (!unbound && !SameCatalogue(saved.AsSpan(1), stamp.AsSpan(1)))
                 return null;
             int count = reader.ReadInt32();
             if (count < 0 || count > paths.Count)
@@ -801,7 +899,7 @@ internal sealed class TuneIndex
                     tune.Facts?.Write(writer);
                     // Preserve v4. Its retry bit makes only the few displaced
                     // files recheck their identity when this cache is reopened.
-                    writer.Write(tune.ReadFailed || redirects?.ContainsKey(i) == true);
+                    writer.Write(Persisted(i, tune, redirects).ReadFailed);
                 }
             });
         }

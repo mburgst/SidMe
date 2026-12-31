@@ -1,4 +1,5 @@
 using SidMe.Config;
+using SidMe.Hvsc;
 
 namespace SidMe.App;
 
@@ -8,10 +9,23 @@ internal sealed partial class PlayerSession
     // fallback. Keep its exact position and give the UI a turn between batches.
     private const int AttemptsPerPoll = 20;
     private PendingFiles? _pendingFiles;
+    // Keep at most one displaced selection while a replacement drop
+    // spans several batches. Never retain a chain of large playlists.
+    private PendingFiles? _displaced;
     private bool _recheckEnd;
     private bool RecheckingEnd => _recheckEnd && AutoAdvance && CurrentSongLength is not null;
     internal bool HasPendingFiles => _pendingFiles is not null || RecheckingEnd;
+    internal long SelectionGeneration { get; private set; }
     public long DropGeneration { get; private set; }
+
+    // Both browsers show the duration of the file's start song. Playback
+    // has verified the file identity, even for a renamed or external copy.
+    internal TuneDetails PlayingDetails(TuneDetails? row = null)
+    {
+        var info = Player.CurrentInfo;
+        return new TuneDetails(row?.Title ?? info.Title, row?.Author ?? info.Author, row?.Released ?? info.Released,
+            info.Songs, LengthOf(info.StartSong), Hvsc.Stil is { EntryLines.Count: > 1 });
+    }
 
     private sealed class PendingFiles(IEnumerable<string?> files, string? ended = null, IReadOnlyList<string>? playlist = null,
         bool goingBack = false) : IDisposable
@@ -30,6 +44,11 @@ internal sealed partial class PlayerSession
         // It does not depend on either the shuffle mode or the HVSC root.
         if (_pendingFiles?.Playlist is null)
             CancelPendingFiles(reconsiderEnd: true);
+        else if (_displaced is { Playlist: null })
+        {
+            _displaced.Dispose();
+            _displaced = null;
+        }
     }
 
     private void CancelPendingFiles(bool reconsiderEnd = false)
@@ -37,21 +56,34 @@ internal sealed partial class PlayerSession
         // A new order or catalogue invalidates the draw, not the fact that
         // the tune ended. Poll checks the current length before trying again.
         // Explicit cancellation, pause, stop and a successful load clear it.
+        SelectionGeneration++;
         _recheckEnd = reconsiderEnd && (_recheckEnd || _pendingFiles?.Ended is not null);
         _pendingFiles?.Dispose();
         _pendingFiles = null;
+        _displaced?.Dispose();
+        _displaced = null;
     }
 
     private string OpenNext(PendingFiles request)
     {
-        // Detach before Load: a successful load cancels any older request.
-        _pendingFiles = null;
+        // Detach only a continuation. A new drop must not discard an older
+        // selection if every candidate in its first batch is rejected.
+        if (_pendingFiles == request)
+            _pendingFiles = null;
         try
         {
             for (int attempts = 0; ; attempts++)
             {
                 if (attempts == AttemptsPerPoll)
                 {
+                    if (_pendingFiles?.Ended is not null)
+                        CancelPendingFiles(reconsiderEnd: true);
+                    else if (_pendingFiles is not null)
+                    {
+                        _displaced?.Dispose();
+                        _displaced = _pendingFiles;
+                    }
+                    SelectionGeneration++;
                     _pendingFiles = request;
                     return Compose(request.Ended, SkippedNote(request.Skipped), "Checking more files. X cancels.");
                 }
@@ -85,7 +117,14 @@ internal sealed partial class PlayerSession
             }
 
             if (request.Playlist is not null)
+            {
+                if (_pendingFiles is null)
+                {
+                    _pendingFiles = _displaced;
+                    _displaced = null;
+                }
                 throw new InvalidOperationException("None of the dropped files would load.");
+            }
             if (request.GoingBack)
                 return Compose(SkippedNote(request.Skipped), "There is no earlier tune to go back to.");
             if (request.Ended is null)
@@ -99,7 +138,7 @@ internal sealed partial class PlayerSession
         }
         finally
         {
-            if (_pendingFiles is null)
+            if (_pendingFiles != request)
                 request.Dispose();
         }
     }

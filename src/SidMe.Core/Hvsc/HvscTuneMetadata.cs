@@ -69,12 +69,9 @@ public sealed record HvscTuneMetadata(
                 if (local is not null && collection.LocalLengths && fileKey is not null
                     && songLengthError is null && collection.SongLengthsPath is string database)
                 {
-                    if (songLengths?.HvscPath is string matched)
-                    {
-                        if (!local.Equals(matched, StringComparison.OrdinalIgnoreCase))
-                            local = null;
-                    }
-                    else if (songLengths is null && HvscDatabaseIndex.DeclaresPath(database, local))
+                    string? matched = songLengths?.HvscPath;
+                    if (local != matched && ((matched is not null && !local.Equals(matched, StringComparison.OrdinalIgnoreCase))
+                        || HvscDatabaseIndex.DeclaresPath(database, local, fileKey)))
                         local = null;
                 }
                 if (local is not null)

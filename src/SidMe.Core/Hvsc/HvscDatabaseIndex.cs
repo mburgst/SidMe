@@ -113,7 +113,7 @@ internal static class HvscDatabaseIndex
         }
     }
 
-    private readonly record struct FileRange(int Start, int Length);
+    private readonly record struct FileRange(int Start, int Length, int Count);
     private sealed record SongIndex(Dictionary<UInt128, SongLengthEntry> ByMd5, Dictionary<string, List<FileRange>> ByFolder,
         bool[] HasKey, Dictionary<UInt128, List<SongLengthEntry>> Duplicates, string CatalogueId);
     private static readonly Lock BuildGate = new();
@@ -212,12 +212,14 @@ internal static class HvscDatabaseIndex
         SongIndex index = ForPaths(database, paths, cancel);
         return (ordinal, bytes) =>
         {
-            if (!index.HasKey[ordinal])
-                return null;
             Span<byte> digest = stackalloc byte[16];
             try { MD5.HashData(bytes, digest); }
             catch (Exception ex) when (ex is CryptographicException or PlatformNotSupportedException) { return null; }
             UInt128 key = BinaryPrimitives.ReadUInt128BigEndian(digest);
+            // Without a declared digest, a local STIL path is still usable.
+            // Another collection needs the actual bytes to prove a match.
+            if (!index.HasKey[ordinal])
+                return new Redirect(paths[ordinal], key);
             if (!index.ByMd5.TryGetValue(key, out var first))
                 return new Redirect(null, key);
             if (first.Ordinal == ordinal)
@@ -230,18 +232,63 @@ internal static class HvscDatabaseIndex
         };
     }
 
-    internal static bool DeclaresPath(string database, string path)
+    // With an actual digest, report only conflicting declarations. A pathless
+    // hit cannot override a different file explicitly listed at this path.
+    internal static bool DeclaresPath(string database, string path, string? exceptKey = null)
     {
         string folder = path[..(path.LastIndexOf('/') + 1)];
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { path[folder.Length..] };
-        foreach (var row in SongLengthsIn(database, folder, wantedNames: names))
+        bool conflict = false;
+        foreach (var row in SongLengthsIn(database, folder, selectNames: _ => names))
         {
             int at = row.Line.IndexOf('=');
-            if (at > 0 && row.Path.Equals(path, StringComparison.OrdinalIgnoreCase)
-                && SongLengthDatabase.IsMd5(row.Line[..at].Trim()))
-                return true;
+            if (at <= 0 || !row.Path.Equals(path, StringComparison.OrdinalIgnoreCase))
+                continue;
+            string key = row.Line[..at].Trim();
+            if (!SongLengthDatabase.IsMd5(key))
+                continue;
+            bool different = !key.Equals(exceptKey, StringComparison.OrdinalIgnoreCase);
+            if (row.Path == path)
+                return different;
+            conflict |= different;
         }
-        return false;
+        return conflict;
+    }
+
+    // Reuse the indexed comments and hashes for STIL joins. Walk in document
+    // order, including duplicates. Never decode all the duration lines again.
+    internal static IEnumerable<(int Row, string Path, UInt128? Key)> Identities(string database, CancellationToken cancel)
+    {
+        HvscPathList paths = CurrentPaths(database, cancel);
+        SongIndex index = ForPaths(database, paths, cancel);
+        UInt128[] keys = ArrayPool<UInt128>.Shared.Rent(paths.Count);
+        try
+        {
+            foreach (var (key, entry) in index.ByMd5)
+            {
+                cancel.ThrowIfCancellationRequested();
+                if (entry.Ordinal >= 0)
+                    keys[entry.Ordinal] = key;
+            }
+            foreach (var (key, copies) in index.Duplicates)
+            {
+                foreach (var copy in copies)
+                {
+                    cancel.ThrowIfCancellationRequested();
+                    if (copy.Ordinal >= 0)
+                        keys[copy.Ordinal] = key;
+                }
+            }
+            for (int i = 0; i < paths.Count; i++)
+            {
+                cancel.ThrowIfCancellationRequested();
+                yield return (i, paths[i], index.HasKey[i] ? keys[i] : null);
+            }
+        }
+        finally
+        {
+            ArrayPool<UInt128>.Shared.Return(keys);
+        }
     }
 
     // Share one immutable snapshot per catalogue pair for a large listing.
@@ -431,17 +478,19 @@ internal static class HvscDatabaseIndex
     /// the file. Keep their original order, including case-only variations.
     /// </summary>
     public static List<(string Path, string Line)> SongLengthsIn(string songLengthsPath, string folder,
-        CancellationToken cancel = default, HashSet<string>? wantedNames = null)
+        CancellationToken cancel = default, Func<int, HashSet<string>?>? selectNames = null)
     {
         cancel.ThrowIfCancellationRequested();
         Cached<SongIndex> index = SongLengths.GetEntry(songLengthsPath, cancel);
         var found = new List<(string Path, string Line)>();
-        if (!index.Value.ByFolder.TryGetValue(folder, out var runs))
-            return found;
-
+        // A replacement may move the end of a run without changing size
+        // or time. Check this very handle before trusting even an absent folder.
         using var file = new FileStream(songLengthsPath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, bufferSize: 0);
-        if (file.Length == index.Stamp.Length)
+        if (file.Length == index.Stamp.Length && index.Edges.Matches(file))
         {
+            if (!index.Value.ByFolder.TryGetValue(folder, out var runs))
+                return found;
+            var wantedNames = selectNames?.Invoke(runs.Sum(run => run.Count));
             bool complete = true;
             foreach (FileRange run in runs)
             {
@@ -468,9 +517,10 @@ internal static class HvscDatabaseIndex
 
         // A replacement may have moved every offset while the file was opening.
         cancel.ThrowIfCancellationRequested();
+        Invalidate();
         found.Clear();
         byte[] all = File.ReadAllBytes(songLengthsPath);
-        AddFolder(all, all.Length, folder, wantedNames, found, cancel);
+        AddFolder(all, all.Length, folder, selectNames?.Invoke(int.MaxValue), found, cancel);
         return found;
     }
 
@@ -576,7 +626,7 @@ internal static class HvscDatabaseIndex
         var folders = new Dictionary<string, List<FileRange>>(StringComparer.OrdinalIgnoreCase);
         List<FileRange>? ranges = null;
         ReadOnlySpan<byte> previous = default;
-        int runStart = 0;
+        int runStart = 0, firstPath = 0;
         int pathComment = -1;
         var hasKey = new List<bool>(bytes.Length / 85);
         var duplicates = new Dictionary<UInt128, List<SongLengthEntry>>();
@@ -599,7 +649,8 @@ internal static class HvscDatabaseIndex
                     ReadOnlySpan<byte> folder = comment[..(comment.LastIndexOf((byte)'/') + 1)];
                     if (!folder.SequenceEqual(previous))
                     {
-                        ranges?.Add(new FileRange(runStart, start - runStart));
+                        ranges?.Add(new FileRange(runStart, start - runStart, hasKey.Count - 1 - firstPath));
+                        firstPath = hasKey.Count - 1;
                         string name = SidCharset.HvscDocuments.GetString(folder);
                         if (!folders.TryGetValue(name, out ranges))
                             folders.Add(name, ranges = []);
@@ -634,7 +685,7 @@ internal static class HvscDatabaseIndex
                 }
             }
         }
-        ranges?.Add(new FileRange(runStart, bytes.Length - runStart));
+        ranges?.Add(new FileRange(runStart, bytes.Length - runStart, hasKey.Count - firstPath));
         return new SongIndex(entries, folders, [.. hasKey], duplicates, Convert.ToHexString(SHA256.HashData(bytes)));
     }
 
@@ -669,6 +720,11 @@ internal static class HvscDatabaseIndex
         public bool Matches(string path)
         {
             using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, bufferSize: 0);
+            return Matches(file);
+        }
+
+        public bool Matches(FileStream file)
+        {
             Span<byte> data = stackalloc byte[Size];
             if (file.ReadAtLeast(data[..Head.Length], Head.Length, throwOnEndOfStream: false) != Head.Length
                 || !data[..Head.Length].SequenceEqual(Head) || file.Length < Head.Length + Tail.Length)
