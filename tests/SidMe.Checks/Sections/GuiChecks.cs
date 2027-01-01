@@ -9,6 +9,7 @@ using SidMe.App;
 using SidMe.Checks.Harness;
 using SidMe.Config;
 using SidMe.Gui;
+using SidMe.Media;
 
 namespace SidMe.Checks.Sections;
 
@@ -85,6 +86,45 @@ internal static class GuiChecks
             window.Close();
             return opened && subtune && paused && next && advance;
         }, "A.sid playing and marked in its folder; N, Space, PgDn and A each did their part");
+
+        Check("the window honours local transport actions newer than media callbacks", () =>
+        {
+            (PlayerViewModel player, MainWindow window) = Open(new StartRequest.PlayFile(tunes[0], 1));
+            using PlayerSession session = player.Session;
+            try
+            {
+                Action<MediaCommand>? send = null;
+                player.UseMediaKeys(press => { send = press; return null; });
+                foreach (PhysicalKey key in new[] { PhysicalKey.S, PhysicalKey.Space })
+                {
+                    player.Play(tunes[0]);
+                    send!(MediaCommand.Next);
+                    Press(window, key);
+                    player.Tick();
+                    if (session.CurrentFile != tunes[0] || player.IsPlaying)
+                        return false;
+                    send(MediaCommand.Next);
+                    player.Tick();
+                    if (session.CurrentFile != tunes[1] || !player.IsPlaying)
+                        return false;
+                }
+                foreach (MediaCommand command in new[] { MediaCommand.Next, MediaCommand.Pause, MediaCommand.Stop })
+                {
+                    send!(command);
+                    window.OpenDropped([tunes[0], tunes[1]]);
+                    player.Tick();
+                    if (session.CurrentFile != tunes[0] || !player.IsPlaying)
+                        return false;
+                    send(MediaCommand.Next);
+                    player.VolumeDown();
+                    player.Tick();
+                    if (session.CurrentFile != tunes[1] || !player.IsPlaying)
+                        return false;
+                }
+                return true;
+            }
+            finally { window.Close(); }
+        }, "S, Space and drops supersede older keys. A later Next still works, including across volume changes");
 
         Check("a file change closes the old subtune list and ignores its late selection", () =>
         {
@@ -362,6 +402,46 @@ internal static class GuiChecks
             window.Close();
             return marked && list && unmarked;
         }, "the star on and off again, the tune on top of the recent ones, the favourites as the playlist");
+
+        Check("a favourite edit retains unchanged rows, selection and the playing mark across another writer's changes", () =>
+        {
+            var (_, files) = Fixtures.ShortTuneCollection(env.Scratch, "gui-star-rows", ["One.sid", "Two.sid", "Three.sid"], 1, "0:30");
+            LibraryTune[] stars = [.. files.Select(file => new LibraryTune(file, Path.GetFileName(file), "Composer"))];
+            var other = new UserLibrary();
+            var (player, window) = Open(new StartRequest.Nothing());
+            using PlayerSession session = player.Session;
+            try
+            {
+                foreach (var tune in stars)
+                    other.SetFavourite(tune, true);
+                player.Play(files[2]);
+                var view = player.Library;
+                view.RefreshLists(files[2]);
+                var before = view.Favourites;
+                var playing = before[^1];
+                view.SelectedFavourite = playing;
+                other.SetFavourite(stars[1], false);
+                view.RefreshLists(files[2]);
+                if (before.Count != view.Favourites.Count + 1 || view.Favourites[^1] != playing
+                    || view.Favourites[^2] != before[^3] || view.SelectedFavourite != playing || !playing.IsCurrent)
+                    return false;
+                other.SetFavourite(stars[0], false);
+                other.SetFavourite(stars[0] with { Title = "Updated", Author = "New credit" }, true);
+                view.RefreshLists(files[2]);
+                if (view.SelectedFavourite != playing || view.Favourites[^2] != playing
+                    || view.Favourites[^1] is not { Name: "Updated", Detail: "New credit" })
+                    return false;
+                other.SetFavourite(stars[2], false);
+                view.RefreshLists(files[2]);
+                return view.SelectedFavourite is null && view.Favourites.All(row => !row.IsCurrent);
+            }
+            finally
+            {
+                window.Close();
+                foreach (var tune in stars)
+                    other.SetFavourite(tune, false);
+            }
+        }, "one removal reuses both sides, a reorder preserves the current row and an edited credit is refreshed");
 
         Check("an open favourite menu keeps the action it offered across another session's edit", () =>
         {

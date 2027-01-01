@@ -125,6 +125,108 @@ internal static class MediaChecks
             return true;
         }, "seven Next events cost 20 lookups, a reversal goes back and Pause or Stop clears later starts");
 
+        r.Check("local transport actions supersede only older media events", () =>
+        {
+            var (root, tunes) = Fixtures.ShortTuneCollection(env.Scratch, "media-older", ["A.sid", "B.sid", "C.sid", "D.sid"], 1, "0:05");
+            string[] drop = [.. Enumerable.Range(1, 20).Select(i => Path.Combine(root, $"gone{i}.sid")), tunes[2]];
+            using var session = new PlayerSession(new SidPlayer(env.Roms),
+                new AppConfiguration { HvscRootFolder = root, AutoAdvance = false, Volume = 0 }, env.Roms);
+            var app = new PlayerApp(session, null, null);
+            IDialogHost dialog = app;
+            Action<MediaCommand>? send = null;
+            app.UseMediaKeys(press => { send = press; return null; });
+            foreach (ConsoleKey key in new[] { ConsoleKey.S, ConsoleKey.Spacebar, ConsoleKey.X })
+            {
+                session.LoadTune(tunes[0]);
+                session.PlayDropped(drop);
+                send!(MediaCommand.Next);
+                if (!app.InputReady(() => true))
+                    return false;
+                app.Dispatch(key);
+                app.InputReady(() => false);
+                if (session.CurrentFile != tunes[0] || session.HasPendingFiles || session.Player.IsPlaying != (key == ConsoleKey.X))
+                    return false;
+                send(MediaCommand.Next);
+                dialog.Idle();
+                if (session.CurrentFile != tunes[1] || !session.Player.IsPlaying)
+                    return false;
+            }
+            foreach (MediaCommand command in new[] { MediaCommand.Next, MediaCommand.Pause, MediaCommand.Stop })
+            {
+                send!(command);
+                dialog.Run(() => session.PlayFromList([tunes[2], tunes[3]], tunes[2]));
+                dialog.Idle();
+                if (session.CurrentFile != tunes[2] || !session.Player.IsPlaying)
+                    return false;
+                send(MediaCommand.Next);
+                dialog.Run(() => session.AdjustVolume(1));
+                dialog.Idle();
+                if (session.CurrentFile != tunes[3])
+                    return false;
+            }
+            dialog.Run(() => { send!(MediaCommand.Next); return session.Stop(); });
+            dialog.Idle();
+            return session.CurrentFile == tunes[2] && session.Player.IsPlaying;
+        }, "S, Space, X and a new list win over queued keys. Volume and callbacks during or after a command preserve Next");
+
+        r.Check("Play respects a pending shuffle across batch boundaries", () =>
+        {
+            var (root, tunes) = Fixtures.ShortTuneCollection(env.Scratch, "media-resume", ["A.sid", "B.sid"], 1, "0:05");
+            string[] gaps = [.. Enumerable.Range(1, 40).Select(i => Path.Combine(root, $"gone{i}.sid"))];
+            foreach (int missing in new[] { 19, 20, 21, 40 })
+            foreach (bool split in new[] { false, true })
+            {
+                using var session = new PlayerSession(new SidPlayer(env.Roms),
+                    new AppConfiguration { HvscRootFolder = root, AutoAdvance = false, Volume = 0, PlayOrder = PlayOrders.ShuffleFolder },
+                    env.Roms) { Dice = new LastIndex() };
+                session.PlayFromList([.. tunes, .. gaps.Take(missing)], tunes[0]);
+                session.Stop();
+                var app = new PlayerApp(session, null, null);
+                Action<MediaCommand>? send = null;
+                app.UseMediaKeys(press => { send = press; return null; });
+                send!(MediaCommand.Next);
+                if (split)
+                    app.IdleForChecks();
+                send(MediaCommand.Play);
+                for (int i = 0; i < 4; i++)
+                    app.IdleForChecks();
+                if (session.HasPendingFiles || session.CurrentFile != tunes[1] || !session.Player.IsPlaying)
+                    return false;
+            }
+            return true;
+        }, "Next and Play together or apart reach B after 19, 20, 21 or 40 missing files, even in a dialog");
+
+        r.Check("a relative media toggle acts on the stepped tune", () =>
+        {
+            var (root, tunes) = Fixtures.ShortTuneCollection(env.Scratch, "media-toggle", ["A.sid", "B.sid", "C.sid"], 1, "0:05");
+            using var session = new PlayerSession(new SidPlayer(env.Roms),
+                new AppConfiguration { HvscRootFolder = root, AutoAdvance = false, Volume = 0 }, env.Roms);
+            using var driver = new SessionDriver(session, new StatusLine());
+            FakeMedia? fake = null;
+            driver.UseMediaKeys(press => fake = new FakeMedia(press));
+            foreach (MediaCommand step in new[] { MediaCommand.Next, MediaCommand.Previous })
+            foreach (bool split in new[] { false, true })
+            {
+                session.Reopen(tunes[0], 1);
+                fake!.Press(step);
+                if (split)
+                    driver.WatchPlayback();
+                fake.Press(MediaCommand.Toggle);
+                driver.WatchPlayback();
+                if (session.CurrentFile != tunes[step == MediaCommand.Next ? 1 : 2] || session.Player.IsPlaying)
+                    return false;
+            }
+            session.Reopen(tunes[0], 1);
+            fake!.Press(MediaCommand.Next);
+            fake.Press(MediaCommand.Next);
+            fake.Press(MediaCommand.Toggle);
+            driver.WatchPlayback();
+            if (session.CurrentFile != tunes[1] || !session.Player.IsPlaying)
+                return false;
+            driver.WatchPlayback();
+            return session.CurrentFile == tunes[2] && !session.Player.IsPlaying;
+        }, "Next or Previous then Toggle pause the new tune. Two steps then Toggle still take two passes");
+
         r.Check("queued successful media steps retain their order across passes", () =>
         {
             var (root, tunes) = Fixtures.ShortTuneCollection(env.Scratch, "media-repeat", ["A.sid", "B.sid", "C.sid"], 1, "0:05");
@@ -173,11 +275,35 @@ internal static class MediaChecks
                 && !session.Player.IsPlaying && !session.Player.CacheInfo.PlayingFromCache && session.Player.CurrentTime == TimeSpan.Zero;
         }, "Pause while paused is ignored, Stop returns to zero and a second Stop has no effect");
 
-        r.Check("media Pause and Stop cancel a pending file even on a silent device", () =>
+        r.Check("media Play continues a pending drop even on an empty player", () =>
+        {
+            var (root, tunes) = Fixtures.ShortTuneCollection(env.Scratch, "media-drop-play", ["A.sid", "B.sid"], 1, "0:05");
+            string[] drop = [.. Enumerable.Range(1, 20).Select(i => Path.Combine(root, $"gone{i}.sid")), tunes[1]];
+            using var session = new PlayerSession(new SidPlayer(env.Roms),
+                new AppConfiguration { HvscRootFolder = root, AutoAdvance = false, Volume = 0 }, env.Roms);
+            using var driver = new SessionDriver(session, new StatusLine());
+            FakeMedia? fake = null;
+            driver.UseMediaKeys(press => fake = new FakeMedia(press));
+            foreach (bool empty in new[] { true, false })
+            {
+                if (!empty)
+                    session.Reopen(tunes[0], 1);
+                session.PlayDropped(drop);
+                fake!.Press(MediaCommand.Play);
+                if (driver.RunMedia(out Exception? error) is not null || error is not null || !session.HasPendingFiles)
+                    return false;
+                driver.WatchPlayback();
+                if (session.CurrentFile != tunes[1] || !session.Player.IsPlaying)
+                    return false;
+            }
+            return true;
+        }, "Play causes neither a misleading loading prompt nor a restart of the previous tune");
+
+        r.Check("media Pause, Toggle and Stop cancel a pending file even on a silent device", () =>
         {
             (string root, string[] tunes) = Fixtures.ShortTuneCollection(env.Scratch, "media-pending", ["A.sid", "B.sid"], 1, "0:01");
             string[] drop = [.. Enumerable.Range(1, 20).Select(i => Path.Combine(root, $"gone{i}.sid")), tunes[1]];
-            foreach (MediaCommand command in new[] { MediaCommand.Pause, MediaCommand.Stop })
+            foreach (MediaCommand command in new[] { MediaCommand.Pause, MediaCommand.Toggle, MediaCommand.Stop })
             foreach (string initial in new[] { "empty", "paused", "pcm" })
             {
                 using var session = new PlayerSession(new SidPlayer(env.Roms), new AppConfiguration { HvscRootFolder = root, Volume = 0 }, env.Roms);
@@ -198,7 +324,7 @@ internal static class MediaChecks
                 fake!.Press(command);
                 driver.WatchPlayback();
                 driver.WatchPlayback();
-                bool keepPosition = initial == "pcm" && command == MediaCommand.Pause;
+                bool keepPosition = initial == "pcm" && command != MediaCommand.Stop;
                 if (driver.Status.Error is not null || session.HasPendingFiles || session.Player.IsPlaying ||
                     session.CurrentFile != (initial == "empty" ? null : tunes[0]) ||
                     session.Player.CurrentTime != TimeSpan.FromMilliseconds(keepPosition ? 250 : 0))
@@ -211,14 +337,14 @@ internal static class MediaChecks
         {
             var (root, tunes) = Fixtures.ShortTuneCollection(env.Scratch, "media-end", ["A.sid", "B.sid"], 1, "0:01");
             string[] delayed = [tunes[0], .. Enumerable.Range(1, 20).Select(i => Path.Combine(root, $"gone{i}.sid")), tunes[1]];
-            foreach (string timing in new[] { "before", "after", "pending", "off-on", "control" })
+            foreach (string timing in new[] { "before", "after", "pending", "pending-play", "off-on", "control" })
             {
                 using var session = new PlayerSession(new SidPlayer(env.Roms),
                     new AppConfiguration { HvscRootFolder = root, AutoAdvance = true, Volume = 0 }, env.Roms);
                 FakeMedia? fake = null;
                 using var driver = new SessionDriver(session, new StatusLine());
                 driver.UseMediaKeys(press => fake = new FakeMedia(press));
-                bool pending = timing is "pending" or "off-on";
+                bool pending = timing is "pending" or "pending-play" or "off-on";
                 session.PlayFromList(pending ? delayed : tunes, tunes[0]);
                 session.Stop();
                 if (!Fixtures.WaitWhileRendering(session.Player, TimeSpan.FromSeconds(30)).Complete)
@@ -236,9 +362,9 @@ internal static class MediaChecks
                         session.ToggleAutoAdvance();
                 }
                 if (timing != "control")
-                    fake!.Press(MediaCommand.Pause);
+                    fake!.Press(timing == "pending-play" ? MediaCommand.Play : MediaCommand.Pause);
                 driver.WatchPlayback();
-                if (timing == "control")
+                if (timing is "control" or "pending-play")
                 {
                     if (session.CurrentFile != tunes[1] || !session.Player.IsPlaying)
                         return false;
@@ -251,9 +377,18 @@ internal static class MediaChecks
                     session.CurrentFile != tunes[0] || session.Player.CurrentTime < TimeSpan.FromMilliseconds(500) ||
                     (timing != "before" && session.Player.CurrentTime != TimeSpan.FromSeconds(1)))
                     return false;
+                if (timing == "after")
+                {
+                    // Once the advance was explicitly cancelled, the next
+                    // Play really is a request to restart the finished tune.
+                    fake!.Press(MediaCommand.Play);
+                    driver.WatchPlayback();
+                    if (session.CurrentFile != tunes[0] || !session.Player.IsPlaying)
+                        return false;
+                }
             }
             return true;
-        }, "Pause retains A before or after its end, during a draw and across auto off/on. Without Pause B starts.");
+        }, "Pause retains A before or after its end, during a draw and across auto off/on. Play during the draw still reaches B.");
 
         r.Check("Windows' media controls accept the player", () =>
         {

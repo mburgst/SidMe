@@ -126,16 +126,19 @@ internal static class Paths
         }
     }
 
+    /// <summary>Share directory scans only within one read of a list.</summary>
+    internal static IEqualityComparer<string> ScannedFileNames()
+    {
+        NameScan? scan = null;
+        return EqualityComparer<string>.Create(
+            (a, b) => a == b || (a is not null && b is not null && SameFile(a, b, scan ??= new())),
+            StringComparer.OrdinalIgnoreCase.GetHashCode);
+    }
+
     /// <summary>One full path per file, preserving the input order.</summary>
     public static IEnumerable<string> UniqueFiles(IEnumerable<string> files)
     {
-        // Only spelling collisions need directory scans. Share those scans
-        // within one enumeration, never with a later drop or a second pass.
-        NameScan? scan = null;
-        var comparer = EqualityComparer<string>.Create(
-            (a, b) => a == b || (a is not null && b is not null && SameFile(a, b, scan ??= new())),
-            StringComparer.OrdinalIgnoreCase.GetHashCode);
-        var seen = new HashSet<string>(comparer);
+        var seen = new HashSet<string>(ScannedFileNames());
         foreach (string file in files)
             if (FullPath(file) is string path && seen.Add(path))
                 yield return path;

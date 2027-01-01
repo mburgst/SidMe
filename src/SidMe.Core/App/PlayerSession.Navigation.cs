@@ -13,6 +13,7 @@ internal sealed partial class PlayerSession
     // spans several batches. Never retain a chain of large playlists.
     private PendingFiles? _displaced;
     private bool _recheckEnd;
+    private (int Attempt, long Due)? _shuffleRetry;
     private bool RecheckingEnd => _recheckEnd && AutoAdvance && CurrentSongLength is not null;
     internal bool HasPendingFiles => _pendingFiles is not null || RecheckingEnd;
     internal long SelectionGeneration { get; private set; }
@@ -42,7 +43,14 @@ internal sealed partial class PlayerSession
     {
         // A drop (including a single folder) already has an explicit order.
         // It does not depend on either the shuffle mode or the HVSC root.
-        if (_pendingFiles?.Playlist is null)
+        if (_pendingFiles is { Playlist: null } draw && _displaced?.Playlist is not null)
+        {
+            draw.Dispose();
+            _pendingFiles = _displaced;
+            _displaced = null;
+            SelectionGeneration++;
+        }
+        else if (_pendingFiles?.Playlist is null)
             CancelPendingFiles(reconsiderEnd: true);
         else if (_displaced is { Playlist: null })
         {
@@ -57,6 +65,7 @@ internal sealed partial class PlayerSession
         // the tune ended. Poll checks the current length before trying again.
         // Explicit cancellation, pause, stop and a successful load clear it.
         SelectionGeneration++;
+        _shuffleRetry = null;
         _recheckEnd = reconsiderEnd && (_recheckEnd || _pendingFiles?.Ended is not null);
         _pendingFiles?.Dispose();
         _pendingFiles = null;
@@ -116,15 +125,15 @@ internal sealed partial class PlayerSession
                 return Compose(list, skipped, DescribeLoad(loaded));
             }
 
-            if (request.Playlist is not null)
+            // A replacement may itself be a failed history or shuffle
+            // search. Restore the displaced selection in either case.
+            if (_pendingFiles is null && _displaced is not null)
             {
-                if (_pendingFiles is null)
-                {
-                    _pendingFiles = _displaced;
-                    _displaced = null;
-                }
-                throw new InvalidOperationException("None of the dropped files would load.");
+                _pendingFiles = _displaced;
+                _displaced = null;
             }
+            if (request.Playlist is not null)
+                throw new InvalidOperationException("None of the dropped files would load.");
             if (request.GoingBack)
                 return Compose(SkippedNote(request.Skipped), "There is no earlier tune to go back to.");
             if (request.Ended is null)

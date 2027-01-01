@@ -97,7 +97,7 @@ internal sealed partial class PlayerSession
 
     // A different collection can supply a different length for the same
     // external SID. Let an existing WAV finish against its original length.
-    private void RefreshRenderLength(bool held = false)
+    private string? RefreshRenderLength(bool held = false)
     {
         // Poll may already have handed playback to auto-advance while
         // waiting for the WAV. The new duration moves the end forward.
@@ -112,14 +112,18 @@ internal sealed partial class PlayerSession
         if (ExportInProgress is not null)
         {
             _resizeAfterExport = true;
-            return;
+            return null;
         }
-        if (RestartMix(held) is string error)
+        if (RestartMix(held, out string? warning) is string error)
             throw new InvalidOperationException($"PCM cache not started: {error}");
+        return warning;
     }
 
-    private string? RestartMix(bool held = false)
+    private string? RestartMix() => RestartMix(false, out _);
+
+    private string? RestartMix(bool held, out string? warning)
     {
+        warning = null;
         AudioCacheInfo? old = _resizeAfterExport && _wasPlaying ? Player.CacheInfo : null;
         string? failure = TryStartPrerender().Failure;
         RestartComparison();
@@ -127,7 +131,7 @@ internal sealed partial class PlayerSession
         // between reading the cache and starting its replacement is safe too.
         if (failure is null && old is { PlayingFromCache: true } && !Player.IsPlaying
             && (held || Player.CurrentTime == old.Total) && Player.CurrentTime < Player.CacheInfo.Total)
-            StartPlayback();
+            warning = StartRequestedPlayback();
         return failure;
     }
 
@@ -136,8 +140,8 @@ internal sealed partial class PlayerSession
         if (!_resizeAfterExport || !HasTune || Player.CacheInfo is not { Rendering: false } cache)
             return null;
         string? outcome = ExportOutcome(cache);
-        RefreshRenderLength();
-        return outcome;
+        string? warning = RefreshRenderLength();
+        return warning is null ? outcome : Compose(outcome, SaveNote(warning));
     }
 
     public string ExportWav()
@@ -189,8 +193,7 @@ internal sealed partial class PlayerSession
         {
             bool resume = WaitingForExtension;
             Player.SetCachePlayback(false);
-            if (resume && !Player.IsPlaying)
-                StartPlayback();
+            string? warning = resume && !Player.IsPlaying ? StartRequestedPlayback() : null;
             // M can arrive just after the last PCM block and before Poll.
             // That natural end must not be reported as a live engine error.
             SyncPlaybackState();
@@ -198,20 +201,11 @@ internal sealed partial class PlayerSession
             // The live engine stands still while the cache plays and cannot seek,
             // so it carries on from where it was when the cache took over. Say so,
             // or the jump sounds like a fault.
-            return $"Playback source: live SID emulation, resuming at {TimeFormat.Position(Player.CurrentTime, CurrentSongLength)}.";
+            return WithSaveWarning($"Playback source: live SID emulation, resuming at {TimeFormat.Position(Player.CurrentTime, CurrentSongLength)}.", warning);
         }
 
-        // A failed emulation may still have a playable prefix. Repeating M
-        // at its end must not relaunch the same failing job on every press.
-        if (cache is { Rendering: false, Complete: false, LastResult: < 0 })
-        {
-            if (cache.RenderedSamples == 0)
-                return $"No PCM audio was rendered. {cache.LastError}";
-            if (Player.CurrentTime >= cache.Rendered)
-                return $"PCM rendering stopped at {TimeFormat.Duration(cache.Rendered)}. Seek back to play the rendered part.";
-        }
-        else if (RestartIdlePrerender(cache, needed: null) is string restarted)
-            return restarted + " M works in a moment.";
+        if (RestartIdlePrerender(cache, needed: null) is string restarted)
+            return restarted;
 
         // Enabled goes true the moment rendering starts, but the cache is empty
         // until the first samples land, and switching to it then failed.
@@ -252,21 +246,31 @@ internal sealed partial class PlayerSession
     }
 
     /// <summary>
-    /// Starts the prerender again when there is no cache for a seek or for M: after
-    /// X, or a render that failed or never started, or one cancelled short of
-    /// <paramref name="needed"/>. They answered "Start PCM cache rendering first
-    /// with K", but K is the WAV export, which writes a file. The bridge keeps
-    /// the audible prefix while rebuilding the engine state.
+    /// Starts a missing render or restarts one cancelled short of
+    /// <paramref name="needed"/>. The bridge keeps the audible prefix while
+    /// rebuilding the engine state. A failed render can only play its prefix.
     /// </summary>
     private string? RestartIdlePrerender(AudioCacheInfo cache, TimeSpan? needed)
     {
         if (cache.Rendering || cache.Complete || (_compared is not null && Player.CompareInfo.HeardOther))
             return null;
+        // A failed emulation may have a playable prefix. Neither M nor
+        // a seek beyond it can make the same failing job go any further.
+        if (cache.LastResult < 0)
+        {
+            if (cache.RenderedSamples == 0)
+                return $"No PCM audio was rendered. {cache.LastError}";
+            return (needed ?? Player.CurrentTime) < cache.Rendered ? null
+                : $"PCM rendering stopped at {TimeFormat.Duration(cache.Rendered)}. Seek back to play the rendered part.";
+        }
         if (cache.RenderedSamples > 0 && needed is TimeSpan position && position < cache.Rendered)
             return null;
 
         string? failure = TryStartPrerender().Failure;
-        return failure is null ? "Rendering the PCM cache again." : $"PCM cache not started: {failure}";
+        if (failure is not null)
+            return $"PCM cache not started: {failure}";
+        return needed is null ? "Rendering the PCM cache again. M works in a moment."
+            : "Rendering the PCM cache again. Seeking works once it has rendered that far.";
     }
 
     /// <summary>X ends a comparison first, then a download, then an export or the automatic render.</summary>
@@ -290,25 +294,31 @@ internal sealed partial class PlayerSession
     public string CancelCacheRender()
     {
         // A key press with nothing running changes nothing and says so.
-        if (!Player.CacheInfo.Rendering)
+        AudioCacheInfo before = Player.CacheInfo;
+        if (!before.Rendering)
             return "No PCM cache render is running.";
 
         bool held = Player.CancelAndCheckForPause();
         if (_resizeAfterExport)
         {
-            RefreshRenderLength(held);
-            return "WAV export cancelled. Rendering the new song length.";
+            return WithSaveWarning("WAV export cancelled. Rendering the new song length.", RefreshRenderLength(held));
         }
         RenderChanged();
+        AudioCacheInfo cache = Player.CacheInfo;
+        // X may land after the last block but before Poll has moved the
+        // playback request to _advancePending. Do not turn that end into
+        // an explicit pause. A real Pause or Stop clears both requests.
+        if (held && cache.Position == cache.Total && (_wasPlaying || _advancePending)
+            && AutoAdvance && CurrentSongLength is TimeSpan length && cache.Position >= length)
+            return before.WavPath.Length > 0
+                ? "WAV export cancelled. Moving on at the end of the song."
+                : "PCM cache render cancelled. Moving on at the end of the song.";
         if (held)
             SyncPlaybackState();
-        AudioCacheInfo cache = Player.CacheInfo;
         if (cache.Complete)
             return "PCM cache ready. The export has stopped.";
         if (held && cache.Position == cache.Total)
-            return _advancePending && AutoAdvance
-                ? "WAV export cancelled. Moving on at the end of the song."
-                : "PCM cache render cancelled at the end. Space renders the new mix and plays it from the start.";
+            return "PCM cache render cancelled at the end. Space renders the new mix and plays it from the start.";
         if (held)
             return "PCM cache render cancelled. Paused at the same position. Space renders the new mix and resumes here.";
         if (Player.CompareInfo.HeardOther)
@@ -330,7 +340,11 @@ internal sealed partial class PlayerSession
         var rendered = b?.Rendered ?? cache.Rendered;
         if (!complete && !rendering && position >= rendered && position < cache.Total)
         {
-            string retry = b is null ? "Seek past it to render again." : "X returns to A.";
+            string retry = b is null
+                ? cache.LastResult < 0 ? "Seek back to play the rendered part." : "Seek past it to render again."
+                : cache is { Rendering: false, Complete: false, LastResult: < 0 } && cache.Rendered < position
+                    ? "Seek back to the shared part or press S, then X to end the comparison."
+                    : "X returns to A.";
             return $"Reached the end of the rendered part at {TimeFormat.Duration(position)}. Space replays this part. {retry}";
         }
         if (position < cache.Total && (!complete || position < rendered))
@@ -356,7 +370,7 @@ internal sealed partial class PlayerSession
             requested = TimeSpan.Zero;
 
         if (RestartIdlePrerender(cache, requested) is string restarted)
-            return restarted + " Seeking works once it has rendered that far.";
+            return restarted;
 
         // Render progress describes A's new samples only. B may be playing, or
         // the previous voice mix may still be available while A catches up.
@@ -382,14 +396,12 @@ internal sealed partial class PlayerSession
         AudioCacheInfo after = Player.CacheInfo;
         TimeSpan reached = after.Position;
         Player.SetCachePlayback(true);
-        if (resume && reached < after.Total)
-            StartPlayback();
+        string? warning = resume && reached < after.Total ? StartRequestedPlayback() : null;
 
         bool catchingUp = _compared is not null && Player.CompareInfo is { HeardOther: true } other
             ? other.Rendering && reached > other.Rendered
             : after.Rendering && reached > after.Rendered;
-        if (catchingUp)
-            return $"Seeked PCM cache to {TimeFormat.Position(reached, after.Total)}. The new mix is still rendering.";
-        return $"Seeked PCM cache to {TimeFormat.Position(reached, after.Total)}.";
+        string message = $"Seeked PCM cache to {TimeFormat.Position(reached, after.Total)}.";
+        return WithSaveWarning(catchingUp ? message + " The new mix is still rendering." : message, warning);
     }
 }

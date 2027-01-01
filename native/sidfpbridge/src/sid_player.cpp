@@ -249,7 +249,7 @@ namespace sidfp::detail
         // A failed first Play has no audible tail, just like M completing a
         // cold background fill. Only preserve queued audio after a real read.
         preparedForReturn_ = pcmRing_.readCount() == 0;
-        if (pcmRing_.prime(PcmPrimeSamples, [this](auto& chunk) { return renderLive(chunk, liveError_); }))
+        if (pcmRing_.prime(reserve_.prime, [this](auto& chunk) { return renderLive(chunk, liveError_); }))
         {
             preparedForReturn_ = false;
             return 0;
@@ -478,7 +478,7 @@ namespace sidfp::detail
         job.sourceChips = engine_.installedSIDs();
         // Both workers are joined before their player or its ring goes away.
         // Leave the live producer room to refill before the first underrun.
-        job.liveRunningLow = [this, reserve = LiveReserve{}]() mutable
+        job.liveRunningLow = [this, reserve = reserve_]() mutable
         {
             const bool live = playing_.load(std::memory_order_acquire) && heardCache() == nullptr
                 && !liveExhausted_.load(std::memory_order_acquire);
@@ -937,7 +937,7 @@ namespace sidfp::detail
         if (!voicesTouched_)
         {
             voicesTouched_ = true;
-            voiceLead_ = PcmVoiceLead;
+            voiceLead_ = reserve_.lead;
             voiceLeadFilled_ = false;
             voiceUnderruns_ = underrunCount_.load(std::memory_order_acquire);
         }
@@ -1228,7 +1228,7 @@ namespace sidfp::detail
                     // flushing the ring under this mutex. Never append stale
                     // samples to a ring that was just flushed.
                     const bool cached = heardCache() != nullptr;
-                    preparing = cached && pcmRing_.readCount() == 0 && pcmRing_.available() < PcmPrimeSamples;
+                    preparing = cached && pcmRing_.readCount() == 0 && pcmRing_.available() < reserve_.prime;
                     wanted = playing_.load(std::memory_order_acquire)
                         && (!cached || preparing)
                         && !liveExhausted_.load(std::memory_order_acquire)
@@ -1242,10 +1242,10 @@ namespace sidfp::detail
                         // is still enough live audio to cover the next block.
                         // The initial prime is deliberately smaller. Only
                         // judge a drop from the normal lead after reaching it.
-                        if (available >= LiveReserve::recovered)
+                        if (available >= reserve_.recovered)
                             voiceLeadFilled_ = true;
-                        if (underruns != voiceUnderruns_ || available < PcmPrimeSamples / 2
-                            || (voiceLeadFilled_ && available < LiveReserve::low))
+                        if (underruns != voiceUnderruns_ || available < reserve_.prime / 2
+                            || (voiceLeadFilled_ && available < reserve_.low))
                         {
                             voiceLead_ = std::min(voiceLead_ * 2, pcmRing_.capacity());
                             voiceLeadFilled_ = false;
@@ -1346,8 +1346,8 @@ namespace sidfp::detail
             // them, for about 0.15 s on an idle machine and up to a second on a
             // busy one. With the device a good half second ahead, a pause between
             // chunks costs nothing and lets them in.
-            else if (pcmRing_.available() >= PcmYieldLead || (callersWaiting_.load(std::memory_order_acquire) > 0
-                && (preparing || pcmRing_.available() >= LiveReserve::low)))
+            else if (pcmRing_.available() >= reserve_.lead || (callersWaiting_.load(std::memory_order_acquire) > 0
+                && (preparing || pcmRing_.available() >= reserve_.low)))
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
             else if (callersWaiting_.load(std::memory_order_acquire) > 0)
                 std::this_thread::yield();

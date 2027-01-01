@@ -39,6 +39,11 @@ internal sealed class HvscSearch(string root, string songLengthsPath, string? st
     private readonly Lock _gate = new();
     private Task? _loading;
     private volatile TuneIndex? _index;
+    // Keep the last complete snapshot private during a refresh. A second
+    // window may have replaced the shared on-disk checkpoint meanwhile.
+    private TuneIndex? _last;
+    private Version? _lastStil, _lastPaired;
+    private string? _lastDatabase;
     private double _progress;
     private string? _failure;
     private long _nextRetry;
@@ -94,8 +99,9 @@ internal sealed class HvscSearch(string root, string songLengthsPath, string? st
             // Changed attributes trigger a new catalogue read. The content
             // fingerprint decides whether the persisted titles are still valid.
             // Only an explicit rescan bypasses them unconditionally.
-            TuneIndex? previous = sameTitles ? _index : null;
-            bool refreshStil = !sameFiles || _failure is not null;
+            TuneIndex? previous = !rebuild && lengthsPath == _lastDatabase ? _last : null;
+            bool validate = !sameTitles || _index is null;
+            bool refreshStil = stil != _lastStil || paired != _lastPaired || previous?.StilError is not null;
             if (!sameFiles)
                 _index = null;
             (_lengths, _stil, _paired) = (lengths, stil, paired);
@@ -103,24 +109,26 @@ internal sealed class HvscSearch(string root, string songLengthsPath, string? st
             Volatile.Write(ref _progress, 0);
             CancellationToken token = _cancel.Token;
             bool rescan = rebuild;
-            return _loading = Task.Run(() => Load(previous, lengthsPath, textPath, token, rescan, retry, refreshStil));
+            return _loading = Task.Run(() => Load(previous, lengthsPath, textPath, token, rescan, validate, retry, refreshStil));
         }
     }
 
     private void Load(TuneIndex? previous, string lengths, string? text, CancellationToken token,
-        bool rescan, bool retry, bool refreshStil)
+        bool rescan, bool validate, bool retry, bool refreshStil)
     {
         try
         {
-            TuneIndex index = previous is null
+            TuneIndex index = previous is null || (validate && !previous.MatchesCatalogue(lengths, token))
                 ? TuneIndex.Load(root, lengths, text, done => Volatile.Write(ref _progress, done), token, rebuild: rescan)
-                : retry ? previous.RetryTitles(root, lengths, text, refreshStil, token)
-                : previous.RetryStil(root, lengths, text, token);
+                : retry || (validate && previous.Unavailable is > 0 and <= 32)
+                    ? previous.RetryTitles(root, lengths, text, refreshStil, token)
+                    : refreshStil ? previous.RetryStil(root, lengths, text, token) : previous;
             lock (_gate)
             {
                 if (token.IsCancellationRequested)
                     return;
-                _index = index;
+                _index = _last = index;
+                (_lastDatabase, _lastStil, _lastPaired) = (lengths, _stil, _paired);
                 _failure = index.StilError;
                 rebuild = false;
             }

@@ -202,8 +202,9 @@ alone, even if SidMe has to pick a valid subtune. Pressing Play after
 opening, stopping or reaching the end of a PCM track updates the history
 and resume point. Resuming after a pause keeps the previous entry.
 Refreshing the current HVSC folder leaves a newer choice by the other
-player in place. The status line tells you when the saved collection
-differs from yours. Clearing the folder explicitly clears the saved choice.
+player in place, even if the same folder was spelled differently. The
+status line tells you when the saved collection or play order differs
+from yours. Clearing the folder explicitly clears the saved choice.
 If a temporary error prevents saving on exit, you can retry, keep the player
 open or quit anyway. A session that started with protected settings cannot
 write them. Restart the player after repairing the file.
@@ -298,7 +299,7 @@ every tune in the background, which can take some minutes. Until then file and
 folder names are searched. After a download there is nothing left to read.
 The first search with an index from before 1.5.9 checks it against the
 song length catalogue and can take as long as a new scan. SidMe reuses
-the 1.5.9 index. If only the catalogue timestamp changes, SidMe checks
+indexes from 1.5.9 and 1.5.10. If only the catalogue timestamp changes, SidMe checks
 the fingerprint and keeps the indexed titles of temporarily offline files.
 The search reports unavailable files. For up to 32 missing or unreadable
 files it retries when you reopen the search, at most once every 30 seconds.
@@ -392,10 +393,14 @@ The window and terminal pick up favourites saved by the other player.
 Add and Remove in the context menu keep their meaning if another player
 changes the favourite while the menu is open.
 Stop (`S`) cancels a pending selection even before the first tune loads.
+Older media keys cannot restart playback after a local stop. Play during
+a pending selection waits for that selection to finish.
 Repeated media keys in the same direction share a pending search. Once
 a step succeeds, the next key takes effect on the next pass.
 Shuffle checks a sparse collection in batches so missing files do not
-exhaust a single draw.
+exhaust a single draw. If the HVSC catalogue is locked when an automatic
+change is due, SidMe retries up to three times. Pause, Stop or `X` cancels
+the retry.
 Before reusing favourites or skipping a repeat entry in the history,
 SidMe checks that the saved file still matches the copy in memory.
 
@@ -464,7 +469,7 @@ Do not redistribute Commodore ROMs unless you have the rights to do so.
 
 ## Building
 
-SidMe 1.5.10 uses bridge ABI 17. Rebuild the native bridge before the
+SidMe 1.5.11 uses bridge ABI 17. Rebuild the native bridge before the
 .NET projects. The audio diagnostics count live underruns, PCM underruns,
 callbacks waiting for a seek and normal PCM endings separately.
 The native build scripts run the PCM, live buffer and WAV checks via CTest.

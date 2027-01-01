@@ -202,7 +202,7 @@ public static class FileBrowser
 
             string title = views is null ? mode.Title : views.IsHvsc ? "HVSC browser" : "File browser";
             Draw(mode, title, views?.Name(current) ?? current, entries, selected, scroll, pageRows,
-                filter is null ? notice : FilterLine(filter, entries, all), details.For, session?.CurrentFile);
+                filter is null ? notice : FilterLine(filter, entries, all), details.For, details.PlayingPath);
 
             ConsoleKeyInfo? input = DialogInput.ReadKey(host);
             if (views is not null && details.CollectionChanged)
@@ -369,6 +369,8 @@ public static class FileBrowser
         // Playback runs on the dialog thread. Keep verified rows separate
         // from the folder reader, whose late batches may still be arriving.
         private readonly Dictionary<string, TuneDetails> _verified = new();
+        private string[] _files = [];
+        private string? _currentFile, _listedFile;
         private string? _playing;
         private HvscTuneMetadata? _metadata;
         private int _version;
@@ -376,11 +378,34 @@ public static class FileBrowser
 
         public int Version => Volatile.Read(ref _version);
         public bool CollectionChanged => session is not null && session.HvscGeneration != _generation;
+
+        // Resolve an alternate spelling once per folder and active file.
+        // Rechecking it on every redraw can enumerate thousands of names.
+        public string? PlayingPath
+        {
+            get
+            {
+                if (_currentFile != session?.CurrentFile)
+                {
+                    _currentFile = session?.CurrentFile;
+                    _listedFile = null;
+                    if (_currentFile is not null)
+                        foreach (string file in _files)
+                            if (IsPlaying(file, _currentFile))
+                            {
+                                _listedFile = file;
+                                break;
+                            }
+                }
+                return _listedFile;
+            }
+        }
+
         public TuneDetails? For(string file)
         {
             TuneDetails? row = _verified.GetValueOrDefault(file) ?? _known.GetValueOrDefault(file);
-            if (session?.CurrentFile is not string current || row is null ||
-                (_playing == file && ReferenceEquals(_metadata, session.Hvsc)) || !IsPlaying(file, current))
+            if (session is null || row is null || file != PlayingPath ||
+                (_playing == file && ReferenceEquals(_metadata, session.Hvsc)))
                 return row;
             _playing = file;
             _metadata = session.Hvsc;
@@ -389,6 +414,8 @@ public static class FileBrowser
 
         public void Start(string[] files)
         {
+            _files = files;
+            _currentFile = _listedFile = null;
             _verified.Clear();
             _playing = null;
             _metadata = null;
@@ -476,7 +503,7 @@ public static class FileBrowser
             // always drawn it; on a light terminal theme the bar is what keeps the
             // yellow and gray entries readable.
             Screen.WriteAt(row++, line,
-                isSelected ? ConsoleColor.Black : entry.Kind == EntryKind.Sid && IsPlaying(entry.Path, playing) ? ConsoleColor.Green : Colour(entry.Kind),
+                isSelected ? ConsoleColor.Black : entry.Kind == EntryKind.Sid && entry.Path == playing ? ConsoleColor.Green : Colour(entry.Kind),
                 background: isSelected ? ConsoleColor.White : ConsoleColor.Black);
         }
 

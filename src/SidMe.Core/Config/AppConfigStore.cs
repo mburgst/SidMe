@@ -20,6 +20,8 @@ public sealed class AppConfiguration
     // refresh of the current folder must leave a newer choice alone.
     internal bool ClearCollectionRequested { get; set; }
     internal bool CollectionDiffersOnDisk { get; set; }
+    internal bool PlayOrderSelected { get; set; }
+    internal bool PlayOrderDiffersOnDisk { get; set; }
 
     public SidPlaybackSettings Playback { get; set; } = new();
 
@@ -436,11 +438,13 @@ public static partial class AppConfigStore
             if (configuration.SavedValues is { } before)
             {
                 if (!configuration.ComparedSelected && !configuration.ResumeSelected && !configuration.ClearCollectionRequested
+                    && !configuration.PlayOrderSelected
                     && JsonNode.DeepEquals(before, local)
                     && !HasDuplicateAddress(disk.Playback) && !HasDuplicateAddress(disk.Compared)
                     && !MissingCollection(disk.PlayOrder, disk.HvscRootFolder))
                 {
                     configuration.CollectionDiffersOnDisk = disk.HvscRootFolder != configuration.HvscRootFolder;
+                    configuration.PlayOrderDiffersOnDisk = PlayOrders.Normalize(disk.PlayOrder) != configuration.PlayOrder;
                     return;
                 }
 
@@ -451,6 +455,14 @@ public static partial class AppConfigStore
                 // otherwise clearing SID 2 could bring SID 3 back on restart.
                 write = RemoveDuplicates(result);
                 write |= MergeChanges(result, before, local, configuration.ComparedSelected, configuration.ResumeSelected, detached);
+                // A stale shuffle choice can previously have been saved as
+                // Folder. Honour an explicit re-selection on a usable root.
+                if (configuration.PlayOrderSelected
+                    && result[nameof(AppConfiguration.PlayOrder)]?.GetValue<string>() != configuration.PlayOrder)
+                {
+                    result[nameof(AppConfiguration.PlayOrder)] = configuration.PlayOrder;
+                    write = true;
+                }
                 if (configuration.ClearCollectionRequested && configuration.HvscRootFolder is null
                     && (!result.TryGetPropertyValue(nameof(AppConfiguration.HvscRootFolder), out var savedRoot) || savedRoot is not null))
                 {
@@ -492,6 +504,9 @@ public static partial class AppConfigStore
         configuration.ComparedSelected = false;
         configuration.ResumeSelected = false;
         configuration.ClearCollectionRequested = false;
+        configuration.PlayOrderSelected = false;
+        configuration.PlayOrderDiffersOnDisk = PlayOrders.Normalize(result[nameof(AppConfiguration.PlayOrder)]?.GetValue<string>())
+            != configuration.PlayOrder;
         configuration.CollectionDiffersOnDisk = root != configuration.HvscRootFolder;
     }
 

@@ -1071,6 +1071,103 @@ internal static class AppChecks
             return true;
         });
 
+        r.Check("refreshing a different spelling of the same collection preserves a newer choice", () =>
+        {
+            var (root, _) = Fixtures.ShortTuneCollection(env.Scratch, "RootSpelling", ["A.sid"], 1, "0:01");
+            var (other, _) = Fixtures.ShortTuneCollection(env.Scratch, "DifferentRoot", ["B.sid"], 1, "0:01");
+            AppConfigStore.Save(new() { HvscRootFolder = root, Volume = 0 });
+            using var a = new PlayerSession(new SidPlayer(env.Roms), AppConfigStore.Load().Config, env.Roms);
+            using var b = new PlayerSession(new SidPlayer(env.Roms), AppConfigStore.Load().Config, env.Roms);
+            b.SetHvscRoot(other);
+            string alias = Path.Combine(env.Scratch, "rootspelling");
+            foreach (string spelling in new[] { Path.Combine(root, "."), Path.GetRelativePath(Environment.CurrentDirectory, root),
+                root + Path.DirectorySeparatorChar, Directory.Exists(alias) ? alias : root })
+            {
+                if (!a.SetHvscRoot(spelling).Contains("this session", StringComparison.Ordinal)
+                    || a.Config.HvscRootFolder != root || AppConfigStore.Load().Config.HvscRootFolder != other)
+                    return false;
+            }
+            if (!Directory.Exists(alias))
+            {
+                Directory.CreateDirectory(alias);
+                a.SetHvscRoot(alias);
+                if (AppConfigStore.Load().Config.HvscRootFolder != alias)
+                    return false;
+            }
+            string missing = Path.Combine(env.Scratch, "unplugged-root");
+            string status = a.SetHvscRoot(missing);
+            return status.Contains("unavailable", StringComparison.Ordinal) && !status.Contains("cleared", StringComparison.Ordinal)
+                && AppConfigStore.Load().Config.HvscRootFolder == missing;
+        });
+
+        r.Check("shuffle can be explicitly saved again after another player cleared the collection", () =>
+        {
+            var (root, _) = Fixtures.ShortTuneCollection(env.Scratch, "initial-order", ["A.sid"], 1, "0:02");
+            var (other, _) = Fixtures.ShortTuneCollection(env.Scratch, "restored-order", ["B.sid"], 1, "0:03");
+            AppConfigStore.Save(new() { HvscRootFolder = root, Volume = 0 });
+            using var a = new PlayerSession(new SidPlayer(env.Roms), AppConfigStore.Load().Config, env.Roms);
+            using var b = new PlayerSession(new SidPlayer(env.Roms), AppConfigStore.Load().Config, env.Roms);
+            b.SetHvscRoot("");
+            a.SetPlayOrder(PlayOrders.ShuffleHvsc);
+            if (!a.SetHvscRoot(other).Contains("saved play order differs", StringComparison.Ordinal)
+                || AppConfigStore.Load().Config.PlayOrder != PlayOrders.Folder)
+                return false;
+            a.SetPlayOrder(PlayOrders.ShuffleHvsc);
+            var saved = AppConfigStore.Load().Config;
+            return saved.HvscRootFolder == other && saved.PlayOrder == PlayOrders.ShuffleHvsc
+                && !a.Config.PlayOrderDiffersOnDisk;
+        });
+
+        r.Check("automatic HVSC shuffle retries a temporarily locked catalogue and honours cancellation", () =>
+        {
+            foreach (string action in new[] { "resume", "pause", "stop", "cancel", "timeout" })
+            {
+                var (root, tunes) = Fixtures.ShortTuneCollection(env.Scratch, $"shuffle-lock-{action}", ["A.sid", "B.sid"], 1, "0:01");
+                using var session = new PlayerSession(new SidPlayer(env.Roms),
+                    new AppConfiguration { HvscRootFolder = root, AutoAdvance = true, Volume = 0, PlayOrder = PlayOrders.ShuffleHvsc }, env.Roms);
+                session.Reopen(tunes[0], 1);
+                if (!Fixtures.WaitWhileRendering(session.Player, TimeSpan.FromSeconds(15)).Complete)
+                    return false;
+                session.Seek(TimeSpan.FromMilliseconds(975));
+                session.TogglePlay();
+                if (!SpinWait.SpinUntil(() => !session.Player.IsPlaying, TimeSpan.FromSeconds(5)))
+                    return false;
+                string database = Path.Combine(root, "DOCUMENTS", "Songlengths.md5");
+                _ = HvscDatabaseIndex.GetPathList(database);
+                using (File.Open(database, FileMode.Open, FileAccess.Read, FileShare.None))
+                {
+                    if (session.Poll()?.Contains("Retrying shuffle", StringComparison.Ordinal) != true
+                        || !session.HasPendingFiles || session.CurrentFile != tunes[0])
+                        return false;
+                    if (action == "pause") session.Pause();
+                    if (action == "stop") session.Stop();
+                    if (action == "cancel") session.CancelRender();
+                    if (action == "timeout")
+                    {
+                        try
+                        {
+                            SpinWait.SpinUntil(() => { session.Poll(); return !session.HasPendingFiles; }, TimeSpan.FromSeconds(5));
+                            return false;
+                        }
+                        catch (PlayQueue.CatalogueReadException) { }
+                    }
+                }
+                if (action == "resume")
+                {
+                    if (!SpinWait.SpinUntil(() => { session.Poll(); return session.CurrentFile == tunes[1]; }, TimeSpan.FromSeconds(5)))
+                        return false;
+                }
+                else
+                {
+                    Thread.Sleep(125);
+                    session.Poll();
+                    if (session.HasPendingFiles || session.CurrentFile != tunes[0] || session.Player.IsPlaying)
+                        return false;
+                }
+            }
+            return true;
+        });
+
         r.Check("refreshing an open collection keeps another choice and distinguishes local shuffle from saved settings", () =>
         {
             var (root, _) = Fixtures.ShortTuneCollection(env.Scratch, "root-selection", ["One.sid"], 1, "0:02");

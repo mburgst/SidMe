@@ -137,7 +137,8 @@ internal sealed class PlayerViewModel : ViewModel
     }
 
     /// <summary>Joins the system's media controls. Not from the constructor: the checks make many of these.</summary>
-    public void UseMediaKeys() => _driver.UseMediaKeys(SystemMedia.Open);
+    public void UseMediaKeys() => UseMediaKeys(SystemMedia.Open);
+    internal void UseMediaKeys(Func<Action<MediaCommand>, ISystemMedia?> open) => _driver.UseMediaKeys(open);
     public void LeaveMediaKeys() => _driver.Dispose();
 
     // ---- the timer ---------------------------------------------------------
@@ -294,7 +295,7 @@ internal sealed class PlayerViewModel : ViewModel
                 return;
             }
 
-            if (value is null || value.Order == Session.Config.PlayOrder)
+            if (value is null || (value.Order == Session.Config.PlayOrder && !Session.Config.PlayOrderDiffersOnDisk))
                 return;
             Run(() => Session.SetPlayOrder(value.Order));
             Raise(nameof(PlayOrder));   // refused without a collection: the list goes back to what holds

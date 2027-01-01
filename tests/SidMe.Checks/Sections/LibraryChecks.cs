@@ -18,6 +18,61 @@ internal static class LibraryChecks
 
     internal static void Lists(CheckRunner r, TestEnv env)
     {
+        r.Check("reconnected spellings disappear together when a star is removed and a replay keeps one recent row", () =>
+        {
+            foreach (string action in new[] { "remove", "toggle", "keep", "offline" })
+            {
+                string path = Path.Combine(env.Scratch, $"aliases-{action}.json");
+                var first = new LibraryTune(Path.ChangeExtension(path, ".sid"), "First", "");
+                var second = first with { Path = Path.ChangeExtension(path, ".SID"), Title = "Second" };
+                AtomicFile.Write(path, new UserLibrary.Lists { Favourites = [first, second], Recent = [first, second] }.WriteTo);
+                var library = new UserLibrary(path);
+                var original = library.Snapshot(first.Path);
+                if (action != "offline")
+                {
+                    File.WriteAllBytes(first.Path, Fixtures.SilentPsid());
+                    if (!File.Exists(second.Path))
+                        File.WriteAllBytes(second.Path, Fixtures.SilentPsid());
+                }
+                bool alias = Paths.SameFile(first.Path, second.Path);
+                bool keep = action == "keep";
+                bool result = action == "toggle" ? library.ToggleFavourite(first) : library.SetFavourite(first, keep);
+                int expected = (alias ? 0 : 1) + (keep ? 1 : 0);
+                if (result != keep || library.IsFavourite(first.Path) != keep || library.Favourites.Count != expected
+                    || new UserLibrary(path).Favourites.Count != expected || original.Favourites.Count != 2)
+                    return false;
+                library.Played(first);
+                if (library.Recent.Count != (alias ? 1 : 2) || original.Recent.Count != 2)
+                    return false;
+                library.Played(second);
+                if (library.Recent.Count != (alias ? 1 : 2) || library.Recent[0] != second
+                    || (!alias && !library.Favourites.Contains(second)))
+                    return false;
+            }
+            return true;
+        }, "remove verified aliases only, preserving offline entries, distinct files and the original snapshot");
+
+        r.Check("a legacy library checks many spelling variants with one scan per directory", () =>
+        {
+            string dir = Directory.CreateDirectory(Path.Combine(env.Scratch, "legacy-stars")).FullName;
+            var stars = Enumerable.Range(0, 160).Select(i =>
+                new LibraryTune(Path.Combine(dir, $"Track{i:D3}.sid"), $"Title {i}", "")).ToList();
+            foreach (var tune in stars)
+                File.WriteAllBytes(tune.Path, []);
+            var aliases = stars.Select(x => x with { Path = Path.ChangeExtension(x.Path, ".SID") }).ToList();
+            bool separate = !File.Exists(aliases[0].Path);
+            if (separate)
+                foreach (var tune in aliases)
+                    File.WriteAllBytes(tune.Path, []);
+            string path = Path.Combine(env.Scratch, "legacy-stars.json");
+            AtomicFile.Write(path, new UserLibrary.Lists { Favourites = [.. stars, .. aliases] }.WriteTo);
+            long start = GC.GetAllocatedBytesForCurrentThread();
+            var loaded = new UserLibrary(path).Favourites;
+            long bytes = GC.GetAllocatedBytesForCurrentThread() - start;
+            Console.WriteLine($"          {loaded.Count} stars after resolving 160 pairs: {bytes:N0} bytes");
+            return bytes < 3 * 1024 * 1024 && loaded.SequenceEqual(separate ? stars.Concat(aliases) : stars);
+        }, "retain distinct files and avoid repeated directory scans for case aliases");
+
         r.Check("a relative star for an existing tune is the same star when loading its full path", () =>
         {
             string sid = Path.Combine(env.Scratch, "relative.sid"), file = Path.Combine(env.Scratch, "relative.json");

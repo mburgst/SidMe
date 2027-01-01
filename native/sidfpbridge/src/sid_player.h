@@ -144,6 +144,7 @@ namespace sidfp::detail
         int fail(const std::string& message, int code);
 
         const AudioFormat format_;
+        const LiveReserve reserve_{static_cast<size_t>(format_.sampleRate), static_cast<size_t>(format_.channels)};
         const RomImages roms_;
 
         sidplayfp engine_;
@@ -157,11 +158,11 @@ namespace sidfp::detail
         std::vector<uint8_t> currentSidData_;
         // Guarded by mutex_; see sidfp_set_muted_voices64.
         uint64_t mutedVoices_ = 0;
-        // Voices were changed for this tune: keep the lead short, see PcmVoiceLead.
+        // Voices were changed for this tune: keep the lead short.
         bool voicesTouched_ = false;
         // That lead, and the underruns it was last judged by: a machine too busy for
         // it gets a longer one.
-        size_t voiceLead_ = PcmVoiceLead;
+        size_t voiceLead_ = reserve_.lead;
         bool voiceLeadFilled_ = false;
         uint64_t voiceUnderruns_ = 0;
         unsigned int currentSubtune_ = 0;

@@ -279,13 +279,13 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
         if (!_shownFavourites.SequenceEqual(favourites))
         {
             string? path = SelectedFavourite?.Path;
-            Favourites = Entries(favourites);
+            Favourites = Entries(favourites, _shownFavourites, Favourites);
             SelectedFavourite = Find(Favourites, path);
         }
         if (!_shownRecent.SequenceEqual(recent))
         {
             string? path = SelectedRecent?.Path;
-            Recent = Entries(recent);
+            Recent = Entries(recent, _shownRecent, Recent);
             SelectedRecent = Find(Recent, path);
         }
         _shownFavourites = favourites;
@@ -293,9 +293,39 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
         _listsVersion = version;
         return marked;
 
-        IReadOnlyList<LibraryEntry> Entries(IReadOnlyList<LibraryTune> tunes) =>
-            [.. tunes.Select(tune => new LibraryEntry(tune.Title.Length > 0 ? tune.Title : Path.GetFileName(tune.Path), tune.Path, isFolder: false, tune.Author)
-                { IsCurrent = _playing is not null && Paths.SameFile(tune.Path, _playing) })];
+        IReadOnlyList<LibraryEntry> Entries(IReadOnlyList<LibraryTune> tunes,
+            IReadOnlyList<LibraryTune> before, IReadOnlyList<LibraryEntry> rows)
+        {
+            // A star edit usually inserts or removes one row. Reuse the
+            // unchanged prefix and suffix without indexing the whole list.
+            var result = new LibraryEntry[tunes.Count];
+            int first = 0, end = tunes.Count, oldEnd = before.Count;
+            while (first < end && first < oldEnd && tunes[first] == before[first])
+            {
+                result[first] = rows[first];
+                first++;
+            }
+            while (end > first && oldEnd > first && tunes[end - 1] == before[oldEnd - 1])
+                result[--end] = rows[--oldEnd];
+
+            Dictionary<LibraryTune, LibraryEntry>? moved = null;
+            if (first < end && first < oldEnd)
+            {
+                moved = new(oldEnd - first);
+                for (int i = first; i < oldEnd; i++)
+                    moved[before[i]] = rows[i];
+            }
+            for (int i = first; i < end; i++)
+            {
+                LibraryTune tune = tunes[i];
+                result[i] = moved?.GetValueOrDefault(tune)
+                    ?? new LibraryEntry(tune.Title.Length > 0 ? tune.Title : Path.GetFileName(tune.Path),
+                        tune.Path, isFolder: false, tune.Author);
+            }
+            foreach (LibraryEntry row in result)
+                row.IsCurrent = _playing is not null && Paths.SameFile(row.Path, _playing);
+            return result;
+        }
 
         static LibraryEntry? Find(IReadOnlyList<LibraryEntry> entries, string? path) =>
             path is null ? null : entries.FirstOrDefault(entry => Paths.SameFile(entry.Path, path));

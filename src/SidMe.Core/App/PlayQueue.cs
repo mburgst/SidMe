@@ -203,13 +203,17 @@ internal sealed class PlayQueue(AppConfiguration config)
         }
     }
 
+    internal sealed class CatalogueReadException(IOException error) : IOException(error.Message, error);
+
     private IEnumerable<string?> ShuffledCollection(string current)
     {
         // A metadata-only database beside the player cannot supply files.
         if (HvscDatabaseLocator.NormalizeExistingDirectory(config.HvscRootFolder) is not string root
             || HvscCollection.ConfiguredDatabases(root).SongLengthsPath is not string songLengths)
             yield break;
-        HvscPathList list = HvscDatabaseIndex.CurrentPaths(songLengths);
+        HvscPathList list;
+        try { list = HvscDatabaseIndex.CurrentPaths(songLengths); }
+        catch (IOException error) { throw new CatalogueReadException(error); }
         if (list.Count == 0)
             yield break;
 

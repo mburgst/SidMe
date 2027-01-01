@@ -381,14 +381,21 @@ internal sealed partial class PlayerSession : IDisposable
             _wasPlaying = true;
             return "Waiting for the longer PCM cache.";
         }
-        // A stopped PCM cursor at the real end rewinds on Play. An
-        // ordinary pause (including a seek back to zero) only resumes.
-        bool replay = _recordOnPlay || (Player.CacheInfo is { PlayingFromCache: true } cache
-            && cache.Total > TimeSpan.Zero && cache.Position == cache.Total);
+        return WithSaveWarning("Playing.", StartRequestedPlayback());
+    }
+
+    // A Play waiting for a longer cache still counts when it actually
+    // starts. Ordinary automatic continuation and pause/resume do not.
+    private string? StartRequestedPlayback()
+    {
+        AudioCacheInfo? before = _recordOnPlay ? null : Player.CacheInfo;
         StartPlayback();
-        if (replay && CurrentFile is string file)
-            return WithSaveWarning("Playing.", RecordSelection(file));
-        return "Playing.";
+        // The bridge rewinds complete tracks and finished partial caches.
+        // Check the actual cursor for a partial cache: a cancelled remix
+        // at the same frontier can instead start a worker and resume there.
+        bool replay = before is { PlayingFromCache: true } cache && cache.Position > TimeSpan.Zero
+            && (cache.Position == cache.Total || Player.CurrentTime < cache.Position);
+        return (_recordOnPlay || replay) && CurrentFile is string file ? RecordSelection(file) : null;
     }
 
     private string? RecordSelection(string path)
@@ -477,7 +484,10 @@ internal sealed partial class PlayerSession : IDisposable
     {
         if (_pendingFiles is { Playlist: null } draw && draw.GoingBack == (delta < 0))
             return OpenNext(draw);
-        CancelPendingFiles(reconsiderEnd: true);
+        // A step without a playable target must leave an explicit drop
+        // intact. A successful Load supersedes it, a long draw suspends it.
+        if (_pendingFiles is { Playlist: null, Ended: null })
+            InvalidateDraw();
         string? anchor = _lastAttempted ?? CurrentFile;
         if (anchor is null)
             return "Load a SID first.";
@@ -632,7 +642,9 @@ internal sealed partial class PlayerSession : IDisposable
 
     public string ToggleAutoAdvance()
     {
-        if (_pendingFiles?.Ended is not null)
+        if (_shuffleRetry is not null)
+            CancelPendingFiles();
+        else if (_pendingFiles?.Ended is not null)
             CancelPendingFiles(reconsiderEnd: true);
         Config.AutoAdvance = !Config.AutoAdvance;
         string? saveWarning = TrySaveConfig();
@@ -690,9 +702,12 @@ internal sealed partial class PlayerSession : IDisposable
                 _endHandled = false;
                 _advancePending = false;
                 _recheckEnd = false;
+                _shuffleRetry = null;
             }
             else if (AutoAdvance && (_recheckEnd || (!_endHandled && (playing || stoppedByItself || _advancePending))))
             {
+                if (_shuffleRetry is { } retry && Environment.TickCount64 < retry.Due)
+                    return null;
                 // Moving on discards the cache, and with it a WAV export the user
                 // started with K: it used to vanish with only "End of song" said.
                 AudioCacheInfo cache = Player.CacheInfo;
@@ -735,6 +750,8 @@ internal sealed partial class PlayerSession : IDisposable
     /// <summary>Moves on once per song, with <paramref name="lead"/> saying why.</summary>
     private string Advance(string lead)
     {
+        int retries = _shuffleRetry?.Attempt ?? 0;
+        _shuffleRetry = null;
         // Before acting, so a failure is reported once and not retried on every
         // poll while the song plays on past its end.
         _endHandled = true;
@@ -743,6 +760,15 @@ internal sealed partial class PlayerSession : IDisposable
         try
         {
             return AdvanceAfter(lead);
+        }
+        catch (PlayQueue.CatalogueReadException) when (retries < 3
+            && CurrentSongLength is TimeSpan end && Player.CurrentTime >= end)
+        {
+            // A catalogue update can briefly deny reads. Retry the current
+            // index on a later UI pass, never play from unverified old paths.
+            _shuffleRetry = (retries + 1, Environment.TickCount64 + (100L << retries));
+            _recheckEnd = true;
+            return "HVSC catalogue busy. Retrying shuffle. X cancels.";
         }
         catch
         {
@@ -793,10 +819,13 @@ internal sealed partial class PlayerSession : IDisposable
             return "There is no HVSC collection to shuffle: D downloads it, H picks its folder.";
         InvalidateDraw();
         Config.PlayOrder = order;
+        Config.PlayOrderSelected = true;
         string? warning = TrySaveConfig();
         string status = PlayOrders.Describe(order);
         if (order == PlayOrders.ShuffleHvsc && warning is null && Config.CollectionDiffersOnDisk)
             status += " The saved collection differs from the one in this session.";
+        if (warning is null && Config.PlayOrderDiffersOnDisk)
+            status += " The saved play order differs.";
         return WithSaveWarning(status, warning);
     }
 
@@ -985,17 +1014,26 @@ internal sealed partial class PlayerSession : IDisposable
 
         // Selecting the current folder again asks for a fresh scan, including
         // locally edited tunes whose catalogue entry is unchanged.
-        bool rebuild = HvscDatabaseLocator.NormalizeExistingDirectory(selected) is string directory && Views.IsRoot(directory);
+        bool rebuild = HvscDatabaseLocator.NormalizeExistingDirectory(selected) is string directory
+            && Views.Root is string current && Paths.SameFile(current, directory);
+        // A refresh is not a new choice, even when the picker resolved a
+        // relative path or returned another spelling of the same directory.
+        if (rebuild)
+            selected = Config.HvscRootFolder!;
         bool shuffling = Config.PlayOrder == PlayOrders.ShuffleHvsc;
         string? saveWarning = UseHvscRoot(selected, rebuild);
         string switched = shuffling && Config.PlayOrder == PlayOrders.Folder ? " Switched to folder order." : string.Empty;
         string? activeRoot = HvscDatabaseLocator.NormalizeExistingDirectory(Config.HvscRootFolder);
-        if (activeRoot is null)
+        if (Config.HvscRootFolder is null)
             return WithSaveWarning("HVSC root cleared; local database fallback remains active." + switched, saveWarning);
+        if (activeRoot is null)
+            return WithSaveWarning($"HVSC root unavailable: {Config.HvscRootFolder}.{switched}", saveWarning);
 
         // Never "saved" next to "not saved" in the same line.
         if (saveWarning is not null)
             return WithSaveWarning($"HVSC root set: {activeRoot}.{switched}", saveWarning);
+        if (Config.PlayOrderDiffersOnDisk)
+            switched += " The saved play order differs.";
         if (Config.CollectionDiffersOnDisk)
             return $"Refreshed HVSC for this session. The saved collection is unchanged.{switched}";
         return $"HVSC root saved: {activeRoot}{switched}";

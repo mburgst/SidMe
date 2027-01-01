@@ -29,36 +29,32 @@ namespace sidfp::detail
     // has taken from the ring, not what the engine has emulated.
     constexpr size_t PcmRingCapacity = 1u << 17;
 
-    // Buffer filled before the device is started: roughly 250 ms at 48 kHz stereo.
-    // Half of it would start a tune 20 ms sooner, which nobody notices, and leave a
-    // busy machine half the time to get the render thread going.
-    constexpr size_t PcmPrimeSamples = 24000;
-
     // Free space the render thread requires before rendering another chunk. One
     // chunk of RenderCyclesPerChunk is on the order of 2000 samples; this leaves
     // generous room so a write is never truncated.
     constexpr size_t PcmChunkHeadroom = 16384;
 
-    // Lead over the device, twice the prime, above which the render thread pauses
-    // after every chunk. Below it the thread pauses only when a caller waits.
-    constexpr size_t PcmYieldLead = 2 * PcmPrimeSamples;
-
-    // How far ahead the engine runs once voices have been muted for a tune: a
-    // change is heard only when what was rendered before it has played out, more
-    // than a second with the ring full. A quarter second was too short on
-    // busy machines even with the background render stopped. Keep half a
-    // second at 48 kHz stereo, increasing it under pressure.
-    constexpr size_t PcmVoiceLead = 2 * PcmPrimeSamples;
-
-    // One instance per background renderer. Once the device consumes its
-    // reserve faster than the live producer can replenish it, wait for a
-    // higher watermark before competing for CPU and the shared filter again.
+    // Prime a quarter second, then allow twice that lead after a voice
+    // change or before yielding between chunks. Count whole frames and
+    // leave room for another chunk even at unusually high sample rates.
     struct LiveReserve
     {
-        static constexpr size_t low = PcmVoiceLead * 3 / 4;
-        static constexpr size_t recovered = PcmVoiceLead * 7 / 8;
+        size_t prime;
+        size_t lead;
+        size_t low;
+        size_t recovered;
         bool waiting = false;
 
+        constexpr LiveReserve(size_t sampleRate, size_t channels)
+            : prime(std::clamp<size_t>(sampleRate / 4, 1, (PcmRingCapacity - PcmChunkHeadroom) / 2 / channels) * channels),
+              lead(prime * 2),
+              low((lead / channels * 3 / 4) * channels),
+              recovered((lead / channels * 7 / 8) * channels)
+        {
+        }
+
+        // Each background renderer has an independent copy. Wait for the
+        // higher watermark before competing for CPU and the shared filter.
         bool defer(bool live, size_t samples)
         {
             waiting = live && samples < (waiting ? recovered : low);

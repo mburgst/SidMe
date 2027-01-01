@@ -115,7 +115,14 @@ internal static class HvscDatabaseIndex
 
     private readonly record struct FileRange(int Start, int Length, int Count);
     private sealed record SongIndex(Dictionary<UInt128, SongLengthEntry> ByMd5, Dictionary<string, List<FileRange>> ByFolder,
-        bool[] HasKey, Dictionary<UInt128, List<SongLengthEntry>> Duplicates, string CatalogueId);
+        bool[] HasKey, Dictionary<UInt128, List<SongLengthEntry>> Duplicates, string CatalogueId)
+    {
+        // The first entry supplies the length. If it has no path, take
+        // the first named copy for STIL, as the search's path join does.
+        // Duplicates retain the first entry and only named rows after it.
+        public int FirstPath(UInt128 key, SongLengthEntry first) =>
+            first.Ordinal < 0 && Duplicates.TryGetValue(key, out var copies) ? copies[1].Ordinal : first.Ordinal;
+    }
     private static readonly Lock BuildGate = new();
     private static readonly Lock CacheGate = new();
     private static int _generation;
@@ -228,7 +235,8 @@ internal static class HvscDatabaseIndex
                 foreach (var copy in copies)
                     if (copy.Ordinal == ordinal)
                         return null;
-            return new Redirect(first.Ordinal < 0 ? null : paths[first.Ordinal], key);
+            int original = index.FirstPath(key, first);
+            return new Redirect(original < 0 ? null : paths[original], key);
         };
     }
 
@@ -299,7 +307,7 @@ internal static class HvscDatabaseIndex
         HvscPathList paths = CurrentPaths(database, cancel);
         SongIndex index = ForPaths(database, paths, cancel);
         return hash => index.ByMd5.TryGetValue(hash, out var row)
-            && row.Ordinal >= 0 && headers.TryGetValue(paths[row.Ordinal], out _);
+            && index.FirstPath(hash, row) is >= 0 and var ordinal && headers.TryGetValue(paths[ordinal], out _);
     }
 
     private static HvscPathList ListPaths(byte[] bytes, CancellationToken cancel)
@@ -358,7 +366,8 @@ internal static class HvscDatabaseIndex
             // Preserve first-match semantics for ordinary lookups and
             // renamed copies. A duplicate with its own local row takes
             // precedence for a file actually at that catalogue path.
-            if (preferredPath is not null && cached.Value.Duplicates.TryGetValue(selected, out var copies))
+            string? fallbackPath = null;
+            if ((preferredPath is not null || found.Ordinal < 0) && cached.Value.Duplicates.TryGetValue(selected, out var copies))
             {
                 HvscPathList paths = CurrentPaths(databasePath);
                 if (paths.CatalogueId != cached.Value.CatalogueId)
@@ -366,10 +375,13 @@ internal static class HvscDatabaseIndex
                     Invalidate();
                     continue;
                 }
+                fallbackPath = paths[cached.Value.FirstPath(selected, found)];
                 SongLengthEntry? alias = null;
                 bool ambiguous = false;
                 foreach (var copy in copies)
                 {
+                    if (preferredPath is null)
+                        break;
                     if (copy.Ordinal < 0)
                         continue;
                     string path = paths[copy.Ordinal];
@@ -388,8 +400,11 @@ internal static class HvscDatabaseIndex
                 if (!ambiguous && alias is { } local)
                     found = local;
             }
-            if (ReadSongLength(databasePath, found, expected!) is { } hit)
-                return hit;
+            // A new preferred copy can leave the old hit intact at its
+            // original offset, even with unchanged size and timestamp.
+            if (ReadSongLength(databasePath, found, expected!) is { } hit
+                && (preferredPath is null || preferredPath == hit.HvscPath || cached.Edges.Matches(databasePath)))
+                return (hit.Line, hit.HvscPath ?? fallbackPath);
             Invalidate();
         }
         return null;
@@ -447,7 +462,8 @@ internal static class HvscDatabaseIndex
 
             using var reader = OpenAt(stilPath, offset);
             string? first = reader.ReadLine();
-            if (first is null || first.TrimEnd() != matched)
+            if (first is null || first.TrimEnd() != matched
+                || (header != matched && !index.Edges.Matches(stilPath)))
             {
                 Invalidate();
                 continue;

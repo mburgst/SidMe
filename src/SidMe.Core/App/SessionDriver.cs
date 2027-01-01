@@ -36,9 +36,9 @@ internal sealed class SessionDriver(PlayerSession session, StatusLine status) : 
 
     // ---- the media keys ----------------------------------------------------
 
-    private readonly ConcurrentQueue<MediaCommand> _pressed = new();
-    private readonly Queue<int> _steps = new();
-    private long _stepGeneration;
+    private readonly ConcurrentQueue<(long Id, MediaCommand Command)> _pressed = new();
+    private readonly Queue<MediaCommand> _commands = new();
+    private long _nextId, _ignoreThrough, _stepGeneration;
     private ISystemMedia? _media;
     private NowPlaying _shown = NowPlaying.Nothing;
 
@@ -46,7 +46,8 @@ internal sealed class SessionDriver(PlayerSession session, StatusLine status) : 
     /// Joins the system's media controls. Their commands wait for the next
     /// <see cref="WatchPlayback"/>, which runs them where all others run.
     /// </summary>
-    public void UseMediaKeys(Func<Action<MediaCommand>, ISystemMedia?> open) => _media ??= open(_pressed.Enqueue);
+    public void UseMediaKeys(Func<Action<MediaCommand>, ISystemMedia?> open) =>
+        _media ??= open(command => _pressed.Enqueue((Interlocked.Increment(ref _nextId), command)));
 
     public void Dispose()
     {
@@ -70,23 +71,52 @@ internal sealed class SessionDriver(PlayerSession session, StatusLine status) : 
     {
         // Never replay keys left over from a selection the user cancelled
         // or a song they have since replaced from the keyboard or window.
-        if (_steps.Count > 0 && _stepGeneration != session.SelectionGeneration)
-            _steps.Clear();
+        if (_commands.Count > 0 && _stepGeneration != session.SelectionGeneration)
+            _commands.Clear();
 
-        bool ran = false;
-        while (_pressed.TryDequeue(out MediaCommand command))
+        while (_pressed.TryDequeue(out var input))
         {
-            if (command is MediaCommand.Next or MediaCommand.Previous)
+            if (input.Id <= _ignoreThrough)
+                continue;
+            // Explicit pause/stop pre-empts older steps immediately. Keep
+            // a preceding Stop's rewind even if a Pause follows it.
+            if (input.Command is MediaCommand.Pause or MediaCommand.Stop)
             {
-                _steps.Enqueue(command == MediaCommand.Next ? 1 : -1);
+                bool stop = input.Command == MediaCommand.Stop || _commands.Contains(MediaCommand.Stop);
+                _commands.Clear();
+                _commands.Enqueue(stop ? MediaCommand.Stop : MediaCommand.Pause);
+            }
+            else
+                _commands.Enqueue(input.Command);
+        }
+
+        // Keep relative commands in order, even across a UI pass boundary.
+        // A step can examine a whole batch of files; allow just one per pass.
+        bool ran = false, stepped = false;
+        while (_commands.TryPeek(out MediaCommand command))
+        {
+            bool step = command is MediaCommand.Next or MediaCommand.Previous;
+            if (step && stepped)
+                break;
+            _commands.Dequeue();
+            if (step)
+            {
+                int delta = command == MediaCommand.Next ? 1 : -1;
+                RunKey(() => session.StepFile(delta));
+                ran = stepped = true;
+                // Repeats while searching only continue the same draw.
+                if (session.HasPendingFiles)
+                    while (_commands.TryPeek(out var repeat) && repeat == command)
+                        _commands.Dequeue();
                 continue;
             }
             bool playing = session.PlaybackRequested;
-            if (command == MediaCommand.Play && (playing || _steps.Count > 0))
+            // A pending selection already intends to play. Don't restart
+            // the previous tune and cancel it just because the device is quiet.
+            if (command == MediaCommand.Play && (playing || session.HasPendingFiles))
                 continue;
-            // A pause or stop in the same burst must take effect right
-            // away, without more queued steps starting a tune afterwards.
-            _steps.Clear();
+            if (command == MediaCommand.Toggle && session.HasPendingFiles)
+                command = MediaCommand.Pause;
             // Stop still rewinds a paused tune and leaves cache playback.
             // A quiet device can also have a file waiting to start. Cancel
             // just that request, never toggle a paused tune back to play.
@@ -97,12 +127,12 @@ internal sealed class SessionDriver(PlayerSession session, StatusLine status) : 
                 if (session.HasPendingPlayback)
                 {
                     ran = true;
-                    Run(session.Pause);
+                    RunKey(session.Pause);
                 }
                 continue;
             }
             ran = true;
-            Run(() => command switch
+            RunKey(() => command switch
             {
                 MediaCommand.Stop => session.Stop(),
                 MediaCommand.Pause => session.Pause(),
@@ -110,16 +140,12 @@ internal sealed class SessionDriver(PlayerSession session, StatusLine status) : 
             }, needsTune: true);
         }
 
-        // At most one batch per UI pass. Separate successful steps still
-        // count, but repeats during a search only continue that same draw.
-        if (!_steps.TryDequeue(out int delta))
-            return ran;
-        Run(() => session.StepFile(delta));
         _stepGeneration = session.SelectionGeneration;
-        if (session.HasPendingFiles)
-            while (_steps.TryPeek(out int repeat) && repeat == delta)
-                _steps.Dequeue();
-        return true;
+        return ran;
+
+        // A media key must never invalidate a later callback in this burst.
+        void RunKey(Func<string?> action, bool needsTune = false) =>
+            Execute(new CommandStart(session.RenderGeneration, session.SelectionGeneration, 0), action, needsTune);
     }
 
     private void ShowMedia()
@@ -139,9 +165,15 @@ internal sealed class SessionDriver(PlayerSession session, StatusLine status) : 
     }
 
     /// <summary>Runs one command and shows its result, or its failure, as the status.</summary>
-    public void Run(Func<string?> command, bool needsTune = false)
+    public void Run(Func<string?> command, bool needsTune = false) => Execute(BeginCommand(), command, needsTune);
+
+    internal readonly record struct CommandStart(long Render, long Selection, long LastPress);
+
+    public CommandStart BeginCommand() =>
+        new(session.RenderGeneration, session.SelectionGeneration, Volatile.Read(ref _nextId));
+
+    private void Execute(CommandStart start, Func<string?> command, bool needsTune)
     {
-        long renderGeneration = session.RenderGeneration;
         try
         {
             status.Set(needsTune && !session.HasTune ? "Load a SID first." : command());
@@ -150,17 +182,21 @@ internal sealed class SessionDriver(PlayerSession session, StatusLine status) : 
         {
             status.Fail(ex);
         }
-        CommandDone(renderGeneration);
+        CommandDone(start);
     }
 
     /// <summary>
     /// Only explicit transport actions update playback state in the session.
     /// A volume or library command can arrive after a natural end, before Poll.
     /// </summary>
-    public void CommandDone(long renderGeneration)
+    public void CommandDone(CommandStart start)
     {
+        // Only discard keys already waiting when the local action began.
+        // A key received during a slow load belongs to the new selection.
+        if (start.Selection != session.SelectionGeneration)
+            _ignoreThrough = Math.Max(_ignoreThrough, start.LastPress);
         _commandResultFresh = true;
-        Rebaseline(renderGeneration);
+        Rebaseline(start.Render);
     }
 
     /// <summary>

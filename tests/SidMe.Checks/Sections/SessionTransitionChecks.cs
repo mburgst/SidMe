@@ -82,6 +82,74 @@ internal static class SessionTransitionChecks
                 reader.For(tunes[0])?.Facts == "0:22  2 songs  STIL" && reader.For(tunes[1])?.Facts == "0:11  2 songs";
         }, "verified length and STIL follow the file's contents and show the start song even after a subtune change");
 
+        r.Check("terminal browser resolves the playing spelling once per list and tune", () =>
+        {
+            var (root, tunes) = Fixtures.ShortTuneCollection(env.Scratch, "tui-playing", ["Alpha.sid", "Beta.sid"], 1, "0:05");
+            string alias = Path.ChangeExtension(tunes[0], ".SID");
+            bool separate = !File.Exists(alias);
+            if (separate)
+                File.Copy(tunes[0], alias);
+            using var session = Open(root);
+            session.Reopen(alias, 1);
+            using var reader = new FileBrowser.DetailsReader(session);
+            reader.Start(tunes);
+            if (reader.PlayingPath != (separate ? null : tunes[0]))
+                return false;
+            reader.Start(separate ? [.. tunes, alias] : tunes);
+            string expected = separate ? alias : tunes[0];
+            if (reader.PlayingPath != expected)
+                return false;
+            long start = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 100; i++)
+                if (reader.PlayingPath != expected)
+                    return false;
+            long bytes = GC.GetAllocatedBytesForCurrentThread() - start;
+            reader.Start([tunes[1]]);
+            if (reader.PlayingPath is not null)
+                return false;
+            session.Reopen(tunes[1], 1);
+            return bytes < 4096 && reader.PlayingPath == tunes[1];
+        }, "repaints reuse the exact row, distinct files stay distinct, changing lists or tunes refreshes the match");
+
+        r.Check("unsuccessful file steps do not discard a pending drop", () =>
+        {
+            var (root, tunes) = Fixtures.ShortTuneCollection(env.Scratch, "pending-step", ["A.sid", "B.sid", "C.sid", "D.sid"], 1, "0:05");
+            string[] gaps = [.. Enumerable.Range(1, 21).Select(i => Path.Combine(root, $"gone{i}.sid"))];
+            string[] drop = [.. gaps.Take(20), tunes[2], tunes[3]];
+            foreach (string action in new[] { "empty", "previous", "PgUp", "missing", "only", "long", "order", "success", "cancel" })
+            {
+                bool shuffle = action is "previous" or "PgUp" or "long" or "order";
+                using var session = Open(root, order: shuffle ? PlayOrders.ShuffleFolder : PlayOrders.Folder);
+                if (action is "long" or "order")
+                    session.PlayFromList([tunes[0], .. gaps], tunes[0]);
+                else if (action == "missing")
+                    session.PlayFromList([tunes[0], gaps[0]], tunes[0]);
+                else if (action == "only")
+                    session.PlayFromList([tunes[0]], tunes[0]);
+                else if (action != "empty")
+                    session.Reopen(tunes[0], 1);
+                session.PlayDropped(drop);
+                if (!session.HasPendingFiles)
+                    return false;
+                var app = new PlayerApp(session, null, null);
+                if (action is "PgUp" or "success" or "cancel")
+                    app.Dispatch(action == "PgUp" ? ConsoleKey.PageUp : action == "success" ? ConsoleKey.PageDown : ConsoleKey.X);
+                else
+                {
+                    app.UseMediaKeys(press => { press(action == "previous" ? MediaCommand.Previous : MediaCommand.Next); return null; });
+                    app.IdleForChecks();
+                }
+                if (action == "order")
+                    session.SetPlayOrder(PlayOrders.Folder);
+                for (int i = 0; i < 3; i++)
+                    session.Poll();
+                if (session.HasPendingFiles || session.CurrentFile != tunes[action == "cancel" ? 0 : action == "success" ? 1 : 2] ||
+                    (action != "cancel" && action != "success" && !session.Playlist.SequenceEqual(drop)))
+                    return false;
+            }
+            return true;
+        }, "missing targets, empty history and exhausted draws preserve C,D while a real step or X supersedes them");
+
         r.Check("a rejected manual file does not redirect PgUp out of the playlist", () =>
         {
             var (root, tunes) = Fixtures.ShortTuneCollection(env.Scratch, "manual-rejected", ["A.sid", "B.sid", "C.sid"], 1, "0:02");

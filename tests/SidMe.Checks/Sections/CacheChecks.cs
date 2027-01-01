@@ -313,6 +313,43 @@ internal static class CacheChecks
             return player.IsPlaying && SpinWait.SpinUntil(() => player.CurrentTime > TimeSpan.Zero, TimeSpan.FromSeconds(5));
         }, "no stale samples on direct retry, preserve PCM on M, a new mask reinitializes the engine and a healthy tune plays");
 
+        r.Check("the live reserve and a late JAM start consistently across playback formats", () =>
+        {
+            string healthy = Path.Combine(env.Scratch, "format-good.sid");
+            string faulty = Path.Combine(env.Scratch, "format-jam.sid");
+            File.WriteAllBytes(healthy, Fixtures.SilentPsid());
+            byte[] sid = Fixtures.JamPsid();
+            sid[0x7c + 8] = 18; // about 334 ms: after the initial reserve, before the live high-water mark
+            File.WriteAllBytes(faulty, sid);
+            foreach (var (rate, stereo) in new[] { (32_000, false), (44_100, false), (48_000, true), (96_000, true) })
+            {
+                using var player = new SidPlayer(env.Roms, rate, stereo);
+                player.SetVolume(0);
+                player.ApplySettings(player.Settings with { PowerOnDelay = 1000 });
+                player.LoadSidFile(healthy);
+                player.StartCacheRender(TimeSpan.FromSeconds(2), null);
+                if (!Fixtures.WaitWhileRendering(player, TimeSpan.FromSeconds(30)).Complete)
+                    return false;
+                player.SetCachePlayback(true);
+                player.Play();
+                int channels = stereo ? 2 : 1;
+                int target = rate / 4 * channels;
+                if (!SpinWait.SpinUntil(() => player.AudioDebug.QueueSamples >= target, TimeSpan.FromSeconds(10)))
+                    return false;
+                player.Pause();
+                long queued = player.AudioDebug.QueueSamples;
+                if (queued < target || queued > target + rate / 30 * channels || queued % channels != 0)
+                    return false;
+                player.Stop();
+                player.LoadSidFile(faulty);
+                player.Play();
+                if (!SpinWait.SpinUntil(() => !player.IsPlaying, TimeSpan.FromSeconds(10))
+                    || player.CurrentTime.TotalMilliseconds is < 300 or > 400)
+                    return false;
+            }
+            return true;
+        }, "250 ms plus at most one block on PCM, and a live start followed by the same playable prefix");
+
         r.Check("M keeps usable PCM after a later live failure has exhausted its tail", () =>
         {
             string path = Path.Combine(env.Scratch, "jam-after-start.sid");
@@ -341,6 +378,14 @@ internal static class CacheChecks
 
             var position = TimeSpan.FromMilliseconds(200);
             session.Seek(position - player.CurrentTime);
+            for (int attempt = 0; attempt < 3; attempt++)
+                if (!session.Seek(1).Contains("Seek back", StringComparison.Ordinal)
+                    || player.CurrentTime != position || session.RenderGeneration != generation || player.CacheInfo.Rendering)
+                    return false;
+            session.Seek(TimeSpan.FromMilliseconds(-100));
+            session.Seek(TimeSpan.FromMilliseconds(100));
+            if (player.CurrentTime != position || session.RenderGeneration != generation)
+                return false;
             foreach (bool playing in new[] { false, true })
             {
                 if (playing) session.TogglePlay();

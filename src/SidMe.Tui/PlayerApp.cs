@@ -368,7 +368,7 @@ internal sealed class PlayerApp : IDialogHost
 
         string? earlier = _status.Message == Startup.LoadedMessage ? null : _status.Message;
         Exception? earlierError = _status.Error;
-        long renderGeneration = _session.RenderGeneration;
+        var startState = _driver.BeginCommand();
         _meanwhile.Clear();
         if (start is StartRequest.BrowseFolder)
             _screen.Invalidate(clear: true);
@@ -387,7 +387,7 @@ internal sealed class PlayerApp : IDialogHost
             _status.Fail(new InvalidOperationException(Join(earlierError?.Message, ex.Message, earlier), ex));
         }
 
-        _driver.CommandDone(renderGeneration);
+        _driver.CommandDone(startState);
         _screen.Invalidate(clear: false);
     }
 
@@ -423,7 +423,7 @@ internal sealed class PlayerApp : IDialogHost
         if (!char.IsAsciiDigit(info.KeyChar))
             _subtuneDigits = string.Empty;
 
-        long renderGeneration = _session.RenderGeneration;
+        var startState = _driver.BeginCommand();
         _meanwhile.Clear();
         try
         {
@@ -445,7 +445,7 @@ internal sealed class PlayerApp : IDialogHost
             _status.Fail(WithMeanwhile(ex));
         }
 
-        _driver.CommandDone(renderGeneration);
+        _driver.CommandDone(startState);
         _screen.Invalidate(clear: false);
     }
 

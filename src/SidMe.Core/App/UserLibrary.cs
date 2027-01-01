@@ -151,18 +151,23 @@ internal sealed partial class UserLibrary(string? path = null)
         {
             int at = IndexOf(lists.Favourites, tune.Path);
             added = desired ?? (at < 0);
-            if (added == (at >= 0))
+            bool insert = added && at < 0;
+            // Offline spellings can become aliases without a byte of the
+            // library changing. Keep the oldest star when asked to add it.
+            if (added && at >= 0)
+                at = IndexOf(lists.Favourites, tune.Path, out _, at + 1);
+            if (!insert && at < 0)
                 return false;
             if (shared)
             {
-                var copy = new List<LibraryTune>(lists.Favourites.Count + (added ? 1 : 0));
+                var copy = new List<LibraryTune>(lists.Favourites.Count + (insert ? 1 : 0));
                 copy.AddRange(lists.Favourites);
                 lists.Favourites = copy;
             }
-            if (added)
+            if (insert)
                 lists.Favourites.Add(tune);
             else
-                lists.Favourites.RemoveAt(at);
+                RemoveMatches(lists.Favourites, tune.Path, at);
             return true;
         });
         return added;
@@ -178,9 +183,7 @@ internal sealed partial class UserLibrary(string? path = null)
             {
                 if (shared)
                     lists.Recent = new List<LibraryTune>(lists.Recent);
-                int at = IndexOf(lists.Recent, tune.Path);
-                if (at >= 0)
-                    lists.Recent.RemoveAt(at);
+                RemoveMatches(lists.Recent, tune.Path, IndexOf(lists.Recent, tune.Path));
                 lists.Recent.Insert(0, tune);
                 if (lists.Recent.Count > RecentLimit)
                     lists.Recent.RemoveRange(RecentLimit, lists.Recent.Count - RecentLimit);
@@ -194,12 +197,21 @@ internal sealed partial class UserLibrary(string? path = null)
 
     private static int IndexOf(List<LibraryTune> tunes, string file) => IndexOf(tunes, file, out _);
 
+    private static void RemoveMatches(List<LibraryTune> tunes, string file, int at)
+    {
+        while (at >= 0)
+        {
+            tunes.RemoveAt(at);
+            at = IndexOf(tunes, file, out _, at);
+        }
+    }
+
     // A case alias or a relative path can appear or disappear without an
     // edit to the list. Only remember a result independent of the filesystem.
-    private static int IndexOf(List<LibraryTune> tunes, string file, out bool stable)
+    private static int IndexOf(List<LibraryTune> tunes, string file, out bool stable, int start = 0)
     {
         stable = true;
-        for (int i = 0; i < tunes.Count; i++)
+        for (int i = start; i < tunes.Count; i++)
         {
             string path = tunes[i].Path;
             if (path == file)
@@ -234,7 +246,8 @@ internal sealed partial class UserLibrary(string? path = null)
         using var guard = LockLibrary();
         // Restarting the same tune is common. Check under the writer lock.
         bool Unchanged(Lists? view) => played is not null
-            && view is { NeedsRepair: false, Recent.Count: > 0 and <= RecentLimit } && view.Recent[0] == played;
+            && view is { NeedsRepair: false, Recent.Count: > 0 and <= RecentLimit } && view.Recent[0] == played
+            && IndexOf(view.Recent, played.Path, out _, 1) < 0;
         // Moving an existing tune to the top changes no file size and can
         // fall in the same filesystem clock tick. Cooperating writers leave
         // a revision in the existing lock file so a replay still sees it.
@@ -369,7 +382,7 @@ internal sealed partial class UserLibrary(string? path = null)
     {
         // A library from an older player can contain several spellings of
         // the same tune. Keep the first (most recent) occurrence and its text.
-        var seen = new HashSet<string>(tunes.Count, Paths.FileNames);
+        var seen = new HashSet<string>(tunes.Count, Paths.ScannedFileNames());
         int kept = 0;
         bool changed = false;
         for (int i = 0; i < tunes.Count; i++)

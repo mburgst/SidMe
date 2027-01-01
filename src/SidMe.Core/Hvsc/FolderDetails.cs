@@ -69,7 +69,7 @@ internal static class FolderDetails
     private const int DirectLookupLimit = 8;
     private sealed record Row(string Key, TimeSpan?[] Lengths);
     private sealed record Metadata(string Folder, HvscCollection Collection, HvscPathMap<Row>? Lengths,
-        HvscPathMap<long>? Stil, Func<UInt128, bool>? ForeignStil);
+        HvscPathMap<long>? Stil, Func<UInt128, bool>? ForeignStil, HashSet<string>? Selected);
 
     // Most rows are siblings. Reuse an exact directory spelling without
     // allocating a substring on both the grouping and the reading pass.
@@ -86,24 +86,25 @@ internal static class FolderDetails
         var folders = new Dictionary<string, Metadata?>(StringComparer.Ordinal);
         var headers = new Dictionary<string, HvscPathMap<long>>(StringComparer.Ordinal);
         var matches = new Dictionary<(string Lengths, string Stil), Func<UInt128, bool>>();
-        // Group on demand. A long playlist may request only a few names
-        // in each directory. Full folders need no filename filter.
-        ILookup<string, string>? groups = null;
-        HashSet<string>? SelectNames(string directory, int folderCount)
-        {
-            groups ??= files.ToLookup(file =>
-            {
-                cancel.ThrowIfCancellationRequested();
-                return DirectoryOf(file, directory);
-            }, StringComparer.Ordinal);
-            var selection = groups[directory];
-            return selection.Count() >= folderCount ? null
-                : new(selection.Select(file => Path.GetFileName(file)), StringComparer.OrdinalIgnoreCase);
-        }
         string directory = string.Empty;
         var options = new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = cancel };
         foreach (string[] batch in files.Chunk(BatchSize))
         {
+            // Group only the visible batch. A playlist may be abandoned
+            // here, before any of the later directories are requested.
+            ILookup<string, string>? groups = null;
+            HashSet<string>? SelectNames(int folderCount, bool revisiting)
+            {
+                groups ??= batch.ToLookup(file => DirectoryOf(file, directory), StringComparer.Ordinal);
+                var selection = groups[directory];
+                // A long listing of one complete directory should not
+                // reread the same run for every subsequent block.
+                if (selection.Count() >= folderCount ||
+                    (revisiting && selection.Count() == BatchSize && files.Count >= folderCount))
+                    return null;
+                return new(selection.Select(file => Path.GetFileName(file)), StringComparer.OrdinalIgnoreCase);
+            }
+
             var data = new Metadata?[batch.Length];
             for (int i = 0; i < batch.Length; i++)
             {
@@ -112,9 +113,14 @@ internal static class FolderDetails
                 try
                 {
                     directory = DirectoryOf(file, directory);
-                    if (!folders.TryGetValue(directory, out data[i]) && File.Exists(file))
+                    bool known = folders.TryGetValue(directory, out var previous);
+                    data[i] = previous;
+                    if (known && (previous?.Selected is not { } names ||
+                        names.GetAlternateLookup<ReadOnlySpan<char>>().Contains(Path.GetFileName(file.AsSpan()))))
+                        continue;
+                    if (previous is not null || File.Exists(file))
                         data[i] = folders[directory] = Collection(file, hvscRoot, headers, matches,
-                            directory, SelectNames, files.Count <= DirectLookupLimit, cancel);
+                            previous, SelectNames, files.Count <= DirectLookupLimit, cancel);
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
                 {
@@ -141,11 +147,11 @@ internal static class FolderDetails
 
         TimeSpan? length = null;
         bool stil = false;
-        if (data is not null)
+        if (data is not null && songs > 0)
         {
             string path = data.Folder + Path.GetFileName(file);
             Row? listed = null;
-            if (songs > 0 && data.Lengths is { } lengths && lengths.TryGetValue(path, out listed)
+            if (data.Lengths is { } lengths && lengths.TryGetValue(path, out listed)
                 && start <= listed.Lengths.Length)
                 length = listed.Lengths[start - 1];
 
@@ -157,7 +163,7 @@ internal static class FolderDetails
             // A second collection's lengths need an actual file identity.
             // Check renamed copies in small collection folders. Outside a
             // collection only the current file needs a full content lookup.
-            if (songs > 0 && source.SongLengthsPath is string database &&
+            if (source.SongLengthsPath is string database &&
                 (current || (source.RelativePath is not null && (!source.LocalLengths || (checkCopies && listed is null)))))
             {
                 cancel.ThrowIfCancellationRequested();
@@ -180,6 +186,14 @@ internal static class FolderDetails
 
             if (data.Stil is { } entries)
             {
+                // A missing or malformed local declaration cannot identify
+                // a foreign STIL entry. Only these exceptions need file I/O.
+                if (source.LocalLengths && source.StilLengthsPath is string other && other != source.SongLengthsPath
+                    && (key is null || !SongLengthDatabase.IsMd5(key)))
+                {
+                    cancel.ThrowIfCancellationRequested();
+                    key = SongLengthDatabase.TryComputeFullFileMd5(file, null);
+                }
                 if (data.ForeignStil is { } hasText)
                     stil = key?.Length == 32 && UInt128.TryParse(key, NumberStyles.AllowHexSpecifier,
                         CultureInfo.InvariantCulture, out var hash) && hasText(hash);
@@ -210,15 +224,16 @@ internal static class FolderDetails
     private static Metadata? Collection(string file, string? hvscRoot,
         Dictionary<string, HvscPathMap<long>> headers,
         Dictionary<(string Lengths, string Stil), Func<UInt128, bool>> matches,
-        string directory, Func<string, int, HashSet<string>?> selectNames, bool directLookup, CancellationToken cancel)
+        Metadata? previous, Func<int, bool, HashSet<string>?> selectNames, bool directLookup, CancellationToken cancel)
     {
-        HvscCollection collection = HvscCollection.Resolve(file, hvscRoot);
+        HvscCollection collection = previous?.Collection ?? HvscCollection.Resolve(file, hvscRoot);
         if (collection.RelativePath is null && collection.SongLengthsPath is null)
             return null;
 
         string relative = collection.RelativePath ?? string.Empty;
         string folder = relative[..(relative.LastIndexOf('/') + 1)];
         HvscPathMap<Row>? lengths = null;
+        HashSet<string>? selected = null;
         Func<UInt128, bool>? foreign = null;
         HvscPathMap<long>? stil = null;
         if (collection.LocalLengths && collection.SongLengthsPath is string database)
@@ -226,7 +241,8 @@ internal static class FolderDetails
             try
             {
                 var entries = new Dictionary<string, Row>(StringComparer.Ordinal);
-                foreach ((string path, string line) in HvscDatabaseIndex.SongLengthsIn(database, folder, cancel, count => selectNames(directory, count)))
+                foreach ((string path, string line) in HvscDatabaseIndex.SongLengthsIn(database, folder, cancel,
+                    count => selected = selectNames(count, previous is not null)))
                 {
                     cancel.ThrowIfCancellationRequested();
                     int separator = line.IndexOf('=');
@@ -256,6 +272,6 @@ internal static class FolderDetails
                 // No STIL indicators for this folder.
             }
         }
-        return new Metadata(folder, collection, lengths, stil, foreign);
+        return new Metadata(folder, collection, lengths, stil, foreign, selected);
     }
 }
