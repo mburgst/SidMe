@@ -336,6 +336,51 @@ internal static class HvscDownloadChecks
             return true;
         }, "the archive lands in A, B or the cleared selection stays active, cancelling the picker still selects A");
 
+        r.Check("checking a current release preserves another player's collection or explicit clear across path spellings", () =>
+        {
+            var (root, _) = Fixtures.ShortTuneCollection(folder, "existing", ["One.sid"], 1, "0:30");
+            File.WriteAllText(Path.Combine(root, "DOCUMENTS", "HVSC.txt"), "Release 86\n");
+            var (other, _) = Fixtures.ShortTuneCollection(folder, "replacement", ["Two.sid"], 1, "0:30");
+            string remembered = Directory.CreateDirectory(Path.Combine(other, "last")).FullName;
+            string previous = Environment.CurrentDirectory;
+            try
+            {
+                Environment.CurrentDirectory = folder;
+                foreach (string spelling in new[] { "existing", Path.Combine(folder, ".", "existing"), root })
+                foreach (bool clear in new[] { false, true })
+                foreach (bool startFirst in new[] { false, true })
+                {
+                    AppConfigStore.Save(new AppConfiguration { HvscRootFolder = spelling, PlayOrder = PlayOrders.ShuffleHvsc });
+                    using var first = new PlayerSession(new SidPlayer(env.Roms), AppConfigStore.Load().Config, env.Roms)
+                    {
+                        HvscDownload = new HvscDownload(() => new HttpClient(new Site(Archive))),
+                    };
+                    if (startFirst) first.UpdateHvsc();
+                    using var second = new PlayerSession(new SidPlayer(env.Roms), AppConfigStore.Load().Config, env.Roms);
+                    second.SetHvscRoot(clear ? "" : other);
+                    if (!clear)
+                    {
+                        second.SetPlayOrder(PlayOrders.FolderLoop);
+                        second.Views.Switch(true);
+                        second.Views.Opened(remembered);
+                        if (second.TrySaveConfig() is not null) return false;
+                    }
+                    if (!startFirst) first.UpdateHvsc();
+                    string message = Await(first);
+                    using var next = new PlayerSession(new SidPlayer(env.Roms), AppConfigStore.Load().Config, env.Roms);
+                    if (!message.Contains("nothing to update", StringComparison.Ordinal)
+                        || !message.Contains("saved collection", StringComparison.Ordinal)
+                        || first.Config.HvscRootFolder != spelling || first.Views.Root != Path.GetFullPath(spelling)
+                        || next.Config.HvscRootFolder != (clear ? null : other)
+                        || next.Config.PlayOrder != (clear ? PlayOrders.Folder : PlayOrders.FolderLoop)
+                        || next.Views.Switch(true) != (clear ? null : remembered))
+                        return false;
+                }
+                return true;
+            }
+            finally { Environment.CurrentDirectory = previous; }
+        });
+
         r.Check("the session follows new, moved and removed STIL files in the selected folder", () =>
         {
             var (root, _) = Fixtures.ShortTuneCollection(folder, "live-documents", ["One.sid"], 1, "0:30");

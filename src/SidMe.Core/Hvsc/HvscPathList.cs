@@ -17,6 +17,9 @@ internal sealed class HvscPathList
     // A v4 checkpoint stores titles, not the digest of a row without a
     // valid declaration. Verify just these exceptions before joining STIL.
     internal int[] Unkeyed { get; init; } = [];
+    // For just a few exceptions, a linear scan of the declared keys is
+    // cheaper than building a second index of every length and folder.
+    internal UInt128[]? NamedKeys { get; init; }
 
     public int Count => _paths.Length;
 

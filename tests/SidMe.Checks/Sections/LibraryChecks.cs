@@ -52,6 +52,98 @@ internal static class LibraryChecks
             return true;
         }, "remove verified aliases only, preserving offline entries, distinct files and the original snapshot");
 
+        r.Check("a restored spelling merges before the recent limit, with or without a refresh", () =>
+        {
+            foreach (int total in new[] { 198, 199, 200 })
+            foreach (bool refresh in new[] { false, true })
+            {
+                string path = Path.Combine(env.Scratch, $"restored-{total}-{refresh}.json");
+                var first = new LibraryTune(Path.ChangeExtension(path, ".sid"), "First", "");
+                var second = first with { Path = Path.ChangeExtension(path, ".SID"), Title = "Second" };
+                var next = first with { Path = path + ".next.sid" };
+                var older = Enumerable.Range(1, total - 1).Select(i => first with { Path = path + i + ".sid" }).ToList();
+                AtomicFile.Write(path, new UserLibrary.Lists { Favourites = [first], Recent = [first, .. older] }.WriteTo);
+                var library = new UserLibrary(path);
+                library.SetFavourite(second, true);
+                library.Played(second);
+                var offline = library.Snapshot(second.Path);
+                if (offline.Favourites.Count != 2 || offline.Recent.Count != Math.Min(total + 1, 200))
+                    return false;
+                File.WriteAllBytes(first.Path, []);
+                if (!File.Exists(second.Path))
+                    File.WriteAllBytes(second.Path, []); // distinct on a case-sensitive filesystem
+                bool alias = Paths.SameFile(first.Path, second.Path);
+                var stars = alias ? new[] { first } : [first, second];
+                var expected = offline.Recent.Where(t => !alias || t != first).ToList();
+                if (refresh)
+                {
+                    var online = library.Snapshot(second.Path);
+                    if (!online.Favourites.SequenceEqual(stars) || !online.Recent.SequenceEqual(expected)
+                        || (alias && online.Version == offline.Version))
+                        return false;
+                }
+                library.Played(next);
+                var saved = new UserLibrary(path);
+                if (!saved.Favourites.SequenceEqual(stars) || !saved.Recent.SequenceEqual(expected.Prepend(next).Take(200))
+                    || !library.Recent.SequenceEqual(saved.Recent) || offline.Favourites.Count != 2
+                    || offline.Recent[0] != second || offline.Recent[1] != first)
+                    return false;
+            }
+            return true;
+        }, "keep the oldest star, newest replay and every distinct row that still fits");
+
+        r.Check("a returning relative file joins its absolute row even on a case-sensitive drive", () =>
+        {
+            string previous = Environment.CurrentDirectory;
+            try
+            {
+                Environment.CurrentDirectory = env.Scratch;
+                string path = Path.GetFullPath("relative-pair.json");
+                var legacy = new LibraryTune("relative-pair.sid", "Earlier", "");
+                var full = legacy with { Path = Path.GetFullPath(legacy.Path), Title = "Later" };
+                AtomicFile.Write(path, new UserLibrary.Lists { Favourites = [legacy, full], Recent = [full, legacy] }.WriteTo);
+                var library = new UserLibrary(path);
+                var offline = library.Snapshot(full.Path);
+                File.WriteAllBytes(full.Path, []);
+                var online = library.Snapshot(full.Path);
+                return offline.Favourites.Count == 2 && offline.Recent.Count == 2
+                    && online.Favourites.SequenceEqual([legacy with { Path = full.Path }])
+                    && online.Recent.SequenceEqual([full]) && online.Version != offline.Version
+                    && library.Version == online.Version;
+            }
+            finally { Environment.CurrentDirectory = previous; }
+        });
+
+        r.Check("a second player shares only verified favourites across large recent-only updates", () =>
+        {
+            string path = Path.Combine(env.Scratch, "large-reader.json");
+            var stars = Enumerable.Range(0, 3000).Select(i =>
+                new LibraryTune(Path.Combine(env.Scratch, $"star-{i:D4}.sid"), $"Title {i}", "Author")).ToList();
+            AtomicFile.Write(path, new UserLibrary.Lists { Favourites = stars }.WriteTo);
+            var writer = new UserLibrary(path);
+            var reader = new UserLibrary(path);
+            var initial = reader.Snapshot(stars[0].Path);
+            writer.Played(stars[1]);
+            var before = reader.Snapshot(stars[0].Path);
+            writer.Played(stars[2]);
+            long start = GC.GetAllocatedBytesForCurrentThread();
+            var after = reader.Snapshot(stars[0].Path);
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - start;
+            Console.WriteLine($"          observer refresh with 3,000 favourites: {allocated:N0} bytes");
+            if (allocated >= 128 * 1024 || !ReferenceEquals(initial.Favourites, before.Favourites)
+                || !ReferenceEquals(before.Favourites, after.Favourites) || initial.Recent.Count != 0
+                || !before.Recent.SequenceEqual([stars[1]]) || !after.Recent.SequenceEqual([stars[2], stars[1]]))
+                return false;
+            writer.SetFavourite(stars[0], false);
+            var changed = reader.Snapshot(stars[0].Path);
+            if (changed.IsFavourite || !changed.Favourites.SequenceEqual(stars.Skip(1))
+                || after.Favourites.Count != stars.Count)
+                return false;
+            string unexpected = File.ReadAllText(path).TrimEnd()[..^1] + ", \"Unknown\": true}";
+            File.WriteAllText(path, unexpected);
+            return reader.Favourites.Count == 0 && File.ReadAllText(path + ".bad") == unexpected;
+        }, "retain previous snapshots, detect changed stars and rescue unexpected fields after Recent");
+
         r.Check("a legacy library checks many spelling variants with one scan per directory", () =>
         {
             string dir = Directory.CreateDirectory(Path.Combine(env.Scratch, "legacy-stars")).FullName;

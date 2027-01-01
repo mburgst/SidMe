@@ -18,7 +18,7 @@ internal sealed class SessionDriver(PlayerSession session, StatusLine status) : 
     /// watch can bring an advance, and it used to replace the command's error
     /// before anyone could read it.
     /// </summary>
-    private bool _commandResultFresh;
+    private Exception? _commandError;
 
     public PlayerSession Session => session;
     public StatusLine Status => status;
@@ -195,7 +195,7 @@ internal sealed class SessionDriver(PlayerSession session, StatusLine status) : 
         // A key received during a slow load belongs to the new selection.
         if (start.Selection != session.SelectionGeneration)
             _ignoreThrough = Math.Max(_ignoreThrough, start.LastPress);
-        _commandResultFresh = true;
+        _commandError = status.Error;
         Rebaseline(start.Render);
     }
 
@@ -218,11 +218,27 @@ internal sealed class SessionDriver(PlayerSession session, StatusLine status) : 
     private bool PollPlayback()
     {
         long renderGeneration = session.RenderGeneration;
-        Exception? commandError = _commandResultFresh ? status.Error : null;
-        _commandResultFresh = false;
+        // A render can already have reported its own failure since the
+        // command. Only carry an actual command error into the next poll.
+        Exception? commandError = ReferenceEquals(_commandError, status.Error) ? _commandError : null;
+        _commandError = null;
         try
         {
-            string? message = session.Poll();
+            string? message = session.Poll(out AudioCacheInfo? previous);
+            // The new song replaces the old cache. Consume its export once,
+            // before resetting the watcher, including a failed final rename.
+            if (previous is { Rendering: false } cache && _renders.WatchingExport)
+            {
+                string? outcome = ObserveRender(cache, out Exception? failure);
+                if (failure is not null)
+                {
+                    string failed = $"WAV export failed: {failure.Message}";
+                    commandError = new InvalidOperationException(commandError is null
+                        ? failed : $"{commandError.Message} Meanwhile: {failed}", failure);
+                }
+                else if (outcome is not null)
+                    message = $"{outcome} {message}";
+            }
             Rebaseline(renderGeneration);
             if (message is null)
                 return false;

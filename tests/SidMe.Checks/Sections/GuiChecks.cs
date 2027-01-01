@@ -392,6 +392,55 @@ internal static class GuiChecks
             return first && second && memory && folder && parsed.SequenceEqual(["/a b/c.sid", "/d e.sid", @"C:\a b\c.sid", @"D:\d.sid"]);
         }, "B then A as dropped, $1000-$103F, one folder plays as a folder, quoted and escaped paths read");
 
+        Check("reconnected playlist spellings keep one row per tune and respect the current view", () =>
+        {
+            foreach (string view in new[] { "filter", "selection", "folder" })
+            {
+                var (player, window) = Open(new StartRequest.Nothing());
+                using PlayerSession session = player.Session;
+                try
+                {
+                    string dir = Directory.CreateDirectory(Path.Combine(env.Scratch, "gui-reconnect-" + view)).FullName;
+                    string b = Path.Combine(dir, "Song.sid"), alias = Path.Combine(dir, "song.sid");
+                    window.OpenDropped([tunes[0], b, alias, tunes[1]]);
+                    var library = player.Library;
+                    if (library.Entries.Count != 4)
+                        return false;
+                    if (view == "filter")
+                        library.Filter = "song";
+                    else if (view == "selection")
+                        library.Selected = library.Entries[^1];
+                    else
+                        library.Open(Path.GetDirectoryName(tunes[0])!);
+                    var before = library.Entries;
+                    var selected = library.Selected;
+                    File.Copy(tunes[1], b);
+                    bool separate = !File.Exists(alias);
+                    if (separate)
+                        File.Copy(tunes[1], alias);
+                    player.NextFile();
+                    player.Tick();
+                    if (session.CurrentFile != b || session.Playlist.Count != (separate ? 4 : 3))
+                        return false;
+                    if (view == "folder")
+                    {
+                        if (!ReferenceEquals(before, library.Entries))
+                            return false;
+                        continue;
+                    }
+                    if (library.Entries.Count(entry => entry.IsCurrent) != 1)
+                        return false;
+                    if (view == "filter" && (library.Filter != "song" || library.Entries.Count != (separate ? 2 : 1)))
+                        return false;
+                    if (view == "selection" && (library.Selected != selected ||
+                        !library.Entries.Select(entry => entry.Path).SequenceEqual(session.Playlist)))
+                        return false;
+                }
+                finally { window.Close(); }
+            }
+            return true;
+        }, "the visible playlist follows the queue, preserving filters, manual selections and unrelated folders");
+
         Check("S and Stop cancel a first drop before a tune is loaded", () =>
         {
             var (player, window) = Open(new StartRequest.Nothing());

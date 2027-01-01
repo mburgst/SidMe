@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -27,6 +28,18 @@ internal sealed partial class UserLibrary(string? path = null)
         public List<LibraryTune> Favourites { get; set; } = [];
         public List<LibraryTune> Recent { get; set; } = [];
         internal bool NeedsRepair { get; set; }
+        internal HashSet<string>? StarSpellings;
+        internal HashSet<string>? RecentSpellings;
+        internal (int Length, byte[] Hash)? StarPrefix;
+
+        internal bool HasReconnectedPaths() =>
+            Reconnected(StarSpellings) || Reconnected(RecentSpellings);
+
+        internal Lists Share() => new()
+        {
+            Favourites = Favourites, Recent = Recent, StarPrefix = StarPrefix,
+            StarSpellings = StarSpellings, RecentSpellings = RecentSpellings
+        };
 
         internal void WriteTo(Stream destination) =>
             JsonSerializer.Serialize(destination, this, LibraryJson.Default.Lists);
@@ -37,6 +50,7 @@ internal sealed partial class UserLibrary(string? path = null)
     [JsonSourceGenerationOptions(WriteIndented = true, PropertyNameCaseInsensitive = true,
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow, AllowDuplicateProperties = false)]
     [JsonSerializable(typeof(Lists))]
+    [JsonSerializable(typeof(List<LibraryTune>), TypeInfoPropertyName = "Tunes")]
     private sealed partial class LibraryJson : JsonSerializerContext;
 
     private readonly FileInfo _file = new(path ?? Path.Combine(AppConfigStore.ConfigDirectory, "library.json"));
@@ -83,7 +97,7 @@ internal sealed partial class UserLibrary(string? path = null)
                 // will be noticed at the next refresh, even if it races Read.
                 var stamp = Stamp();
                 Guid revision = stamp.Size < 0 ? Guid.Empty : CurrentRevision();
-                if (_lists is null || stamp != _stamp || revision != _revision)
+                if (_lists is null || stamp != _stamp || revision != _revision || _lists.HasReconnectedPaths())
                 {
                     _lists = Read(out var digest);
                     _digest = digest;
@@ -154,7 +168,7 @@ internal sealed partial class UserLibrary(string? path = null)
         bool added = false;
         Change((lists, shared) =>
         {
-            int at = IndexOf(lists.Favourites, tune.Path);
+            int at = IndexOf(lists.Favourites, tune.Path, out bool stable);
             added = desired ?? (at < 0);
             bool insert = added && at < 0;
             // Offline spellings can become aliases without a byte of the
@@ -173,6 +187,9 @@ internal sealed partial class UserLibrary(string? path = null)
                 lists.Favourites.Add(tune);
             else
                 RemoveMatches(lists.Favourites, tune.Path, at);
+            lists.StarPrefix = null;
+            if (!stable || lists.StarSpellings is not null || !IsAbsolute(tune))
+                Normalize(lists.Favourites, out lists.StarSpellings);
             return true;
         });
         return added;
@@ -188,10 +205,19 @@ internal sealed partial class UserLibrary(string? path = null)
             {
                 if (shared)
                     lists.Recent = new List<LibraryTune>(lists.Recent);
-                RemoveMatches(lists.Recent, tune.Path, IndexOf(lists.Recent, tune.Path));
+                int at = IndexOf(lists.Recent, tune.Path, out bool stable);
+                RemoveMatches(lists.Recent, tune.Path, at);
                 lists.Recent.Insert(0, tune);
+                // Two spellings can become one again before the next write.
+                // Coalesce them before they displace a distinct older tune.
+                if (!stable || lists.RecentSpellings is not null || !IsAbsolute(tune))
+                    Normalize(lists.Recent, out lists.RecentSpellings);
                 if (lists.Recent.Count > RecentLimit)
+                {
                     lists.Recent.RemoveRange(RecentLimit, lists.Recent.Count - RecentLimit);
+                    if (lists.RecentSpellings is not null)
+                        Normalize(lists.Recent, out lists.RecentSpellings);
+                }
                 return true;
             }, played: tune);
         }
@@ -258,7 +284,7 @@ internal sealed partial class UserLibrary(string? path = null)
         // a revision in the existing lock file so a replay still sees it.
         Guid revision = ReadRevision(guard.SafeFileHandle);
         bool same = _lists is not null && _revision == revision && _stamp == Stamp();
-        bool reuse = same && _digest is not null && MatchesDigest(_digest);
+        bool reuse = same && _digest is not null && MatchesDigest(_digest) && !_lists!.HasReconnectedPaths();
         if (reuse && Unchanged(_lists))
             return;
 
@@ -266,9 +292,7 @@ internal sealed partial class UserLibrary(string? path = null)
         // Share only byte-verified lists. The callback copies the list it
         // changes before mutating it so a failed write cannot affect the UI.
         byte[]? digest = null;
-        Lists lists = reuse
-            ? new Lists { Favourites = _lists!.Favourites, Recent = _lists.Recent }
-            : Read(out digest, locked: true);
+        Lists lists = reuse ? _lists!.Share() : Read(out digest, locked: true);
         bool changed = !Unchanged(lists) && change(lists, reuse);
         if (reuse && !changed)
             return;
@@ -344,16 +368,19 @@ internal sealed partial class UserLibrary(string? path = null)
             if (!File.Exists(FilePath))
                 return new Lists();
             using var stream = new FileStream(FilePath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
-            // Even the first replay from a newly opened, small library must
-            // detect an external reorder that preserves size, time and revision.
+            // Only passive readers may share an existing list. A writer needs
+            // private copies when it reads a file it did not just verify.
+            long size = stream.Length;
+            if (!locked && size is >= 32768 and <= 8 * 1024 * 1024)
+                return ReadLarge(stream, (int)size, out digest);
             using var hash = SHA256.Create();
             using var reader = new CryptoStream(stream, hash, CryptoStreamMode.Read);
             Lists? lists = JsonSerializer.Deserialize(reader, LibraryJson.Default.Lists);
             if (lists is { Favourites: not null, Recent: not null })
             {
-                lists.NeedsRepair = Normalize(lists.Favourites);
-                lists.NeedsRepair |= Normalize(lists.Recent);
-                if (!lists.NeedsRepair && lists.Favourites.TrueForAll(IsAbsolute) && lists.Recent.TrueForAll(IsAbsolute))
+                lists.NeedsRepair = Normalize(lists.Favourites, out lists.StarSpellings);
+                lists.NeedsRepair |= Normalize(lists.Recent, out lists.RecentSpellings);
+                if (CanVerify(lists))
                     digest = hash.Hash;
                 return lists;
             }
@@ -375,6 +402,71 @@ internal sealed partial class UserLibrary(string? path = null)
         return new Lists();
     }
 
+    private static bool CanVerify(Lists lists) => !lists.NeedsRepair &&
+        (lists.StarPrefix is not null || lists.Favourites.TrueForAll(IsAbsolute)) && lists.Recent.TrueForAll(IsAbsolute);
+
+    // A second player may only have changed Recent. Verify the complete
+    // Favourites prefix before reusing its objects. Bound the scratch buffer
+    // and keep the streaming path for small and very large documents.
+    private Lists ReadLarge(FileStream stream, int size, out byte[]? digest)
+    {
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(size);
+        try
+        {
+            ReadOnlySpan<byte> bytes = buffer.AsSpan(0, size);
+            stream.ReadExactly(buffer.AsSpan(0, size));
+            if (stream.Length != size)
+                throw new IOException("The library changed while it was being read.");
+            ReadOnlySpan<byte> json = bytes.StartsWith("\uFEFF"u8) ? bytes[3..] : bytes;
+            Lists lists;
+            if (_lists is { StarPrefix: { } prefix, StarSpellings: null } previous
+                && json.Length > prefix.Length && SHA256.HashData(json[..prefix.Length]).AsSpan().SequenceEqual(prefix.Hash))
+            {
+                // The verified prefix ends just after the colon of Recent.
+                // Require a single array and the closing brace, so new fields,
+                // duplicate keys and trailing garbage still trigger recovery.
+                ReadOnlySpan<byte> tail = json[prefix.Length..];
+                while (!tail.IsEmpty && tail[^1] is 9 or 10 or 13 or 32)
+                    tail = tail[..^1];
+                if (tail.IsEmpty || tail[^1] != (byte)'}')
+                    throw new JsonException();
+                lists = new Lists
+                {
+                    Favourites = previous.Favourites, StarPrefix = prefix,
+                    Recent = JsonSerializer.Deserialize(tail[..^1], LibraryJson.Default.Tunes) ?? throw new JsonException()
+                };
+            }
+            else
+            {
+                lists = JsonSerializer.Deserialize(json, LibraryJson.Default.Lists) ?? throw new JsonException();
+                if (lists.Favourites is null || lists.Recent is null)
+                    throw new JsonException();
+                lists.NeedsRepair = Normalize(lists.Favourites, out lists.StarSpellings);
+                if (!lists.NeedsRepair && lists.StarSpellings is null && lists.Favourites.TrueForAll(IsAbsolute))
+                    lists.StarPrefix = VerifiedPrefix(json);
+            }
+            lists.NeedsRepair |= Normalize(lists.Recent, out lists.RecentSpellings);
+            digest = CanVerify(lists) ? SHA256.HashData(bytes) : null;
+            return lists;
+        }
+        finally { ArrayPool<byte>.Shared.Return(buffer); }
+    }
+
+    private static (int, byte[])? VerifiedPrefix(ReadOnlySpan<byte> json)
+    {
+        // Only the order emitted by WriteTo is eligible. All other layouts
+        // remain readable through the ordinary source-generated deserializer.
+        var reader = new Utf8JsonReader(json);
+        if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject ||
+            !reader.Read() || reader.TokenType != JsonTokenType.PropertyName || !reader.ValueTextEquals("Favourites"u8))
+            return null;
+        reader.Skip();
+        if (!reader.Read() || reader.TokenType != JsonTokenType.PropertyName || !reader.ValueTextEquals("Recent"u8))
+            return null;
+        int length = (int)reader.BytesConsumed;
+        return (length, SHA256.HashData(json[..length]));
+    }
+
     // Resolve a relative legacy entry only if it can be verified here.
     // An offline relative path has no reliable base directory.
     private static string? LibraryPath(string? path) => Paths.FullPath(path) is not string full ? null
@@ -383,11 +475,36 @@ internal sealed partial class UserLibrary(string? path = null)
     private static LibraryTune Canonical(LibraryTune tune) => LibraryPath(tune.Path) is string path && path != tune.Path
         ? tune with { Path = path } : tune;
 
-    private static bool Normalize(List<LibraryTune> tunes)
+    // Keep only the names whose identity can change when a drive returns.
+    // A verified, ordinary list needs no additional filesystem work on a tick.
+    private static bool Reconnected(HashSet<string>? names)
+    {
+        if (names is null)
+            return false;
+        var seen = new HashSet<string>(names.Count <= 2 ? Paths.FileNames : Paths.ScannedFileNames());
+        foreach (string name in names)
+            if ((!Path.IsPathFullyQualified(name) && File.Exists(name)) || !seen.Add(name))
+                return true;
+        return false;
+    }
+
+    private static bool Normalize(List<LibraryTune> tunes, out HashSet<string>? unresolved)
     {
         // A library from an older player can contain several spellings of
         // the same tune. Keep the first (most recent) occurrence and its text.
-        var seen = new HashSet<string>(tunes.Count, Paths.ScannedFileNames());
+        HashSet<string>? pending = null;
+        bool hasRelative = false;
+        Paths.NameScan? scan = null;
+        bool Same(string? a, string? b)
+        {
+            if (a == b) return true;
+            if (a is null || b is null || !a.Equals(b, StringComparison.OrdinalIgnoreCase)) return false;
+            if (Paths.SameFile(a, b, scan ??= new())) return true;
+            (pending ??= new(StringComparer.Ordinal)).Add(a);
+            pending.Add(b);
+            return false;
+        }
+        var seen = new HashSet<string>(tunes.Count, EqualityComparer<string>.Create(Same, StringComparer.OrdinalIgnoreCase.GetHashCode));
         int kept = 0;
         bool changed = false;
         for (int i = 0; i < tunes.Count; i++)
@@ -395,6 +512,7 @@ internal sealed partial class UserLibrary(string? path = null)
             LibraryTune tune = tunes[i];
             if (tune is null || LibraryPath(tune.Path) is not string path || !seen.Add(path))
                 continue;
+            hasRelative |= !Path.IsPathFullyQualified(path);
             if (path != tune.Path || tune.Title is null || tune.Author is null)
             {
                 tune = tune with { Path = path, Title = tune.Title ?? "", Author = tune.Author ?? "" };
@@ -404,6 +522,23 @@ internal sealed partial class UserLibrary(string? path = null)
         }
         changed |= kept != tunes.Count;
         tunes.RemoveRange(kept, tunes.Count - kept);
+        // A lone offline relative entry is resolved on demand by IndexOf.
+        // Poll only possible duplicates, never the entire legacy library.
+        if (hasRelative && kept > 1)
+        {
+            var fullNames = new Dictionary<string, string>(kept, StringComparer.OrdinalIgnoreCase);
+            foreach (var tune in tunes)
+            {
+                if (Paths.FullPath(tune.Path) is not string full || fullNames.TryAdd(full, tune.Path))
+                    continue;
+                string other = fullNames[full];
+                if (!Path.IsPathFullyQualified(other))
+                    (pending ??= new(StringComparer.Ordinal)).Add(other);
+                if (!IsAbsolute(tune))
+                    (pending ??= new(StringComparer.Ordinal)).Add(tune.Path);
+            }
+        }
+        unresolved = pending;
         return changed;
     }
 }

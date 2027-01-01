@@ -13,6 +13,8 @@ internal static class PlaybackTransitionChecks
         if (!r.Section("Playback transitions", Needs.Player))
             return;
 
+        PlaybackRecoveryChecks.Run(r, env);
+
         string tune = Path.Combine(env.Scratch, "transitions.sid");
         File.WriteAllBytes(tune, Fixtures.SilentPsid());
         PlayerSession Open()

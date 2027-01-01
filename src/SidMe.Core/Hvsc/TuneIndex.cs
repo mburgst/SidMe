@@ -62,6 +62,8 @@ internal sealed class TuneIndex
         {
             if (entries.Foreign is { } foreign)
                 return actual.Key is { } key && foreign.GetValueOrDefault(key) is string match ? FieldKey(match) : " ";
+            if (actual.PreferLocal && entries.Paths.TryGetValue(path, out string? local) && !string.IsNullOrWhiteSpace(local))
+                return FieldKey(local);
             path = actual.Path;
         }
         return path is not null && entries.Paths.TryGetValue(path, out string? text) ? FieldKey(text) : " ";
@@ -69,7 +71,7 @@ internal sealed class TuneIndex
 
     private readonly int[] _unavailable;
     private string CatalogueId { get; init; } = string.Empty;
-    private string Checkpoint { get; init; } = string.Empty;
+    private CacheSnapshot Checkpoint { get; init; } = new(string.Empty, null);
     private HvscPathList? UnkeyedPaths { get; init; }
     private readonly byte[]? _stilDigest;
 
@@ -126,14 +128,19 @@ internal sealed class TuneIndex
         // short fields before allocating a string, including the routine id.
         public string Read(BinaryReader reader)
         {
-            long start = reader.BaseStream.Position;
             int size = reader.Read7BitEncodedInt();
             if (size == 0)
                 return string.Empty;
-            if (size is < 0 or > 256)
+            // The input is fingerprinted as it is decoded, so never seek
+            // backwards. Bound the fallback even for a corrupt byte count.
+            if (size is < 0 or > 65536)
+                throw new FormatException("Invalid length in the title index.");
+            if (size > 256)
             {
-                reader.BaseStream.Position = start;
-                return Share(reader.ReadString());
+                byte[] field = reader.ReadBytes(size);
+                if (field.Length != size)
+                    throw new EndOfStreamException();
+                return Share(Encoding.UTF8.GetString(field));
             }
             Span<byte> bytes = stackalloc byte[size];
             reader.BaseStream.ReadExactly(bytes);
@@ -506,7 +513,15 @@ internal sealed class TuneIndex
         string stamp = Stamp(root, songLengthsPath, paths);
         bool needsSave = false, verifyLegacy = false;
         var credits = new TextPool(paths.Count);
-        FoundTune[] tunes = rebuild ? [] : ReadCache(cacheFile, stamp, paths, credits, cancel, out needsSave, out verifyLegacy) ?? [];
+        CacheSnapshot checkpoint;
+        FoundTune[] tunes;
+        if (rebuild)
+        {
+            checkpoint = CacheSnapshot.Inspect(cacheFile);
+            tunes = [];
+        }
+        else
+            tunes = ReadCache(cacheFile, stamp, paths, credits, cancel, out checkpoint, out needsSave, out verifyLegacy) ?? [];
         var redirects = new ConcurrentDictionary<int, Redirect>();
         // Do no extra catalogue work when loading a complete, valid cache.
         var verify = new Lazy<Func<int, byte[], Redirect?>>(() => HvscDatabaseIndex.VerifyPaths(songLengthsPath, paths, cancel));
@@ -549,7 +564,7 @@ internal sealed class TuneIndex
             needsSave |= old != Persisted(i, current, redirects);
         }
         if (needsSave && tunes.Length == paths.Count)
-            WriteCache(cacheFile, stamp, tunes, cancel, redirects);
+            checkpoint = WriteCache(checkpoint, stamp, tunes, cancel, redirects);
 
         int ready = tunes.Length;
         if (ready != paths.Count)
@@ -559,17 +574,17 @@ internal sealed class TuneIndex
             int next = NextCheckpoint(ready, paths.Count);
             ReadHeaders(paths.Count, tunes, Read, ready, next, progress, cancel);
             ready = next;
-            WriteCache(cacheFile, stamp, new ArraySegment<FoundTune>(tunes, 0, ready), cancel, redirects);
+            checkpoint = WriteCache(checkpoint, stamp, new ArraySegment<FoundTune>(tunes, 0, ready), cancel, redirects);
         }
-        return Build(root, songLengthsPath, stilPath, paths, tunes, redirects, cacheFile, cancel);
+        return Build(root, songLengthsPath, stilPath, paths, tunes, redirects, checkpoint, cancel);
     }
 
     private static TuneIndex Build(string root, string lengths, string? stil, HvscPathList paths, FoundTune[] tunes,
-        IReadOnlyDictionary<int, Redirect> redirects, string checkpoint, CancellationToken cancel)
+        IReadOnlyDictionary<int, Redirect> redirects, CacheSnapshot checkpoint, CancellationToken cancel)
     {
         cancel.ThrowIfCancellationRequested();
         HvscPathList? unkeyed = paths.Unkeyed.Length > 0 ? paths : null;
-        StilTable entries = ReadStil(root, lengths, stil, tunes, redirects, unkeyed, checkpoint, cancel, out string? failure);
+        StilTable entries = ReadStil(root, lengths, stil, tunes, redirects, unkeyed, ref checkpoint, cancel, out string? failure);
         var index = new TuneIndex(entries.Revised ?? tunes, entries, redirects)
         {
             CatalogueId = paths.CatalogueId, StilError = failure, UnkeyedPaths = unkeyed, Checkpoint = checkpoint
@@ -586,7 +601,7 @@ internal sealed class TuneIndex
     {
         HvscPathList paths = HvscDatabaseIndex.CurrentPaths(lengths, cancel);
         if (paths.CatalogueId != CatalogueId)
-            return Load(root, lengths, stil, null, cancel, Checkpoint);
+            return Load(root, lengths, stil, null, cancel, Checkpoint.FileName);
 
         FoundTune[]? changed = null;
         Dictionary<int, Redirect>? redirects = null;
@@ -626,9 +641,10 @@ internal sealed class TuneIndex
         cancel.ThrowIfCancellationRequested();
         if (changed is null || redirects is null)
             return refreshStil ? RetryStil(root, lengths, stil, cancel) : this;
-        if (save)
-            WriteCache(Checkpoint, Stamp(root, lengths, paths), changed, cancel, redirects);
-        return Build(root, lengths, stil, paths, changed, redirects, Checkpoint, cancel);
+        CacheSnapshot checkpoint = save
+            ? WriteCache(Checkpoint, Stamp(root, lengths, paths), changed, cancel, redirects, recoveredRoot: root)
+            : Checkpoint;
+        return Build(root, lengths, stil, paths, changed, redirects, checkpoint, cancel);
     }
 
     // A verified, displaced title carries the retry bit on disk. A digest
@@ -652,12 +668,13 @@ internal sealed class TuneIndex
     /// </summary>
     public static void Save(string root, string songLengthsPath, IReadOnlyDictionary<string, FoundTune> known, string? cacheFile = null)
     {
+        CacheSnapshot checkpoint = CacheSnapshot.Inspect(cacheFile ?? CacheFile);
         HvscPathList paths = HvscDatabaseIndex.CurrentPaths(songLengthsPath);
         var tunes = new List<FoundTune>(paths.Count);
         while (tunes.Count < paths.Count && known.TryGetValue(paths[tunes.Count], out FoundTune? tune))
             tunes.Add(tune);
         if (tunes.Count > 0)
-            WriteCache(cacheFile ?? CacheFile, Stamp(root, songLengthsPath, paths), tunes);
+            WriteCache(checkpoint, Stamp(root, songLengthsPath, paths), tunes);
     }
 
     // The full prefix is saved atomically, so do it less often as it grows.
@@ -738,7 +755,7 @@ internal sealed class TuneIndex
 
     /// <summary>Each tune's STIL entry by its path; folder comments are left out.</summary>
     private static StilTable ReadStil(string root, string lengths, string? stilPath, FoundTune[] tunes,
-        IReadOnlyDictionary<int, Redirect> redirects, HvscPathList? unkeyed, string checkpoint,
+        IReadOnlyDictionary<int, Redirect> redirects, HvscPathList? unkeyed, ref CacheSnapshot checkpoint,
         CancellationToken cancel, out string? failure)
     {
         failure = null;
@@ -787,7 +804,7 @@ internal sealed class TuneIndex
             // A foreign catalogue always needs proof from the file itself.
             if (catalogue is not null && unkeyed is not null
                 && (catalogue != lengths || unkeyed.Unkeyed.Length < unkeyed.Count))
-                table = VerifyUnkeyed(root, lengths, unkeyed, tunes, redirects, table, checkpoint, cancel);
+                table = VerifyUnkeyed(root, lengths, unkeyed, tunes, redirects, table, ref checkpoint, cancel);
             return table with { Digest = digest.Hash };
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -824,7 +841,7 @@ internal sealed class TuneIndex
     // tune or need a foreign STIL lookup. Read both facts and identity
     // from one snapshot. A temporary failure participates in RetryTitles.
     private static StilTable VerifyUnkeyed(string root, string lengths, HvscPathList paths, FoundTune[] tunes,
-        IReadOnlyDictionary<int, Redirect> redirects, StilTable table, string checkpoint, CancellationToken cancel)
+        IReadOnlyDictionary<int, Redirect> redirects, StilTable table, ref CacheSnapshot checkpoint, CancellationToken cancel)
     {
         Dictionary<int, Redirect>? verified = null;
         FoundTune[]? revised = null;
@@ -835,7 +852,7 @@ internal sealed class TuneIndex
             FoundTune cached = tunes[row];
             if (cached.ReadFailed || redirects.ContainsKey(row))
                 continue;
-            verify ??= HvscDatabaseIndex.VerifyPaths(lengths, paths, cancel);
+            verify ??= HvscDatabaseIndex.VerifyPaths(lengths, paths, cancel, unkeyedOnly: true);
             FoundTune current;
             try
             {
@@ -852,7 +869,7 @@ internal sealed class TuneIndex
                 (revised ??= (FoundTune[])tunes.Clone())[row] = current;
         }
         if (revised is not null)
-            WriteCache(checkpoint, Stamp(root, lengths, paths), revised, cancel, verified ?? redirects);
+            checkpoint = WriteCache(checkpoint, Stamp(root, lengths, paths), revised, cancel, verified ?? redirects);
         return table with { Verified = verified, Revised = revised };
     }
 
@@ -861,12 +878,13 @@ internal sealed class TuneIndex
     internal TuneIndex RetryStil(string root, string lengths, string? stilPath, CancellationToken cancel)
     {
         string? failure = null;
-        var entries = ReadStil(root, lengths, stilPath, _tunes, _redirects, UnkeyedPaths, Checkpoint, cancel, out failure);
+        CacheSnapshot checkpoint = Checkpoint;
+        var entries = ReadStil(root, lengths, stilPath, _tunes, _redirects, UnkeyedPaths, ref checkpoint, cancel, out failure);
         cancel.ThrowIfCancellationRequested();
         if (entries.Revised is { } tunes)
             return new TuneIndex(tunes, entries, _redirects)
             {
-                CatalogueId = CatalogueId, StilError = failure, Checkpoint = Checkpoint, UnkeyedPaths = UnkeyedPaths
+                CatalogueId = CatalogueId, StilError = failure, Checkpoint = checkpoint, UnkeyedPaths = UnkeyedPaths
             };
         return new TuneIndex(this, entries, cancel) { StilError = failure };
     }
@@ -916,13 +934,93 @@ internal sealed class TuneIndex
             && long.TryParse(saved[ticks..previousId], NumberStyles.None, CultureInfo.InvariantCulture, out _);
     }
 
-    private static FoundTune[]? ReadCache(string file, string stamp, HvscPathList paths, TextPool credits,
-        CancellationToken cancel, out bool needsSave, out bool verifyLegacy)
+    // The catalogue stamp describes the input, not which scan last
+    // published the titles. Compare the bytes read from the same handle,
+    // even for equal-length replacements with the original timestamp.
+    // An empty digest means there was no file. Null disables publication.
+    private sealed record CacheSnapshot(string FileName, string? Digest)
     {
+        public static FileStream Open(string file) =>
+            new(file, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+
+        public static CacheSnapshot Inspect(string file)
+        {
+            try
+            {
+                using var input = Open(file);
+                return new(file, Convert.ToHexString(SHA256.HashData(input)));
+            }
+            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+            {
+                return new(file, string.Empty);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return new(file, null);
+            }
+        }
+
+        // A recovered collection can reclaim the profile's shared slot from
+        // a different collection, never overwrite a newer scan of itself.
+        public bool IsOtherCollection(string root)
+        {
+            using var reader = new BinaryReader(Open(FileName));
+            string stamp = reader.ReadString();
+            if (!stamp.StartsWith("4|", StringComparison.Ordinal))
+                return false;
+            int first = stamp.IndexOf('|', 2);
+            int end = stamp.LastIndexOf('|');
+            if (first < 0 || stamp.Length - end != 65)
+                return false;
+            end = stamp.AsSpan(0, end).LastIndexOf('|');
+            if (end <= first)
+                return false;
+            end = stamp.AsSpan(0, end).LastIndexOf('|');
+            return end > first + 1 && !Path.TrimEndingDirectorySeparator(stamp.AsSpan(first + 1, end - first - 1))
+                .Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(root)), StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    private static FoundTune[]? ReadCache(string file, string stamp, HvscPathList paths, TextPool credits,
+        CancellationToken cancel, out CacheSnapshot checkpoint, out bool needsSave, out bool verifyLegacy)
+    {
+        checkpoint = new(file, null);
         needsSave = verifyLegacy = false;
         try
         {
-            using var reader = new BinaryReader(new BufferedStream(File.OpenRead(file), 1 << 16));
+            using var input = CacheSnapshot.Open(file);
+            using var hash = SHA256.Create();
+            using var hashed = new CryptoStream(input, hash, CryptoStreamMode.Read);
+            using var reader = new BinaryReader(new BufferedStream(hashed, 1 << 16));
+            try
+            {
+                return ReadRows(reader, stamp, paths, credits, cancel, out needsSave, out verifyLegacy);
+            }
+            finally
+            {
+                // Include any unread suffix (e.g. an old format). Do not
+                // reopen the path, which could already be a new generation.
+                if (!cancel.IsCancellationRequested)
+                {
+                    hashed.CopyTo(Stream.Null);
+                    checkpoint = new(file, Convert.ToHexString(hash.Hash!));
+                }
+            }
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            checkpoint = new(file, string.Empty);
+            return null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FormatException or OverflowException or ArgumentException)
+        {
+            return null;
+        }
+
+        static FoundTune[]? ReadRows(BinaryReader reader, string stamp, HvscPathList paths, TextPool credits,
+            CancellationToken cancel, out bool needsSave, out bool verifyLegacy)
+        {
+            needsSave = verifyLegacy = false;
             string saved = reader.ReadString();
             bool legacy = saved.StartsWith("3|", StringComparison.Ordinal);
             if (!legacy && !saved.StartsWith("4|", StringComparison.Ordinal))
@@ -954,20 +1052,31 @@ internal sealed class TuneIndex
             needsSave = legacy || unbound;
             return tunes;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FormatException or OverflowException or ArgumentException)
-        {
-            return null;
-        }
     }
 
-    private static void WriteCache(string file, string stamp, IReadOnlyList<FoundTune> tunes, CancellationToken cancel = default,
-        IReadOnlyDictionary<int, Redirect>? redirects = null)
+    private static CacheSnapshot WriteCache(CacheSnapshot expected, string stamp, IReadOnlyList<FoundTune> tunes,
+        CancellationToken cancel = default, IReadOnlyDictionary<int, Redirect>? redirects = null, string? recoveredRoot = null)
     {
+        if (expected.Digest is null)
+            return expected;
+        string file = expected.FileName;
         try
         {
+            // Hold the writer lock from the version check through atomic
+            // replacement. Readers keep using their old handle. On conflict
+            // finish this index in memory, including any later checkpoints.
+            cancel.ThrowIfCancellationRequested();
+            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+            using var gate = new FileStream(file + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            var actual = CacheSnapshot.Inspect(file);
+            if (actual != expected && (recoveredRoot is null || string.IsNullOrEmpty(actual.Digest)
+                || !actual.IsOtherCollection(recoveredRoot)))
+                return new(file, null);
+            using var digest = SHA256.Create();
             AtomicFile.Write(file, stream =>
             {
-                using var writer = new BinaryWriter(new BufferedStream(stream, 1 << 16));
+                using var output = new CryptoStream(stream, digest, CryptoStreamMode.Write);
+                using var writer = new BinaryWriter(new BufferedStream(output, 1 << 16));
                 writer.Write(stamp);
                 writer.Write(tunes.Count);
                 for (int i = 0; i < tunes.Count; i++)
@@ -985,10 +1094,11 @@ internal sealed class TuneIndex
                     writer.Write(Persisted(i, tune, redirects).ReadFailed);
                 }
             });
+            return new(file, Convert.ToHexString(digest.Hash!));
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FormatException)
         {
-            // Built again next time.
+            return expected; // Optional cache. A later write must still match.
         }
     }
 }

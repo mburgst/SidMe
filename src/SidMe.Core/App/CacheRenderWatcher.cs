@@ -8,6 +8,9 @@ internal sealed class CacheRenderWatcher
 {
     private AudioCacheInfo _last = AudioCacheInfo.Empty;
 
+    // A failed write clears the WAV path in the final snapshot.
+    internal bool WatchingExport => _last.Rendering && _last.WavPath.Length > 0;
+
     /// <summary>
     /// Takes a fresh state as the baseline without reporting anything. Called after
     /// a command that started, cancelled or replaced a render, so that render is

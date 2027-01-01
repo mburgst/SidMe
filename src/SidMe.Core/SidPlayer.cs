@@ -187,10 +187,17 @@ public sealed class SidPlayer : IDisposable
         }
     }
 
-    public void Play()
+    public void Play() => Play(out _);
+
+    // The bridge distinguishes a failed live prefill (-32) from a
+    // playback device that did not start (-31). Only the former may be
+    // recoverable by using a complete short PCM track.
+    internal void Play(out bool prefillFailed)
     {
         EnsureAlive();
-        ThrowIfNativeError(SidFpNative.sidfp_play(_handle));
+        int result = SidFpNative.sidfp_play(_handle);
+        prefillFailed = result == -32;
+        ThrowIfNativeError(result);
     }
 
     public void Pause()
@@ -278,14 +285,22 @@ public sealed class SidPlayer : IDisposable
         ThrowIfNativeError(SidFpNative.sidfp_cache_take_over(_handle));
     }
 
-    public CompareInfo CompareInfo
+    public CompareInfo CompareInfo => ReadComparison().ToManaged();
+
+    internal (bool Active, bool HeardOther) ComparisonSides
     {
         get
         {
-            EnsureAlive();
-            ThrowIfNativeError(SidFpNative.sidfp_compare_get_info(_handle, out NativeCompareInfo info));
-            return info.ToManaged();
+            var info = ReadComparison();
+            return (info.Active != 0, info.HeardOther != 0);
         }
+    }
+
+    private NativeCompareInfo ReadComparison()
+    {
+        EnsureAlive();
+        ThrowIfNativeError(SidFpNative.sidfp_compare_get_info(_handle, out NativeCompareInfo info));
+        return info;
     }
 
     /// <summary>Renders the tune a second time, with other settings, beside the cache. What is heard stays.</summary>

@@ -56,6 +56,7 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
 
     private string _folder = "", _pathText = "", _filter = "", _query = "", _hits = "";
     private IReadOnlyList<LibraryEntry> _all = [], _entries = [], _found = [];
+    private IReadOnlyList<string>? _playlist;
     private string? _playing;
     private HvscTuneMetadata? _playingMetadata;
     private string? _playingFacts;
@@ -175,6 +176,7 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
         }
 
         Views.Opened(folder);
+        _playlist = null;
         ShowEntries(folder, Views.Name(folder));
         // Coming up, on the folder left; opening the same one again, where it was;
         // else on the tune that is loaded.
@@ -254,9 +256,41 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
     /// <summary>The tunes dropped together, in place of a folder's. Up leads to the playing tune's folder.</summary>
     public void ShowPlaylist(IReadOnlyList<string> files)
     {
+        _playlist = files;
         _all = [.. files.Select(file => new LibraryEntry(Path.GetFileName(file), file, isFolder: false))];
         ShowEntries(PlaylistName, PlaylistName);
         _ = ReadDetailsAsync(_all);
+    }
+
+    // The queue can merge alternate spellings when a drive returns. Trim
+    // just those rows. A different list chosen in another tab must not take
+    // over the folder view, and the current filter and selection survive.
+    private void RefreshPlaylist(IReadOnlyList<string> files)
+    {
+        if (_playlist is null || ReferenceEquals(_playlist, files))
+            return;
+        _playlist = files;
+        if (files.Count == 0 || files.Count >= _all.Count)
+            return;
+
+        var kept = new LibraryEntry[files.Count];
+        int next = 0;
+        foreach (LibraryEntry entry in _all)
+        {
+            if (next < files.Count && files[next] == entry.Path)
+                kept[next++] = entry;
+            else if (!files.Any(file => Paths.SameFile(file, entry.Path)))
+                return;
+        }
+        if (next != files.Count)
+            return;
+        LibraryEntry? selected = Selected;
+        _details?.Cancel();
+        _all = kept;
+        ApplyFilter();
+        if (selected is not null && Selected is null)
+            Selected = Entries.FirstOrDefault(entry => Paths.SameFile(entry.Path, selected.Path));
+        _ = ReadDetailsAsync(kept);
     }
 
     private const string PlaylistName = "Playlist";
@@ -411,6 +445,7 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
     public void MarkPlaying(string? file)
     {
         PlayerSession session = player.Session;
+        RefreshPlaylist(session.Playlist);
         if (_playing == file && ReferenceEquals(_playingMetadata, session.Hvsc))
             return;
         bool sameFile = _playing == file;

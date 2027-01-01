@@ -61,6 +61,187 @@ internal static class HvscRecoveryChecks
 
     public static void Run(CheckRunner r, string fixture)
     {
+        r.Check("a delayed retry cannot roll back a newer scan in the same profile", () =>
+        {
+            foreach (bool lateStil in new[] { false, true })
+            {
+                var (root, files) = Fixtures.ShortTuneCollection(fixture, "overlap-" + lateStil,
+                    ["A.sid", "B.sid", "C.sid"], 1, "0:11", i => Tune(i switch { 0 => "Alpha", 1 => "Bravo", _ => "Chico" }));
+                string db = Lengths(root), stil = Stil(root), cache = Path.Combine(root, "overlap.bin");
+                File.WriteAllText(stil, "/MUSICIANS/T/B.sid\nCOMMENT: Berry\n/MUSICIANS/T/C.sid\nCOMMENT: Cherry\n");
+                TuneIndex Load() => TuneIndex.Load(root, db, stil, null, default, cache);
+                bool Current(TuneIndex index) => index.Find("title:chico stil:cherry", 3).Total == 2
+                    && index.Find("title:bravo", 3).Total == 0;
+                TuneIndex earlier;
+                if (lateStil)
+                {
+                    File.WriteAllText(db, "; /MUSICIANS/T/A.sid\nbad=0:11\n" + Row(files[1], "B") + Row(files[2], "C"));
+                    _ = TuneIndex.Load(root, db, null, null, default, cache, rebuild: true);
+                    earlier = TuneIndex.Load(root, db, null, null, default, cache);
+                }
+                else
+                {
+                    File.Move(files[0], files[0] + ".offline");
+                    earlier = Load();
+                    File.Move(files[0] + ".offline", files[0]);
+                }
+                if (earlier.Unavailable != (lateStil ? 0 : 1) || earlier.Find("title:bravo", 3).Total != 1)
+                    return false;
+                DateTime stamp = File.GetLastWriteTimeUtc(cache);
+                long size = new FileInfo(cache).Length;
+                File.Copy(files[2], files[1], true);
+                // A trailing separator cannot turn the winner into a different collection.
+                string rebuiltRoot = lateStil ? root : root + Path.DirectorySeparatorChar;
+                if (!Current(TuneIndex.Load(rebuiltRoot, db, stil, null, default, cache, rebuild: true)))
+                    return false;
+                File.SetLastWriteTimeUtc(cache, stamp);
+                byte[] fresh = File.ReadAllBytes(cache);
+                if (lateStil)
+                {
+                    File.Move(files[0], files[0] + ".offline");
+                    if (fresh.Length != size || earlier.RetryStil(root, db, stil, default).Unavailable != 1)
+                        return false;
+                    File.Move(files[0] + ".offline", files[0]);
+                }
+                else if (earlier.RetryTitles(root, db, stil, false, default).Find("title:alpha", 1).Total != 1)
+                    return false;
+                if (!File.ReadAllBytes(cache).SequenceEqual(fresh)
+                    || !Current(TuneIndex.Load(rebuiltRoot, db, stil, null, default, cache)))
+                    return false;
+            }
+            return true;
+        }, "both title recovery and late STIL leave a newer checkpoint intact, even at equal size and timestamp");
+
+        r.Check("a resumed partial scan cannot replace a complete scan published during its last block", () =>
+        {
+            var (root, files) = Fixtures.ShortTuneCollection(fixture, "overlap-prefix", ["A.sid", "B.sid"],
+                1, "0:11", i => Tune(i == 0 ? "Alpha" : "Bravo"));
+            string db = Lengths(root), cache = Path.Combine(root, "partial.bin");
+            TuneIndex Load(bool scan = false, Action<double>? progress = null) =>
+                TuneIndex.Load(root, db, null, progress, default, cache, scan);
+            FoundTune first = Load().Find("title:alpha", 1).Shown.Single();
+            TuneIndex.Save(root, db, new Dictionary<string, FoundTune> { [first.Path] = first }, cache);
+            byte[]? winner = null;
+            TuneIndex resumed = Load(progress: done =>
+            {
+                if (done != 1)
+                    return;
+                File.WriteAllBytes(files[1], Tune("Chico"));
+                if (Load(scan: true).Find("title:chico", 2).Total == 1)
+                    winner = File.ReadAllBytes(cache);
+            });
+            return resumed.Find("title:bravo", 2).Total == 1 && winner is not null
+                && File.ReadAllBytes(cache).SequenceEqual(winner) && Load().Find("title:chico", 2).Total == 1;
+        });
+
+        r.Check("case-only aliases keep exact local STIL unless a valid declaration contradicts the file", () =>
+        {
+            var (root, files) = Fixtures.ShortTuneCollection(fixture, "local-alias", ["A.sid", "B.sid"],
+                1, "0:11", i => Tune(i == 0 ? "Alpha" : "Bravo"));
+            string lower = Path.Combine(Path.GetDirectoryName(files[0])!, "a.sid");
+            if (!File.Exists(lower))
+                File.Copy(files[0], lower);
+            string db = Lengths(root), stil = Stil(root), cache = Path.Combine(root, "alias.bin");
+            const string own = "/MUSICIANS/T/A.sid", other = "/MUSICIANS/T/a.sid";
+            foreach (string declaration in new[] { "; " + own + "\n", "; " + own + "\nbad=0:11\n",
+                Row(files[0], "A"), Row(files[1], "A") })
+            {
+                File.WriteAllText(db, declaration + Row(files[0], "a", "0:22"));
+                foreach (bool localText in new[] { true, false })
+                {
+                    File.WriteAllText(stil, (localText ? own + "\nCOMMENT: Apple\n" : "") + other + "\nCOMMENT: Berry\n");
+                    bool apple = localText && declaration != Row(files[1], "A");
+                    foreach (bool scan in new[] { true, false })
+                    {
+                        var index = TuneIndex.Load(root, db, stil, null, default, cache, scan);
+                        bool Hit(string path, string term) => index.Find("title:alpha stil:" + term, 2).Shown.Any(t => t.Path == path);
+                        if (Hit(own, "apple") != apple || Hit(own, "berry") == apple || !Hit(other, "berry") || Hit(other, "apple"))
+                            return false;
+                    }
+                }
+            }
+            return true;
+        }, "cold and warm searches fall back to a confirmed alias only when the exact text is missing or disqualified");
+
+        r.Check("a sparse warm verification keeps the first named match without allocating the length index", () =>
+        {
+            var (root, files) = Fixtures.ShortTuneCollection(fixture, "sparse-keys", ["A.sid", "B.sid"], 1, "0:22");
+            string db = Lengths(root);
+            byte[] sid = File.ReadAllBytes(files[1]);
+            var rows = new StringBuilder("; /MUSICIANS/T/A.sid\nbad=0:11\n");
+            // A pathless hit before two named duplicates must not shift the ordinals.
+            rows.AppendLine(Convert.ToHexString(MD5.HashData(sid)) + "=0:33");
+            rows.Append(Row(files[1], "B")).Append(Row(files[1], "C"));
+            for (int i = 0; i < 2048; i++)
+                rows.AppendLine($"; /T/Tune{i}.sid\n{i:x32}=0:11");
+            File.WriteAllText(db, rows.ToString());
+            HvscPathList paths = HvscDatabaseIndex.CurrentPaths(db);
+            long start = GC.GetAllocatedBytesForCurrentThread();
+            var match = HvscDatabaseIndex.VerifyPaths(db, paths, default, unkeyedOnly: true)(0, sid);
+            long bytes = GC.GetAllocatedBytesForCurrentThread() - start;
+            return bytes < 64 * 1024 && match?.Path == "/MUSICIANS/T/B.sid"
+                && match == HvscDatabaseIndex.VerifyPaths(db, paths, default)(0, sid);
+        });
+
+        r.Check("a mixed listing retries absent, foreign and briefly locked documents on the next block", () =>
+        {
+            var (_, fill) = Fixtures.ShortTuneCollection(fixture, "mixed-fill",
+                Enumerable.Range(1, 99).Select(i => $"F{i}.sid").ToArray(), 1, "0:11");
+            foreach (string change in new[] { "both", "lengths", "stil", "foreign", "locked", "locked-both" })
+            {
+                var (root, files) = Fixtures.ShortTuneCollection(fixture, "mixed-" + change, ["A.sid", "B.sid"], 1, "0:22");
+                string db = Lengths(root), stil = Stil(root), source = root;
+                string rows = Row(files[0], "A") + Row(files[1], "B", "0:22");
+                const string text = "/MUSICIANS/T/B.sid\nCOMMENT: Berry\n";
+                File.WriteAllText(db, rows);
+                File.WriteAllText(stil, text);
+                if (change == "foreign")
+                {
+                    var (other, _) = Fixtures.ShortTuneCollection(fixture, "mixed-foreign-source", ["X.sid"], 1, "0:11");
+                    source = other;
+                    File.WriteAllText(Lengths(other), rows);
+                    File.WriteAllText(Stil(other), text);
+                }
+                if (change is "lengths" or "both")
+                    File.Delete(db);
+                if (change is "stil" or "both" or "foreign")
+                    File.Delete(stil);
+                string[] list = [files[0], .. fill, files[1]];
+                using var pages = FolderDetails.Read(list, source, default).GetEnumerator();
+                using (var locked = change.StartsWith("locked", StringComparison.Ordinal)
+                    ? File.Open(db, FileMode.Open, FileAccess.Read, FileShare.None) : null)
+                using (var also = change == "locked-both" ? File.Open(stil, FileMode.Open, FileAccess.Read, FileShare.None) : null)
+                    if (!pages.MoveNext() || pages.Current.Count != 100)
+                        return false;
+                if (!File.Exists(db))
+                    File.WriteAllText(db, rows);
+                if (!File.Exists(stil))
+                    File.WriteAllText(stil, change == "foreign" ? "/MUSICIANS/T/A.sid\nCOMMENT: Apple\n" : text);
+                if (!pages.MoveNext() || pages.Current.Single().Length != TimeSpan.FromSeconds(22)
+                    || pages.Current.Single().HasStil != (change != "foreign"))
+                    return false;
+            }
+            return true;
+        });
+
+        r.Check("a foreign length snapshot expires before the next block even at the same file size and time", () =>
+        {
+            var (root, files) = Fixtures.ShortTuneCollection(fixture, "foreign-block", ["A.sid", "B.sid"], 1, "0:11");
+            var (other, _) = Fixtures.ShortTuneCollection(fixture, "foreign-block-source", ["X.sid"], 1, "0:11");
+            File.Delete(Lengths(root));
+            File.WriteAllText(Stil(root), "/MUSICIANS/T/A.sid\nCOMMENT: Apple\n");
+            string db = Lengths(other), old = Row(files[0], "A", "0:11");
+            File.WriteAllText(db, Row(files[1], "B", "0:22") + old);
+            DateTime stamp = File.GetLastWriteTimeUtc(db);
+            using var pages = FolderDetails.Read(Enumerable.Repeat(files[0], 101).ToArray(), other, default).GetEnumerator();
+            if (!pages.MoveNext() || pages.Current.Count != 100 || pages.Current.Any(t => t.Length != TimeSpan.FromSeconds(11)))
+                return false;
+            // The old hit is intact. Only the first matching declaration changed.
+            File.WriteAllText(db, Row(files[0], "B", "0:22") + old);
+            File.SetLastWriteTimeUtc(db, stamp);
+            return pages.MoveNext() && pages.Current.Single().Length == TimeSpan.FromSeconds(22);
+        });
+
         r.Check("a second collection uses another catalogue's relative paths only through a matching file", () =>
         {
             var (root, files) = Fixtures.ShortTuneCollection(fixture, "full", ["Copy.sid", "Other.sid"], 1, "0:11");

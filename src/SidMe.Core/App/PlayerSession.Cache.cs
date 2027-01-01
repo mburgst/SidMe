@@ -362,7 +362,6 @@ internal sealed partial class PlayerSession
     /// <summary>Seeks the PCM cache by <paramref name="delta"/> from the position heard.</summary>
     public string Seek(TimeSpan delta)
     {
-        CancelPendingFiles();
         AudioCacheInfo cache = Player.CacheInfo;
 
         // Offset from where the user is actually listening. cache.Position only
@@ -400,6 +399,8 @@ internal sealed partial class PlayerSession
         AudioCacheInfo after = Player.CacheInfo;
         TimeSpan reached = after.Position;
         Player.SetCachePlayback(true);
+        // A refused seek leaves the current selection and media keys intact.
+        CancelPendingFiles();
         string? warning = resume && reached < after.Total ? StartRequestedPlayback() : null;
 
         bool catchingUp = _compared is not null && Player.CompareInfo is { HeardOther: true } other

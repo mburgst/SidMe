@@ -18,7 +18,9 @@ internal sealed class PlayQueue(AppConfiguration config)
     // whole-collection shuffle from repeating itself soon.
     private readonly List<string> _history = [];
     private readonly Dictionary<string, int> _positions = new(StringComparer.OrdinalIgnoreCase);
-    private List<(int First, int Other)>? _spellings;
+    // Only keys with multiple spellings need more than a dictionary lookup.
+    // The positions dictionary always gives the first entry in list order.
+    private Dictionary<int, List<int>>? _spellings;
 
     // The rest of the folder's shuffled round, and the folder it is of.
     private List<string> _round = [];
@@ -58,33 +60,52 @@ internal sealed class PlayQueue(AppConfiguration config)
             if (!_positions.TryAdd(full, i))
             {
                 int first = _positions[full];
-                if (first < 0)
-                    first = ~first;
-                (_spellings ??= []).Add((first, i));
-                _positions[full] = ~first;   // ambiguous, resolve exactly below
+                _spellings ??= [];
+                if (!_spellings.TryGetValue(first, out var group))
+                    _spellings[first] = group = [first];
+                group.Add(i);
             }
         }
     }
 
     // At drop time an offline file and its alternate spelling cannot be
-    // distinguished from two different files. Check only those collisions
-    // on subsequent steps, and keep the first confirmed copy in list order.
-    private void RecheckSpellings()
+    // distinguished from two different files. Check only the requested
+    // name, including when a third spelling is opened before the first step.
+    private int ResolveSpelling(string file, List<int> group)
     {
-        if (_spellings is null)
-            return;
+        int first = -1;
         HashSet<int>? redundant = null;
-        var scan = new Paths.NameScan();
-        foreach (var (first, other) in _spellings)
-            if (Paths.SameFile(Playlist[first], Playlist[other], scan))
-                (redundant ??= []).Add(other);
+        // A single pair needs only the streaming directory comparison.
+        var scan = group.Count > 2 ? new Paths.NameScan() : null;
+        foreach (int index in group)
+        {
+            if (!Paths.SameFile(Path.GetFullPath(Playlist[index]), file, scan))
+                continue;
+            if (first < 0)
+                first = index;
+            else
+                (redundant ??= []).Add(index);
+        }
         if (redundant is null)
-            return;
+            return first;
 
-        IndexPlaylist([.. Playlist.Where((_, index) => !redundant.Contains(index))]);
         // Keep the remaining shuffle round. Restarting it would repeat
         // already heard files just because a drive came back online.
-        _round.RemoveAll(file => _positions.TryGetValue(file, out int index) && index >= 0 && Playlist[index] != file);
+        if (_round.Count > 0)
+        {
+            var removed = redundant.Select(index => Playlist[index]).ToHashSet(StringComparer.Ordinal);
+            _round.RemoveAll(removed.Contains);
+        }
+        IndexPlaylist([.. Playlist.Where((_, index) => !redundant.Contains(index))]);
+        return first;
+    }
+
+    // A traversal may still be reading the old, immutable list. Even after
+    // a merge, only offer the spelling retained in the current playlist.
+    private bool Retained(string file)
+    {
+        int index = PlaylistIndex(file);
+        return index >= 0 && Playlist[index] == file;
     }
 
     private bool SamePlaylist(IReadOnlyList<string> files)
@@ -159,14 +180,20 @@ internal sealed class PlayQueue(AppConfiguration config)
     /// </summary>
     public string? Beside(string anchor, int delta)
     {
-        var (files, index, present) = Neighbours(anchor);
-        if (files.Count == 0 || (files.Count == 1 && present))
-            return null;
+        while (true)
+        {
+            var (files, index, present) = Neighbours(anchor);
+            if (files.Count == 0 || (files.Count == 1 && present))
+                return null;
 
-        // A file that has gone from the folder sits between its old neighbours:
-        // index is where it would sort, so +1 goes to index and -1 to the one before.
-        int target = present ? index + delta : (delta > 0 ? index : index - 1);
-        return files[(target % files.Count + files.Count) % files.Count];
+            // A file that has gone from the folder sits between its old neighbours:
+            // index is where it would sort, so +1 goes to index and -1 to the one before.
+            int target = present ? index + delta : (delta > 0 ? index : index - 1);
+            string candidate = files[(target % files.Count + files.Count) % files.Count];
+            if (_spellings is null || !ReferenceEquals(Playlist, files) || Retained(candidate))
+                return candidate;
+            // The target was removed. Its replacement depends on direction.
+        }
     }
 
     /// <summary>
@@ -186,27 +213,28 @@ internal sealed class PlayQueue(AppConfiguration config)
         _ => InFolder(current, loop: config.PlayOrder == PlayOrders.FolderLoop),
     };
 
-    private IEnumerable<string> InFolder(string current, bool loop)
+    private IEnumerable<string?> InFolder(string current, bool loop)
     {
         var (files, index, present) = Neighbours(current);
         IEnumerable<string> rest = files.Skip(present ? index + 1 : index);
 
         // The tune itself last, so a folder of one loops as well.
-        return loop ? rest.Concat(files.Take(present ? index + 1 : index)) : rest;
+        if (loop)
+            rest = rest.Concat(files.Take(present ? index + 1 : index));
+        return _spellings is not null && ReferenceEquals(Playlist, files)
+            ? rest.Select(file => Retained(file) ? file : null) : rest;
     }
 
     // A playlist has one round wherever its files are.
     private bool InRound(string file) => Playlist.Count > 0 ||
         (_roundFolder is not null && Path.GetDirectoryName(Path.GetFullPath(file)) is string folder && Paths.SameFile(_roundFolder, folder));
 
-    private IEnumerable<string> ShuffledFolder(string current)
+    private IEnumerable<string?> ShuffledFolder(string current)
     {
         HashSet<string>? attempted = null;
         bool fullRound = false;
         if (!InRound(current))
             ResetRound();
-        if (_round.Count > 0)
-            RecheckSpellings();
         while (true)
         {
             if (_round.Count == 0)
@@ -233,9 +261,15 @@ internal sealed class PlayQueue(AppConfiguration config)
 
             // One Fisher-Yates step per draw, releasing the entry just heard.
             int index = Dice.Next(_round.Count);
-            string next = _lastDraw = _round[index];
+            string next = _round[index];
             _round[index] = _round[^1];
             _round.RemoveAt(_round.Count - 1);
+            if (_spellings is not null && !Retained(next))
+            {
+                yield return null;
+                continue;
+            }
+            _lastDraw = next;
             yield return next;
             // Only reached when the caller needs another candidate.
             (attempted ??= new(Paths.FileNames)).Add(next);
@@ -299,8 +333,8 @@ internal sealed class PlayQueue(AppConfiguration config)
         string full = Path.GetFullPath(file);
         if (!_positions.TryGetValue(full, out int index))
             return -1;
-        if (index < 0)
-            return Paths.IndexOf(Playlist, file);
+        if (_spellings is not null && _spellings.TryGetValue(index, out var group))
+            return ResolveSpelling(full, group);
         return Paths.SameFile(Path.GetFullPath(Playlist[index]), full) ? index : -1;
     }
 
@@ -311,7 +345,6 @@ internal sealed class PlayQueue(AppConfiguration config)
     /// </summary>
     private (IReadOnlyList<string> Files, int Index, bool Present) Neighbours(string file)
     {
-        RecheckSpellings();
         int index = PlaylistIndex(file);
         if (index >= 0)
             return (Playlist, index, true);

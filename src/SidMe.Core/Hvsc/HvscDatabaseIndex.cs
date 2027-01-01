@@ -212,22 +212,37 @@ internal static class HvscDatabaseIndex
     // Reading a SID for the index already brings all its bytes into memory.
     // Reconcile changed titles with the catalogue without opening it per row.
     // A foreign STIL catalogue may know a key missing from the local one.
-    internal readonly record struct Redirect(string? Path, UInt128? Key);
+    internal readonly record struct Redirect(string? Path, UInt128? Key, bool PreferLocal = false);
 
-    internal static Func<int, byte[], Redirect?> VerifyPaths(string database, HvscPathList paths, CancellationToken cancel)
+    internal static Func<int, byte[], Redirect?> VerifyPaths(string database, HvscPathList paths, CancellationToken cancel,
+        bool unkeyedOnly = false)
     {
-        SongIndex index = ForPaths(database, paths, cancel);
+        UInt128[]? keys = unkeyedOnly ? paths.NamedKeys : null;
+        SongIndex? index = keys is null ? ForPaths(database, paths, cancel) : null;
+        Redirect Unkeyed(int ordinal, UInt128 key, int original)
+        {
+            string path = paths[ordinal];
+            return original < 0 ? new Redirect(path, key) : new Redirect(paths[original], key,
+                PreferLocal: path.Equals(paths[original], StringComparison.OrdinalIgnoreCase));
+        }
         return (ordinal, bytes) =>
         {
             Span<byte> digest = stackalloc byte[16];
             try { MD5.HashData(bytes, digest); }
             catch (Exception ex) when (ex is CryptographicException or PlatformNotSupportedException) { return null; }
             UInt128 key = BinaryPrimitives.ReadUInt128BigEndian(digest);
-            // A confirmed original takes precedence over an unkeyed path.
-            // Keep the latter for local STIL only when no original is known.
-            string? fallback = index.HasKey[ordinal] ? null : paths[ordinal];
+            if (index is null)
+            {
+                // Skip undeclared rows even for the valid all-zero key.
+                int match = Array.IndexOf(keys!, key);
+                while (match >= 0 && key == 0 && Array.BinarySearch(paths.Unkeyed, match) >= 0)
+                    match = Array.IndexOf(keys!, key, match + 1);
+                return Unkeyed(ordinal, key, match);
+            }
+            if (!index.HasKey[ordinal])
+                return Unkeyed(ordinal, key, index.ByMd5.TryGetValue(key, out var named) ? index.FirstPath(key, named) : -1);
             if (!index.ByMd5.TryGetValue(key, out var first))
-                return new Redirect(fallback, key);
+                return new Redirect(null, key);
             if (first.Ordinal == ordinal)
                 return null;
             if (index.Duplicates.TryGetValue(key, out var copies))
@@ -235,7 +250,7 @@ internal static class HvscDatabaseIndex
                     if (copy.Ordinal == ordinal)
                         return null;
             int original = index.FirstPath(key, first);
-            return new Redirect(original < 0 ? fallback : paths[original], key);
+            return new Redirect(original < 0 ? null : paths[original], key);
         };
     }
 
@@ -342,8 +357,40 @@ internal static class HvscDatabaseIndex
         return new HvscPathList([.. paths])
         {
             CatalogueId = Convert.ToHexString(SHA256.HashData(bytes)),
-            Unkeyed = unkeyed?.ToArray() ?? []
+            Unkeyed = unkeyed?.ToArray() ?? [],
+            NamedKeys = unkeyed is { Count: > 0 and <= 64 } ? NamedKeys(bytes, paths.Count, cancel) : null
         };
+    }
+
+    // Only on a catalogue with sparse missing declarations. Use these same
+    // bytes, retaining neither the file nor the offsets of all the lengths.
+    private static UInt128[] NamedKeys(byte[] bytes, int count, CancellationToken cancel)
+    {
+        var keys = new UInt128[count];
+        int ordinal = -1;
+        bool pending = false;
+        foreach ((int start, int length) in Lines(bytes))
+        {
+            cancel.ThrowIfCancellationRequested();
+            ReadOnlySpan<byte> line = TrimLatin1(bytes.AsSpan(start, length));
+            if (line.IsEmpty)
+                continue;
+            if (line[0] == (byte)';')
+            {
+                if (TrimLatin1(line[1..]) is [(byte)'/', ..])
+                {
+                    ordinal++;
+                    pending = true;
+                }
+            }
+            else if (pending)
+            {
+                if (TryKey(line, out UInt128 key))
+                    keys[ordinal] = key;
+                pending = false;
+            }
+        }
+        return keys;
     }
 
     private static bool TryKey(ReadOnlySpan<byte> line, out UInt128 value)
@@ -357,12 +404,33 @@ internal static class HvscDatabaseIndex
             && UInt128.TryParse(key, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out value);
     }
 
+    // A listing may look up a hundred foreign identities in parallel. Sample
+    // once per immutable index and block. An invalidation replaces the sample
+    // object even when the new catalogue has the same size and timestamp.
+    internal sealed class LookupBatch
+    {
+        private readonly Dictionary<string, Sample> _checked = new(StringComparer.Ordinal);
+
+        internal bool Matches(string path, Sample sample)
+        {
+            lock (_checked)
+            {
+                if (_checked.TryGetValue(path, out var previous) && ReferenceEquals(previous, sample))
+                    return true;
+                if (!sample.Matches(path))
+                    return false;
+                _checked[path] = sample;
+                return true;
+            }
+        }
+    }
+
     /// <summary>
     /// The entry for whichever of <paramref name="md5Keys"/> comes first in the file,
     /// as the line, the matched key and the HVSC path from the comment before it.
     /// </summary>
     public static (string Line, string? HvscPath)? FindSongLengthLine(string databasePath, IEnumerable<string> md5Keys,
-        string? preferredPath = null)
+        string? preferredPath = null, LookupBatch? batch = null)
     {
         // The input can be a single-pass enumerable. Retain the requested keys
         // across the one retry allowed if the file changed under our offsets.
@@ -387,7 +455,7 @@ internal static class HvscDatabaseIndex
             }
             if (first is not SongLengthEntry found)
             {
-                if (attempt != 0 || cached.Edges.Matches(databasePath))
+                if (attempt != 0 || (batch?.Matches(databasePath, cached.Edges) ?? cached.Edges.Matches(databasePath)))
                     return null;
                 Invalidate();
                 continue;
@@ -433,7 +501,8 @@ internal static class HvscDatabaseIndex
             // A new preferred copy can leave the old hit intact at its
             // original offset, even with unchanged size and timestamp.
             if (ReadSongLength(databasePath, found, expected!) is { } hit
-                && ((preferredPath is not null && preferredPath == hit.HvscPath) || cached.Edges.Matches(databasePath)))
+                && ((preferredPath is not null && preferredPath == hit.HvscPath)
+                    || (batch?.Matches(databasePath, cached.Edges) ?? cached.Edges.Matches(databasePath))))
                 return (hit.Line, hit.HvscPath ?? fallbackPath);
             Invalidate();
         }

@@ -36,7 +36,7 @@ internal sealed partial class PlayerSession
 
     public (string? Note, bool HeardOther) ComparisonStatus()
     {
-        if (_compared is null || !HasTune || Player.CompareInfo is not { Active: true } info)
+        if (_compared is null || !HasTune || Player.ComparisonSides is not { Active: true } info)
             return (null, false);
         string note = info.HeardOther ? _compareNotes.B : IsComparePending ? _compareNotes.Pending : _compareNotes.A;
         return (note, info.HeardOther);
@@ -200,14 +200,18 @@ internal sealed partial class PlayerSession
         }
 
         _compareTarget = null;
-        return other
-            ? $"Hearing B: {_difference}{LoudnessNote()}. E goes back to A, Y keeps B."
-            : "Hearing A, your settings. E goes to B.";
+        if (!other)
+            return "Hearing A, your settings. E goes to B.";
+        var info = Player.CompareInfo;
+        string prefix = info.LastResult < 0
+            ? $" B ends at {Text.TimeFormat.Duration(info.Rendered)}: {info.LastError}."
+            : string.Empty;
+        return $"Hearing B: {_difference}{LoudnessNote(info)}.{prefix} E goes back to A, Y keeps B.";
     }
 
-    private string LoudnessNote()
+    private static string LoudnessNote(CompareInfo info)
     {
-        if (Player.CompareInfo.DifferenceDb is not float db || Math.Abs(db) < 0.1f)
+        if (info.DifferenceDb is not float db || Math.Abs(db) < 0.1f)
             return string.Empty;
         return string.Create(System.Globalization.CultureInfo.InvariantCulture, $" ({Math.Abs(db):0.0} dB {(db > 0 ? "louder" : "quieter")}, evened out)");
     }
@@ -224,11 +228,8 @@ internal sealed partial class PlayerSession
             _compared = null;
             return null;
         }
-        if (target && info.LastResult < 0)
-        {
-            _compareTarget = null;
-            throw new InvalidOperationException($"The other settings could not be rendered: {info.LastError}");
-        }
+        // A failed B may still cover this position. Let the same native
+        // sample check decide as for a direct E, even after a late poll.
         // Avoid a native switch request, gain calculation and status text on
         // every UI tick while the target cannot possibly reach the cursor.
         // Once it can, the bridge checks the exact sample and fade reserve.

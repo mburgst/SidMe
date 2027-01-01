@@ -16,6 +16,14 @@ namespace SidMe.Checks.Sections;
 /// <summary>The app logic that needs no console: naming, messages, pickers, the session.</summary>
 internal static class AppChecks
 {
+    private sealed class SettingsClock : TimeProvider
+    {
+        private long _ticks;
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => _ticks;
+        public void Advance(TimeSpan by) => _ticks += by.Ticks;
+    }
+
     public static void RunAppLogic(CheckRunner r, TestEnv env)
     {
         if (!r.Section("App logic", Needs.None))
@@ -2010,16 +2018,20 @@ internal static class AppChecks
         r.Check("a volume change is written a second after the last +/- press, without quitting", () =>
         {
             // Only quitting wrote it, so Ctrl+C, a closed window or a crash lost it.
-            using var session = new PlayerSession(new SidPlayer(env.Roms), new AppConfiguration { AutoAdvance = false }, env.Roms);
+            var clock = new SettingsClock();
+            using var session = new PlayerSession(new SidPlayer(env.Roms), new AppConfiguration { AutoAdvance = false }, env.Roms)
+                { SettingsClock = clock };
             session.TrySaveConfig();
             session.AdjustVolume(+1);
+            clock.Advance(TimeSpan.FromMilliseconds(999));
             session.AdjustVolume(+1);
+            clock.Advance(TimeSpan.FromMilliseconds(999));
             string? early = session.SaveSettledSettings();
             float before = AppConfigStore.LoadFrom(AppConfigStore.ConfigPath).Item1.Volume;
-            Thread.Sleep(PlayerSession.SettleDelay + TimeSpan.FromMilliseconds(150));
+            clock.Advance(TimeSpan.FromMilliseconds(1));
             string? settled = session.SaveSettledSettings();
             float after = AppConfigStore.LoadFrom(AppConfigStore.ConfigPath).Item1.Volume;
-            Console.WriteLine($"          on disk {before} right after the presses, {after} a second later");
+            Console.WriteLine($"          on disk {before} at 999 ms, {after} at 1000 ms after the last press");
             return early is null && settled is null && Math.Abs(before - 1.0f) < 1e-4 && Math.Abs(after - 1.1f) < 1e-4;
         }, "100% on disk right after two + presses, 110% a second later");
 
@@ -2100,16 +2112,20 @@ internal static class AppChecks
         r.Check("the subtune is written a second after N, P or auto-advance change it, for the next start", () =>
         {
             (string root, string[] tunes) = Fixtures.ShortTuneCollection(env.Scratch, "subtune-save", ["A.sid"], songs: 3, length: "0:30");
-            using var session = new PlayerSession(new SidPlayer(env.Roms), new AppConfiguration { HvscRootFolder = root, AutoAdvance = false }, env.Roms);
+            var clock = new SettingsClock();
+            using var session = new PlayerSession(new SidPlayer(env.Roms), new AppConfiguration { HvscRootFolder = root, AutoAdvance = false }, env.Roms)
+                { SettingsClock = clock };
             session.LoadTune(tunes[0]);
             session.StepSubtune(+1);
+            clock.Advance(TimeSpan.FromMilliseconds(999));
             session.StepSubtune(+1);
+            clock.Advance(TimeSpan.FromMilliseconds(999));
             string? early = session.SaveSettledSettings();
             int before = AppConfigStore.LoadFrom(AppConfigStore.ConfigPath).Item1.LastSubtune;
-            Thread.Sleep(PlayerSession.SettleDelay + TimeSpan.FromMilliseconds(150));
+            clock.Advance(TimeSpan.FromMilliseconds(1));
             string? settled = session.SaveSettledSettings();
             int after = AppConfigStore.LoadFrom(AppConfigStore.ConfigPath).Item1.LastSubtune;
-            Console.WriteLine($"          on disk {before} right after N N, {after} a second later");
+            Console.WriteLine($"          on disk {before} at 999 ms, {after} at 1000 ms after the second N");
             return early is null && settled is null && before == 1 && after == 3;
         }, "subtune 1 on disk right after the load and two N presses, 3 a second later");
 

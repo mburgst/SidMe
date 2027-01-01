@@ -202,7 +202,8 @@ alone, even if SidMe has to pick a valid subtune. Pressing Play after
 opening, stopping or reaching the end of a PCM track updates the history
 and resume point. Resuming after a pause keeps the previous entry.
 Refreshing the current HVSC folder leaves a newer choice by the other
-player in place, even if the same folder was spelled differently. If a
+player in place, even if the same folder was spelled differently. Checking
+for an update with `D` also respects a change made in the other player. If a
 collection goes offline, falling back to folder order in one player leaves
 the other player's valid order and remembered HVSC location alone. The
 status line tells you when the saved collection or play order differs
@@ -301,7 +302,7 @@ every tune in the background, which can take some minutes. Until then file and
 folder names are searched. After a download there is nothing left to read.
 The first search with an index from before 1.5.9 checks it against the
 song length catalogue and can take as long as a new scan. SidMe reuses
-indexes from 1.5.9 through 1.5.11. If only a timestamp changes, SidMe checks
+indexes from 1.5.9 through 1.5.12. If only a timestamp changes, SidMe checks
 the contents before rebuilding catalogue or STIL data. A timestamp change
 alone preserves the indexed titles of temporarily offline files.
 The search reports unavailable files. For up to 32 missing or unreadable
@@ -374,6 +375,8 @@ Songs without a known length play until they are stopped, and the State row
 says so. A WAV export still being written when its song ends is finished before
 moving on. Turning off auto-advance with `A` cancels a waiting change and
 lets the export finish. Turning it back on leaves a stopped tune stopped.
+The export result is reported even when the song and the export finish
+between the same two status updates.
 
 `Z` changes what comes after the last subtune, for auto-advance and `PgDn` alike:
 the next file in the folder (stopping after the last), the folder in a loop, the
@@ -410,6 +413,9 @@ change is due, SidMe retries up to three times. Pause, Stop or `X` cancels
 the retry.
 Before reusing favourites or skipping a repeat entry in the history,
 SidMe checks that the saved file still matches the copy in memory.
+When a drive returns, the player merges duplicate spellings of the same
+file before trimming the history to the 200 most recent tunes. Files
+that differ only in case stay separate on case-sensitive volumes.
 
 Messages appear on the status line above the key hints. A window of 21 rows or
 more gives the status two lines, so a long message wraps instead of being cut off.
@@ -476,7 +482,7 @@ Do not redistribute Commodore ROMs unless you have the rights to do so.
 
 ## Building
 
-SidMe 1.5.12 uses bridge ABI 17. Rebuild the native bridge before the
+SidMe 1.5.13 uses bridge ABI 17. Rebuild the native bridge before the
 .NET projects. The audio diagnostics count live underruns, PCM underruns,
 callbacks waiting for a seek and normal PCM endings separately.
 The native build scripts run the PCM, live buffer and WAV checks via CTest.

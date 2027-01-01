@@ -13,8 +13,13 @@ internal sealed partial class PlayerSession
     // spans several batches. Never retain a chain of large playlists.
     private PendingFiles? _displaced;
     private bool _recheckEnd;
-    private (int Attempt, long Due, string? LiveFailure)? _shuffleRetry;
-    private bool RecheckingEnd => _recheckEnd && AutoAdvance && CurrentSongLength is not null;
+    private (int Attempt, long Due)? _shuffleRetry;
+    // The failed engine cannot reach the scheduled end. A new play order
+    // or collection replaces the draw but must retain that reason to advance.
+    private string? _failedAdvance;
+    private bool _awaitingShortTrack;
+    private HashSet<(string? File, int Song)>? _failedStarts;
+    private bool RecheckingEnd => _recheckEnd && AutoAdvance && (_failedAdvance is not null || CurrentSongLength is not null);
     internal bool HasPendingFiles => _pendingFiles is not null || RecheckingEnd;
     // Only a new transport request supersedes older media callbacks.
     // Refreshing a collection or changing the order just invalidates a draw.
@@ -60,6 +65,14 @@ internal sealed partial class PlayerSession
         }
     }
 
+    private void ClearPendingEnd()
+    {
+        _shuffleRetry = null;
+        _recheckEnd = false;
+        _failedAdvance = null;
+        _awaitingShortTrack = false;
+    }
+
     private void CancelPendingFiles(bool reconsiderEnd = false)
     {
         // A new order or catalogue invalidates the draw, not the fact that
@@ -67,9 +80,13 @@ internal sealed partial class PlayerSession
         // Explicit cancellation, pause, stop and a successful load clear it.
         if (!reconsiderEnd)
             SelectionGeneration++;
-        if (!reconsiderEnd || _shuffleRetry?.LiveFailure is null)
+        if (reconsiderEnd && (_recheckEnd || _pendingFiles?.Ended is not null))
+        {
             _shuffleRetry = null;
-        _recheckEnd = reconsiderEnd && (_recheckEnd || _pendingFiles?.Ended is not null);
+            _recheckEnd = true;
+        }
+        else
+            ClearPendingEnd();
         _pendingFiles?.Dispose();
         _pendingFiles = null;
         _displaced?.Dispose();
@@ -106,7 +123,7 @@ internal sealed partial class PlayerSession
                 LoadOutcome loaded;
                 try
                 {
-                    loaded = Load(file, goingBack: request.GoingBack, playlist: request.Playlist);
+                    loaded = Load(file, goingBack: request.GoingBack, playlist: request.Playlist, automatic: request.Ended is not null);
                 }
                 catch (Exception ex) when (ex is InvalidOperationException or InvalidDataException or IOException or UnauthorizedAccessException)
                 {

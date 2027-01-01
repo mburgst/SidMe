@@ -21,6 +21,15 @@ internal static class SessionTransitionChecks
         }
     }
 
+    private sealed class CountedFiles(string[] files) : IReadOnlyList<string>
+    {
+        public int Count => files.Length;
+        public int Reads { get; set; }
+        public string this[int index] { get { Reads++; return files[index]; } }
+        public IEnumerator<string> GetEnumerator() => ((IEnumerable<string>)files).GetEnumerator();
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
     public static void Run(CheckRunner r, TestEnv env)
     {
         PlayerSession Open(string root, bool advance = false, string order = PlayOrders.Folder) =>
@@ -91,6 +100,67 @@ internal static class SessionTransitionChecks
                 shuffle.After(second).First() == expected[^2] && shuffle.Playlist.SequenceEqual(expected);
         }, "one entry per reconnected file in either direction, the loop and the existing shuffle round");
 
+        r.Check("a third spelling of the reconnected tune keeps the dropped order", () =>
+        {
+            var (root, tunes) = Fixtures.ShortTuneCollection(env.Scratch, "playlist-pick", ["A.sid", "C.sid", "D.sid"], 1, "0:05");
+            string b = Path.Combine(root, "Song.sid"), alias = Path.Combine(root, "song.sid"), third = Path.Combine(root, "SONG.SID");
+            using var session = Open(root);
+            session.PlayDropped([tunes[0], b, alias, tunes[1]]);
+            string[] spaced = [tunes[0], b, tunes[2], alias, tunes[1]];
+            var queue = new PlayQueue(new AppConfiguration { PlayOrder = PlayOrders.FolderLoop });
+            queue.SetPlaylist(spaced);
+            File.WriteAllBytes(b, Fixtures.SilentPsid());
+            bool separate = !File.Exists(alias);
+            if (separate)
+            {
+                File.WriteAllBytes(alias, Fixtures.SilentPsid());
+                File.WriteAllBytes(third, Fixtures.SilentPsid());
+            }
+            session.LoadTune(third);
+            if (session.CurrentFile != third || (separate ? session.Playlist.Count != 0
+                : !session.Playlist.SequenceEqual([tunes[0], b, tunes[1]])))
+                return false;
+            session.StepFile(1);
+            if (!separate && session.CurrentFile != tunes[1])
+                return false;
+            string[] expected = separate ? spaced : [tunes[0], b, tunes[2], tunes[1]];
+            return queue.Beside(tunes[1], -1) == expected[^2] && queue.After(tunes[1]).SequenceEqual(expected);
+        }, "keep the first alias at its original position, but an independent third file ends the playlist");
+
+        r.Check("steps skip unrelated alternate spellings in an offline playlist", () =>
+        {
+            string root = Directory.CreateDirectory(Path.Combine(env.Scratch, "many-spellings")).FullName;
+            string a = Path.Combine(root, "A.sid"), b = Path.Combine(root, "B.sid");
+            var files = new CountedFiles([a, b, .. Enumerable.Range(1, 1000).SelectMany(i =>
+                new[] { Path.Combine(root, $"Gone{i}.sid"), Path.Combine(root, $"gone{i}.sid") })]);
+            var queue = new PlayQueue(new AppConfiguration { PlayOrder = PlayOrders.Folder });
+            queue.SetPlaylist(files);
+            queue.Loaded(a);
+            files.Reads = 0;
+            bool order = queue.Beside(a, 1) == b && queue.Beside(b, -1) == a && queue.After(a).First() == b;
+            Console.WriteLine($"          {files.Reads} indexed reads with 1,000 unrelated pairs");
+            return order && files.Reads < 20;
+        }, "stepping between A and B reads only their entries, regardless of unrelated missing pairs");
+
+        r.Check("one reconnected alias avoids buffering all neighbouring names", () =>
+        {
+            string dir = Directory.CreateDirectory(Path.Combine(env.Scratch, "one-alias")).FullName;
+            string a = Path.Combine(dir, "A.sid"), b = Path.Combine(dir, "B.sid"), alias = Path.Combine(dir, "b.sid");
+            var queue = new PlayQueue(new AppConfiguration());
+            queue.SetPlaylist([a, b, alias]);
+            for (int i = 0; i < 300; i++)
+                File.WriteAllBytes(Path.Combine(dir, $"Neighbour{i}.sid"), []);
+            File.WriteAllBytes(b, []);
+            bool separate = !File.Exists(alias);
+            if (separate)
+                File.WriteAllBytes(alias, []);
+            long start = GC.GetAllocatedBytesForCurrentThread();
+            string? next = queue.Beside(a, 1);
+            long bytes = GC.GetAllocatedBytesForCurrentThread() - start;
+            Console.WriteLine($"          one pair among 300 neighbours: {bytes:N0} bytes");
+            return next == b && queue.Playlist.Count == (separate ? 3 : 2) && bytes < 64 * 1024;
+        }, "less than 64 KiB for one pair in a large directory");
+
         r.Check("the first shuffle shares name scans across manual selections", () =>
         {
             string folder = Directory.CreateDirectory(Path.Combine(env.Scratch, "shuffle-alias")).FullName;
@@ -111,6 +181,41 @@ internal static class SessionTransitionChecks
             Console.WriteLine($"          first shuffle after 100 manual selections: {bytes:N0} bytes");
             return bytes < 1_000_000 && files.Skip(separate ? 0 : heard.Length).Contains(next);
         }, "less than one MB allocated for a round with 100 manual selections in another spelling");
+
+        r.Check("only an accepted seek supersedes a pending drop or media Next", () =>
+        {
+            var (root, tunes) = Fixtures.ShortTuneCollection(env.Scratch, "pending-seek", ["A.sid", "B.sid"], 1, "0:10",
+                i => i == 0 ? Fixtures.JamPsid() : null);
+            string[] drop = [.. Enumerable.Range(1, 20).Select(i => Path.Combine(root, $"gone{i}.sid")), tunes[1]];
+            foreach (bool media in new[] { false, true })
+            foreach (bool accepted in new[] { false, true })
+            {
+                using var session = Open(root);
+                var app = new PlayerApp(session, null, null);
+                Action<MediaCommand>? send = null;
+                app.UseMediaKeys(press => { send = press; return null; });
+                session.Reopen(tunes[0], 1);
+                if (!SpinWait.SpinUntil(() => !session.Player.CacheInfo.Rendering, TimeSpan.FromSeconds(20)))
+                    return false;
+                if (media)
+                    send!(MediaCommand.Next);
+                else
+                    session.PlayDropped(drop);
+                if (!media && !session.HasPendingFiles)
+                    return false;
+                if (accepted)
+                    ((IDialogHost)app).Run(() => session.Seek(TimeSpan.FromMilliseconds(250)));
+                else
+                    app.Dispatch(ConsoleKey.RightArrow);
+                if ((session.Player.CurrentTime > TimeSpan.Zero) != accepted)
+                    return false;
+                app.InputReady(() => false);
+                app.InputReady(() => false);
+                if (session.HasPendingFiles || session.CurrentFile != tunes[accepted ? 0 : 1] || session.Player.IsPlaying == accepted)
+                    return false;
+            }
+            return true;
+        }, "a rejected forward jump leaves B queued, a valid jump into the rendered section keeps A paused");
 
         r.Check("Space cancels a delayed drop without starting the old tune", () =>
         {

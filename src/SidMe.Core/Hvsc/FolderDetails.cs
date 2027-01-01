@@ -84,7 +84,20 @@ internal static class FolderDetails
     {
         private readonly (Stamp, Stamp, Stamp) _documents = Documents(Collection);
         public int Batch { get; set; }
-        public bool IsCurrent() => _documents == Documents(Collection);
+        public bool IsCurrent(string file, string? hvscRoot)
+        {
+            if (_documents != Documents(Collection) || (Collection.LocalLengths && Lengths is null)
+                || (Collection.StilPath is not null && Stil is null))
+                return false;
+            if (Collection.LocalLengths && Collection.LocalStil)
+                return true;
+            // A previously absent local document may now supersede a
+            // fallback. The relative file can differ within this folder.
+            HvscCollection current = HvscCollection.Resolve(file, hvscRoot);
+            return current.Root == Collection.Root && current.SongLengthsPath == Collection.SongLengthsPath
+                && current.StilPath == Collection.StilPath && current.StilLengthsPath == Collection.StilLengthsPath
+                && current.LocalStil == Collection.LocalStil && current.LocalLengths == Collection.LocalLengths;
+        }
         private static (Stamp, Stamp, Stamp) Documents(HvscCollection collection) =>
             (Stamp.Of(collection.SongLengthsPath), Stamp.Of(collection.StilPath),
              collection.StilLengthsPath == collection.SongLengthsPath ? default : Stamp.Of(collection.StilLengthsPath));
@@ -141,7 +154,7 @@ internal static class FolderDetails
                     bool known = folders.TryGetValue(directory, out var previous);
                     if (previous is not null && previous.Batch != batchNumber)
                     {
-                        if (!previous.IsCurrent())
+                        if (!previous.IsCurrent(file, hvscRoot))
                         {
                             previous = null;
                             known = false;
@@ -169,14 +182,16 @@ internal static class FolderDetails
             }
 
             var details = new TuneDetails[batch.Length];
-            Parallel.For(0, batch.Length, options, i => details[i] = ReadOne(batch[i], data[i],
+            var lookups = new HvscDatabaseIndex.LookupBatch();
+            Parallel.For(0, batch.Length, options, i => details[i] = ReadOne(batch[i], data[i], lookups,
                 (currentFile is null && files.Count == 1) || string.Equals(batch[i], currentFile, OperatingSystem.IsWindows()
                     ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal), files.Count <= BatchSize, cancel));
             yield return details;
         }
     }
 
-    private static TuneDetails ReadOne(string file, Metadata? data, bool current, bool checkCopies, CancellationToken cancel)
+    private static TuneDetails ReadOne(string file, Metadata? data, HvscDatabaseIndex.LookupBatch lookups,
+        bool current, bool checkCopies, CancellationToken cancel)
     {
         byte[] header = new byte[TuneIndex.HeaderLength];
         FoundTune tune = TuneIndex.ReadHeader(file, file, header);
@@ -210,7 +225,7 @@ internal static class FolderDetails
                 try
                 {
                     var identity = SongLengthDatabase.Lookup(database, file, SidTuneInfo.Empty, null, out string? actual,
-                        source.LocalLengths ? path : null);
+                        source.LocalLengths ? path : null, lookups);
                     if (actual is not null)
                     {
                         key = actual;
@@ -245,7 +260,7 @@ internal static class FolderDetails
                         cancel.ThrowIfCancellationRequested();
                         try
                         {
-                            stil = HvscDatabaseIndex.FindSongLengthLine(paired, [key])?.HvscPath is string matched
+                            stil = HvscDatabaseIndex.FindSongLengthLine(paired, [key], batch: lookups)?.HvscPath is string matched
                                 && entries.TryGetValue(matched, out _);
                         }
                         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
@@ -262,15 +277,12 @@ internal static class FolderDetails
         return new TuneDetails(tune.Title, tune.Author, tune.Released, songs, length, stil);
     }
 
-    private static Metadata? Collection(string file, string? hvscRoot,
+    private static Metadata Collection(string file, string? hvscRoot,
         Dictionary<string, HvscPathMap<long>> headers,
         Dictionary<(string Lengths, string Stil), Func<UInt128, bool>> matches,
         Metadata? previous, Func<int, bool, HashSet<string>?> selectNames, bool directLookup, CancellationToken cancel)
     {
         HvscCollection collection = previous?.Collection ?? HvscCollection.Resolve(file, hvscRoot);
-        if (collection.RelativePath is null && collection.SongLengthsPath is null)
-            return null;
-
         string relative = collection.RelativePath ?? string.Empty;
         string folder = relative[..(relative.LastIndexOf('/') + 1)];
         HvscPathMap<Row>? lengths = null;
