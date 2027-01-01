@@ -285,14 +285,34 @@ internal static class PlaybackTransitionChecks
 
             bool Check(string name, bool pollFirst, bool cancel)
             {
+                // A finished export cannot be cancelled. Only recreate a
+                // missed setup, never retry a failed transport assertion.
+                for (int attempt = 1; attempt <= 2; attempt++)
+                {
+                    if (Observe(name, pollFirst, cancel, attempt) is bool result)
+                        return result;
+                    Console.WriteLine($"          {name}, poll first={pollFirst}: render already finished during setup {attempt}");
+                }
+                return false;
+            }
+
+            bool? Observe(string name, bool pollFirst, bool cancel, int attempt)
+            {
                 using var session = new PlayerSession(new SidPlayer(env.Roms),
                     new AppConfiguration { AutoAdvance = true, Volume = 0, HvscRootFolder = shortRoot }, env.Roms);
                 var player = session.Player;
-                string wav = Path.Combine(env.Scratch, $"extension-{name}.wav");
+                string wav = Path.Combine(env.Scratch, $"extension-{name}-{pollFirst}-{attempt}.wav");
+                bool WavComplete() => File.Exists(wav) && new FileInfo(wav).Length == 44 + 6 * 48_000 * 4;
+                bool Failed(string stage)
+                {
+                    Console.WriteLine($"          {name}, poll first={pollFirst}, {stage}: {session.CurrentFile}, " +
+                        $"playing={player.IsPlaying}, position={player.CurrentTime}, cache={player.CacheInfo}");
+                    return false;
+                }
                 string first = Path.Combine(outside, "A.sid");
                 session.Reopen(first, 1);
                 if (!WaitFor(() => player.CacheInfo.Complete) || player.CacheInfo.Total != oldEnd)
-                    return false;
+                    return Failed("initial render");
                 session.Seek(TimeSpan.FromMilliseconds(100));
                 session.TogglePlay();
                 // Play the old mix to its end while the new mix owns the export.
@@ -301,29 +321,51 @@ internal static class PlaybackTransitionChecks
                 if (export)
                     player.StartCacheRender(oldEnd, wav);
                 session.Seek(2);
-                if (!WaitFor(() => !player.IsPlaying) || player.CurrentTime != oldEnd
-                    || (session.ExportInProgress is not null) != export)
-                    return false;
+                if (!WaitFor(() => !player.IsPlaying) || player.CurrentTime != oldEnd)
+                    return Failed("old end");
+                var atEnd = player.CacheInfo;
+                if (!atEnd.Rendering && atEnd.Complete && atEnd.LastResult == 0 && (!export || WavComplete()))
+                    return null;
+                if (!atEnd.Rendering || (atEnd.WavPath.Length > 0) != export)
+                    return Failed("expected a pending render");
                 if (pollFirst && session.Poll()?.Contains("Moving on", StringComparison.Ordinal) != true)
-                    return false;
+                    return Failed("end poll");
                 if (name == "pause-before")
                 {
                     session.Pause();
                     session.CancelRender();
                     session.Poll();
-                    return !player.IsPlaying && session.CurrentFile == first;
+                    return (!player.IsPlaying && session.CurrentFile == first) || Failed("pause before poll");
                 }
-                if (name is "advance" or "advance-pcm")
+                if (name is "advance" or "advance-pcm" or "already-finished")
                 {
+                    // Exercise X on both sides of the actual worker completion.
+                    bool finished = name == "already-finished";
+                    if (finished && !WaitFor(() => !player.CacheInfo.Rendering))
+                        return Failed("wait for WAV");
                     string message = session.CancelRender();
+                    var after = player.CacheInfo;
                     session.Poll();
-                    return message.Contains("Moving on", StringComparison.Ordinal)
-                        && session.CurrentFile == Path.Combine(outside, "B.sid") && player.IsPlaying;
+                    if (session.CurrentFile != Path.Combine(outside, "B.sid") || !player.IsPlaying)
+                        return Failed($"advance after X ({message})");
+                    if (!after.Rendering && after.Complete && after.LastResult == 0 && (!export || WavComplete()))
+                    {
+                        if (!finished)
+                            return null;
+                        return message.Contains("No PCM cache render", StringComparison.Ordinal) || Failed(message);
+                    }
+                    return (!finished && after.LastResult == 1 && !File.Exists(wav)
+                        && message.Contains("Moving on", StringComparison.Ordinal)) || Failed(message);
                 }
                 if (name == "pause") session.Pause();
                 if (name == "stop") session.Stop();
                 session.SetHvscRoot(longRoot);
-                if (cancel) session.CancelRender();
+                if (cancel)
+                {
+                    if (session.ExportInProgress is null && WavComplete())
+                        return null;
+                    session.CancelRender();
+                }
                 bool continuePlaying = name is not ("pause" or "stop");
                 if (!WaitFor(() =>
                     {
@@ -331,17 +373,19 @@ internal static class PlaybackTransitionChecks
                         return player.CacheInfo.Total == newEnd
                             && (continuePlaying ? player.CurrentTime > oldEnd : player.CacheInfo.Complete);
                     }))
-                    return false;
-                if (cancel ? File.Exists(wav) : !File.Exists(wav) || new FileInfo(wav).Length != 44 + 6 * 48_000 * 4)
-                    return false;
-                return session.CurrentFile == first && player.IsPlaying == continuePlaying
-                    && (continuePlaying || player.CurrentTime == (name == "stop" ? TimeSpan.Zero : oldEnd));
+                    return Failed("new duration");
+                if (cancel ? File.Exists(wav) : !WavComplete())
+                    return Failed("WAV contents");
+                return (session.CurrentFile == first && player.IsPlaying == continuePlaying
+                    && (continuePlaying || player.CurrentTime == (name == "stop" ? TimeSpan.Zero : oldEnd)))
+                    || Failed("transport after resize");
             }
 
             return Check("before-poll", false, false) && Check("after-poll", true, false)
                 && Check("cancel", true, true) && Check("pause", true, true)
                 && Check("stop", true, true) && Check("advance", true, true)
                 && Check("advance", false, true) && Check("advance-pcm", false, true)
+                && Check("already-finished", true, false) && Check("already-finished", false, false)
                 && Check("pause-before", false, true);
         }, "finish or cancel the old WAV, continue at 6 s unless paused or stopped, and announce an actual advance");
 
