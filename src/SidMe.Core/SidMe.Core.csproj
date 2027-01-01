@@ -18,7 +18,7 @@
 
   <ItemGroup>
     <PackageReference Include="SidPlayFpNet.SidPlayFp" Version="[$(SidPlayFpNetVersion)]" />
-    <PackageReference Include="SharpCompress" Version="0.50.12" />
+    <PackageReference Include="SharpCompress" Version="0.51.0" />
     <Content Include="..\..\third-party\SharpCompress.txt" Link="licenses\SharpCompress.txt"
              CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <!-- D-Bus, for the media keys on Linux. The version Avalonia brings too. -->
