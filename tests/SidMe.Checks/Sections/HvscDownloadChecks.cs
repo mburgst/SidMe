@@ -478,6 +478,41 @@ internal static class HvscDownloadChecks
             return true;
         });
 
+        r.Check("a current release check adopts another player's completed rescan only for this catalogue", () =>
+        {
+            var (root, files) = Fixtures.ShortTuneCollection(folder, "shared-rescan", ["One.sid"], 1, "0:30", _ =>
+            {
+                byte[] data = Fixtures.SilentPsid(1);
+                "Original"u8.CopyTo(data.AsSpan(0x16));
+                return data;
+            });
+            File.WriteAllText(Path.Combine(root, "DOCUMENTS", "HVSC.txt"), "Release 86\n");
+            string db = Path.Combine(root, "DOCUMENTS", "Songlengths.md5");
+            using var session = Session(env, new Site(Archive));
+            session.SetHvscRoot(root);
+            FoundTune First()
+            {
+                var search = session.Search!;
+                search.Prepare().GetAwaiter().GetResult();
+                return search.Find("", 1).Shown.Single();
+            }
+            if (First().Title != "Original") return false;
+            var edited = File.ReadAllBytes(files[0]);
+            "Repaired"u8.CopyTo(edited.AsSpan(0x16));
+            File.WriteAllBytes(files[0], edited);
+            _ = TuneIndex.Load(root, db, null, null, default, rebuild: true);
+            session.UpdateHvsc();
+            if (!Await(session).Contains("nothing to update", StringComparison.Ordinal)) return false;
+            var updated = First();
+            if (updated.Title != "Repaired") return false;
+            var (other, _) = Fixtures.ShortTuneCollection(folder, "unrelated", ["Two.sid"], 1, "0:33");
+            _ = TuneIndex.Load(other, Path.Combine(other, "DOCUMENTS", "Songlengths.md5"), null, null, default, rebuild: true);
+            File.Move(files[0], files[0] + ".offline");
+            session.UpdateHvsc();
+            return Await(session).Contains("nothing to update", StringComparison.Ordinal)
+                && ReferenceEquals(updated, First());
+        });
+
         r.Check("the session follows new, moved and removed STIL files in the selected folder", () =>
         {
             var (root, _) = Fixtures.ShortTuneCollection(folder, "live-documents", ["One.sid"], 1, "0:30");

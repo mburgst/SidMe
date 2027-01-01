@@ -103,11 +103,11 @@ internal sealed class TuneIndex
         HvscDatabaseIndex.CurrentPaths(lengths, cancel).CatalogueId == CatalogueId;
     internal int Unavailable => _unavailable.Length;
 
-    private static int[] MissingRows(FoundTune[] tunes)
+    private static int[] MissingRows(FoundTune[] tunes, HvscPathList.Collisions? names)
     {
         List<int>? missing = null;
         for (int i = 0; i < tunes.Length; i++)
-            if (tunes[i].ReadFailed)
+            if (tunes[i].ReadFailed && names?.ExtraRows.Contains(i) != true)
                 (missing ??= []).Add(i);
         return missing?.ToArray() ?? [];
     }
@@ -164,7 +164,7 @@ internal sealed class TuneIndex
         _names = names;
         _stilDigest = entries.Digest;
         _redirects = entries.Verified ?? redirects;
-        _unavailable = MissingRows(tunes);
+        _unavailable = MissingRows(tunes, names);
         var fields = new TextPool(tunes.Length);
         _tunes = tunes;
         _keys = new string[checked(tunes.Length * HeaderFields)];
@@ -512,10 +512,23 @@ internal sealed class TuneIndex
     /// Reads the index of a collection from its file, or builds it from the tunes and
     /// writes that file. <paramref name="progress"/> hears how much is done, 0 to 1.
     /// </summary>
-    public static TuneIndex Load(string root, string songLengthsPath, string? stilPath, Action<double>? progress, CancellationToken cancel, string? cacheFile = null, bool rebuild = false)
+    public static TuneIndex Load(string root, string songLengthsPath, string? stilPath, Action<double>? progress, CancellationToken cancel, string? cacheFile = null, bool rebuild = false) =>
+        LoadCore(root, songLengthsPath, stilPath, progress, cancel, cacheFile ?? CacheFile, rebuild, null);
+
+    internal TuneIndex RefreshPublished(string root, string lengths, string? stil, CancellationToken cancel) =>
+        LoadCore(root, lengths, stil, null, cancel, Checkpoint.FileName, false, this);
+
+    private static TuneIndex LoadCore(string root, string songLengthsPath, string? stilPath, Action<double>? progress,
+        CancellationToken cancel, string cacheFile, bool rebuild, TuneIndex? previous)
     {
         cancel.ThrowIfCancellationRequested();
-        cacheFile ??= CacheFile;
+        // A release check may pick up a completed rescan from another
+        // window. Keep this window's private index if the shared slot has
+        // changed hands, is being written or holds only a partial result.
+        string? published = previous is null ? null : PublishedDigest(cacheFile);
+        if (previous is not null && (published is null || previous.Checkpoint.Digest is null
+            || previous.Checkpoint.Digest == published))
+            return previous;
         // Preparing the search can happen long after the explicit rescan,
         // with lookups and edits in between. Refresh the metadata together.
         Scan? scan = rebuild ? BeginScan(cacheFile, cancel) : null;
@@ -534,6 +547,8 @@ internal sealed class TuneIndex
             tunes = [];
         else
             tunes = ReadCache(cacheFile, stamp, paths, credits, cancel, out checkpoint, out needsSave, out verifyLegacy) ?? [];
+        if (previous is not null && (checkpoint.Digest != published || tunes.Length != paths.Count || needsSave))
+            return previous;
         var redirects = new ConcurrentDictionary<int, Redirect>();
         // Do no extra catalogue work when loading a complete, valid cache.
         var verify = new Lazy<Func<int, byte[], Redirect?>>(() => HvscDatabaseIndex.VerifyPaths(songLengthsPath, paths, cancel));
@@ -820,14 +835,16 @@ internal sealed class TuneIndex
                     entries.Clear();
                 return new StilTable(new(entries)) { LocalOnly = true, Digest = digest.Hash };
             }
-            StilTable table = catalogue != lengths
-                ? MatchStil(entries, catalogue, lengths, tunes, cancel)
-                : new StilTable(new(entries));
+            // Both documents can come from the application. Even then the
+            // player's first named match by hash takes precedence over a
+            // coincidentally identical path in this collection.
+            bool local = HvscCollection.IsLocalStil(root, stilPath);
+            StilTable table = local ? new StilTable(new(entries))
+                : MatchStil(entries, catalogue, lengths, tunes, cancel);
             // A path-only local catalogue has no named digest that could
             // redirect a cached row. Its local STIL remains usable offline.
             // A foreign catalogue always needs proof from the file itself.
-            if (unkeyed is not null
-                && (catalogue != lengths || unkeyed.Unkeyed.Length < unkeyed.Count))
+            if (unkeyed is not null && (!local || unkeyed.Unkeyed.Length < unkeyed.Count))
                 table = VerifyUnkeyed(root, lengths, unkeyed, tunes, redirects, table, ref checkpoint, cancel);
             return table with { Digest = digest.Hash };
         }
@@ -846,12 +863,14 @@ internal sealed class TuneIndex
     {
         var texts = new HvscPathMap<string>(entries);
         var byHash = new Dictionary<UInt128, string?>(entries.Count);
-        foreach (var (_, path, hash) in HvscDatabaseIndex.Identities(source, cancel))
+        var sourcePaths = HvscDatabaseIndex.CurrentPaths(source, cancel);
+        foreach (var (_, path, hash) in HvscDatabaseIndex.Identities(source, cancel, sourcePaths))
             if (hash is { } key)
-                byHash.TryAdd(key, texts.TryGetValue(path, out string? text) ? text : null);
+                byHash.TryAdd(key, texts.TryGetValue(path, out string? text, out string? matchedPath)
+                    && sourcePaths.Names?.Allows(path, matchedPath, key) != false ? text : null);
 
         var matched = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var (row, path, declared) in HvscDatabaseIndex.Identities(target, cancel))
+        foreach (var (row, path, declared) in HvscDatabaseIndex.Identities(target, cancel, target == source ? sourcePaths : null))
         {
             if (row >= tunes.Length || tunes[row].Path != path)
                 throw new IOException("Songlengths.md5 changed while matching STIL.");
@@ -1086,10 +1105,29 @@ internal sealed class TuneIndex
 
     // Starting a reader does not promise that it will publish anything.
     // Allocate an ordinal under the writer lock, advancing the second counter
-    // only after a successful replacement. The epoch distinguishes a recreated
-    // lock file (including the old 16-byte format) from a live sequence.
+    // only after a successful full replacement. Bind the latest explicit
+    // write to its digest so a changed catalogue can supersede an earlier
+    // scan without treating an unrelated replacement as one of our writes.
+    // Old lock formats start a new epoch. The v4 index itself is unchanged.
     private readonly record struct Scan(Guid Epoch, long Number);
-    private const int ScanStateSize = 32;
+    private const int ScanStateSize = 32 + SHA256.HashSizeInBytes;
+
+    private static string? PublishedDigest(string file)
+    {
+        try
+        {
+            using var gate = File.Open(file + ".lock", FileMode.Open, FileAccess.Read, FileShare.Read);
+            Span<byte> state = stackalloc byte[ScanStateSize];
+            if (gate.Length != state.Length)
+                return null;
+            gate.ReadExactly(state);
+            return BinaryPrimitives.ReadInt64LittleEndian(state[24..]) > 0 ? Convert.ToHexString(state[32..]) : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
 
     private static Scan? BeginScan(string file, CancellationToken cancel)
     {
@@ -1168,11 +1206,22 @@ internal sealed class TuneIndex
                 return expected;
             if (actual != expected)
             {
-                // A repair to the old contents of this collection can finish
-                // during the scan. A newer explicit scan already won above.
-                if (string.IsNullOrEmpty(actual.Digest) || (scan.HasValue
-                    ? !actual.ContainsCatalogue(stamp)
-                    : recoveredRoot is null || !actual.IsOtherCollection(recoveredRoot)))
+                if (string.IsNullOrEmpty(actual.Digest))
+                    return new(file, null);
+                if (scan.HasValue)
+                {
+                    // Same-catalogue repairs can finish during a rescan.
+                    // Across catalogues only displace a known checkpoint,
+                    // and only once our own scan has completed.
+                    if (!actual.ContainsCatalogue(stamp))
+                    {
+                        if (actual.Digest != Convert.ToHexString(state[32..]))
+                            return new(file, null);
+                        if (partial)
+                            return expected;
+                    }
+                }
+                else if (recoveredRoot is null || !actual.IsOtherCollection(recoveredRoot))
                     return new(file, null);
             }
             using var digest = SHA256.Create();
@@ -1197,13 +1246,16 @@ internal sealed class TuneIndex
                     writer.Write(Persisted(i, tune, redirects).ReadFailed);
                 }
             });
-            if (!partial && scan is { } completed)
+            byte[] written = digest.Hash!;
+            if (scan is { } writer)
             {
-                BinaryPrimitives.WriteInt64LittleEndian(state[24..], completed.Number);
+                if (!partial)
+                    BinaryPrimitives.WriteInt64LittleEndian(state[24..], writer.Number);
+                written.CopyTo(state[32..]);
                 gate.Position = 24;
                 gate.Write(state[24..]);
             }
-            return new(file, Convert.ToHexString(digest.Hash!));
+            return new(file, Convert.ToHexString(written));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FormatException)
         {

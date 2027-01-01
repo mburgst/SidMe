@@ -54,11 +54,21 @@ internal sealed class HvscSearch(string root, string songLengthsPath, string? st
     // successful, still-current Load clears the request under this lock.
     internal bool RebuildPending { get { lock (_gate) return rebuild; } }
 
+    private bool _checkPublished;
+
+    // D found no update. Check the shared slot once on the next search,
+    // off the UI thread, without interrupting H or a retry in progress.
+    internal void CheckPublishedIndex()
+    {
+        lock (_gate)
+            _checkPublished = !rebuild && _loading is { IsCompleted: true } && _index is not null;
+    }
+
     public int Count
     {
         get
         {
-            try { return _index?.Count ?? HvscDatabaseIndex.GetPathList(songLengthsPath).Count; }
+            try { return _index?.Count ?? HvscDatabaseIndex.GetPathList(songLengthsPath).DistinctCount; }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return 0; }
         }
     }
@@ -88,7 +98,7 @@ internal sealed class HvscSearch(string root, string songLengthsPath, string? st
             // while typing, or automatically rescan a disconnected drive.
             bool retry = sameTitles && _index is { Unavailable: > 0 and <= 32 }
                 && Environment.TickCount64 >= _nextRetry;
-            if (sameFiles && _loading is not null && (!_loading.IsCompleted || (_failure is null && !retry)))
+            if (sameFiles && _loading is not null && (!_loading.IsCompleted || (_failure is null && !retry && !_checkPublished)))
                 return _loading;
             if (retry)
                 _nextRetry = Environment.TickCount64 + 30_000;
@@ -115,12 +125,14 @@ internal sealed class HvscSearch(string root, string songLengthsPath, string? st
             Volatile.Write(ref _progress, 0);
             CancellationToken token = _cancel.Token;
             bool rescan = rebuild;
-            return _loading = Task.Run(() => Load(previous, lengthsPath, textPath, token, rescan, validate, retry, refreshStil, checkText));
+            bool checkPublished = _checkPublished;
+            _checkPublished = false;
+            return _loading = Task.Run(() => Load(previous, lengthsPath, textPath, token, rescan, validate, retry, refreshStil, checkText, checkPublished));
         }
     }
 
     private void Load(TuneIndex? previous, string lengths, string? text, CancellationToken token,
-        bool rescan, bool validate, bool retry, bool refreshStil, bool checkText)
+        bool rescan, bool validate, bool retry, bool refreshStil, bool checkText, bool checkPublished)
     {
         try
         {
@@ -129,11 +141,15 @@ internal sealed class HvscSearch(string root, string songLengthsPath, string? st
                 index = TuneIndex.Load(root, lengths, text, done => Volatile.Write(ref _progress, done), token, rebuild: rescan);
             else
             {
-                if (checkText && text is not null && previous.MatchesStil(text))
-                    refreshStil = false;
-                index = retry || (validate && previous.Unavailable is > 0 and <= 32)
-                    ? previous.RetryTitles(root, lengths, text, refreshStil, token)
-                    : refreshStil ? previous.RetryStil(root, lengths, text, token) : previous;
+                index = checkPublished ? previous.RefreshPublished(root, lengths, text, token) : previous;
+                if (ReferenceEquals(index, previous))
+                {
+                    if (checkText && text is not null && previous.MatchesStil(text))
+                        refreshStil = false;
+                    index = retry || (validate && previous.Unavailable is > 0 and <= 32)
+                        ? previous.RetryTitles(root, lengths, text, refreshStil, token)
+                        : refreshStil ? previous.RetryStil(root, lengths, text, token) : previous;
+                }
             }
             lock (_gate)
             {

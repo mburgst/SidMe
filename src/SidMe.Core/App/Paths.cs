@@ -103,12 +103,40 @@ internal static class Paths
     internal sealed class NameScan
     {
         private readonly Dictionary<string, Dictionary<string, bool>> _folders = new(StringComparer.Ordinal);
+        private readonly HashSet<string>? _wanted;
+
+        public NameScan() { }
+
+        // A case difference can also be in a parent component. Include
+        // each parent chain once, keeping the scan independent of the
+        // number of unrelated entries beside the files being merged.
+        internal NameScan(IEnumerable<string> paths)
+        {
+            _wanted = new(StringComparer.OrdinalIgnoreCase);
+            var parents = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string path in paths)
+            {
+                _wanted.Add(Path.GetFileName(path));
+                string? parent = Path.GetDirectoryName(path);
+                while (parent is not null && parents.Add(parent))
+                {
+                    _wanted.Add(Path.GetFileName(parent));
+                    parent = Path.GetDirectoryName(parent);
+                }
+            }
+        }
 
         // A refresh knows all the names it needs. Keep only those names in
         // the scan, including hidden files and ambiguous case variants.
         public static NameScan ForNames(string parent, IEnumerable<string> names)
         {
-            var wanted = new HashSet<string>(names, StringComparer.OrdinalIgnoreCase);
+            var scan = new NameScan();
+            scan._folders.Add(parent, Selected(parent, new(names, StringComparer.OrdinalIgnoreCase)));
+            return scan;
+        }
+
+        private static Dictionary<string, bool> Selected(string parent, HashSet<string> wanted)
+        {
             var unique = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
             var entries = new FileSystemEnumerable<string?>(parent,
                 (ref FileSystemEntry entry) => wanted.GetAlternateLookup<ReadOnlySpan<char>>()
@@ -117,21 +145,24 @@ internal static class Paths
             foreach (string? name in entries)
                 if (name is not null && !unique.TryAdd(name, true))
                     unique[name] = false;
-            var scan = new NameScan();
-            scan._folders.Add(parent, unique);
-            return scan;
+            return unique;
         }
 
         public bool IsUnique(string parent, string name)
         {
             if (!_folders.TryGetValue(parent, out var unique))
             {
-                unique = new(StringComparer.OrdinalIgnoreCase);
-                foreach (string entry in Directory.EnumerateFileSystemEntries(parent))
+                if (_wanted is not null)
+                    unique = Selected(parent, _wanted);
+                else
                 {
-                    string child = Path.GetFileName(entry);
-                    if (!unique.TryAdd(child, true))
-                        unique[child] = false;
+                    unique = new(StringComparer.OrdinalIgnoreCase);
+                    foreach (string entry in Directory.EnumerateFileSystemEntries(parent))
+                    {
+                        string child = Path.GetFileName(entry);
+                        if (!unique.TryAdd(child, true))
+                            unique[child] = false;
+                    }
                 }
                 _folders.Add(parent, unique);
             }
@@ -156,11 +187,12 @@ internal static class Paths
     }
 
     /// <summary>Share directory scans only within one read of a list.</summary>
-    internal static IEqualityComparer<string> ScannedFileNames()
+    internal static IEqualityComparer<string> ScannedFileNames(IEnumerable<string>? candidates = null)
     {
         NameScan? scan = null;
         return EqualityComparer<string>.Create(
-            (a, b) => a == b || (a is not null && b is not null && SameFile(a, b, scan ??= new())),
+            (a, b) => a == b || (a is not null && b is not null &&
+                SameFile(a, b, scan ??= candidates is null ? new() : new(candidates))),
             StringComparer.OrdinalIgnoreCase.GetHashCode);
     }
 

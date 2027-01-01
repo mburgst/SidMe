@@ -9,6 +9,7 @@
 #include <cstring>
 #include <mutex>
 #include <string>
+#include <string_view>
 
 namespace sidfp::detail
 {
@@ -20,6 +21,17 @@ namespace sidfp::detail
     // One hour of stereo 48 kHz int16 is about 660 MB of cache. Beyond that a
     // prerender is not a sensible thing to ask for.
     constexpr uint32_t MaxCacheRenderMs = 3600000;
+
+    // A render cancelled during its last chunk can finish the PCM and
+    // return 0 before it even takes the WAV path. Only a successful writer
+    // with that path has committed the file. A later cancel cannot undo it.
+    constexpr int cacheRenderResult(int result, bool rendered,
+                                    std::string_view requested, std::string_view written)
+    {
+        if (result == 0)
+            return rendered && requested == written ? 0 : 1;
+        return result;
+    }
 
     // 1.37 s of stereo 48 kHz audio. The render thread tops it up whenever
     // PcmChunkHeadroom is free, so about 1.2 s is buffered: enough to ride out

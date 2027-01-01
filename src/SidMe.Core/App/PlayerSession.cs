@@ -260,7 +260,7 @@ internal sealed partial class PlayerSession : IDisposable
             // of it leaves no tune and no render. Describe whichever is true.
             if (hadTune && !Player.HasTune)
             {
-                AbandonedExportNote();
+                AbandonedExportNote(deferCancellation: true);
                 ResetTransport();
                 DropSheet();
                 CurrentFile = null;
@@ -273,7 +273,7 @@ internal sealed partial class PlayerSession : IDisposable
             throw;
         }
 
-        string? abandoned = AbandonedExportNote();
+        string? abandoned = AbandonedExportNote(deferCancellation: automatic || !play);
         RenderChanged();
         Voices = new VoiceSet(Player.CurrentInfo.InstalledSids, 0);
         ResetTransport();
@@ -285,7 +285,6 @@ internal sealed partial class PlayerSession : IDisposable
         _lastAttempted = path;
         if (playlist is not null)
             _queue.SetPlaylist(playlist);
-        _historyPending = automatic;
         _queue.Loaded(path, goingBack, deferHistory: automatic);
         _firstSubtune = Math.Max(1, Player.CurrentInfo.CurrentSong);
 
@@ -301,11 +300,13 @@ internal sealed partial class PlayerSession : IDisposable
         Hvsc = HvscTuneMetadata.Load(path, Player.CurrentInfo, Config.HvscRootFolder, Player.LoadedData);
         Header = SidHeader.Parse(Player.LoadedData.Span);
         Routine = MusicRoutines.Default.Identify(Player.LoadedData.Span);
-        _recordOnPlay = !play;
+        // A failed automatic prefill is still looking for a playable song.
+        // Publish the choice only if a subtune or its PCM cache starts.
+        _recordOnPlay = !play || (automatic && _awaitingShortTrack);
         _lastDirectory = Path.GetDirectoryName(path) ?? _lastDirectory;
         // A passive reopen can map 0 or an obsolete subtune to the start
         // song. It must not publish that correction over another session.
-        string? saveWarning = play ? RecordSelection(path) : null;
+        string? saveWarning = _recordOnPlay ? null : RecordSelection(path);
         (TimeSpan targetLength, string? prerenderFailure) = TryStartPrerender();
 
         AudioCacheInfo cache = RenderBaseline ?? Player.CacheInfo;
@@ -344,11 +345,8 @@ internal sealed partial class PlayerSession : IDisposable
         Player.Play(out prefillFailed);
         _wasPlaying = true;
         _endHandled = false;
-        if (_historyPending && CurrentFile is string file)
-        {
+        if (_queue.HistoryPending && CurrentFile is string file)
             _queue.Heard(file);
-            _historyPending = false;
-        }
         if (!automatic)
             _failedFiles = null;
     }
@@ -677,6 +675,8 @@ internal sealed partial class PlayerSession : IDisposable
         // root. A refresh must not publish that spelling as a new selection.
         // Merely checking the version did not fulfil a pending manual scan.
         bool unchanged = sameCollection && !outcome.Installed;
+        if (unchanged)
+            _search?.CheckPublishedIndex();
         string? warning = UseHvscRoot(sameCollection ? Config.HvscRootFolder! : outcome.Root,
             rebuildSearch: unchanged && _rebuildSearch, keepSearch: unchanged);
         string status = outcome.Message;
@@ -794,8 +794,7 @@ internal sealed partial class PlayerSession : IDisposable
             {
                 CancelPendingFiles();
                 Player.SetCachePlayback(true);
-                StartPlayback();
-                return "Playing the complete PCM cache after a live prefill failure.";
+                return WithSaveWarning("Playing the complete PCM cache after a live prefill failure.", StartRequestedPlayback());
             }
             if (_returningToShortTrack)
             {
@@ -925,15 +924,20 @@ internal sealed partial class PlayerSession : IDisposable
             Player.SetSubtune(next);
             ResetTransport();
             RenderChanged();
-            NoteSubtune();
             Hvsc = Hvsc.WithSubtune(Player.CurrentInfo.CurrentSong);
             string? playFailure = TryPlay(automatic: true);
+            string? saveWarning = null;
+            if (!_recordOnPlay)
+                NoteSubtune();
+            else if (!_awaitingShortTrack && CurrentFile is string file)
+                saveWarning = RecordSelection(file);
             string? prerenderFailure = TryStartPrerender().Failure;
             return Compose(
                 ended,
                 $"Subtune {next} of {info.Songs}.",
                 playFailure is null ? null : $"It could not start: {playFailure}",
-                prerenderFailure is null ? null : $"PCM cache not started: {prerenderFailure}");
+                prerenderFailure is null ? null : $"PCM cache not started: {prerenderFailure}",
+                SaveNote(saveWarning));
         }
 
         return OpenNext(new PendingFiles(CurrentFile is string current ? _queue.CandidatesAfter(current) : [], ended));

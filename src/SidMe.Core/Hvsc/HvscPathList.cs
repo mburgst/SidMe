@@ -24,29 +24,25 @@ internal sealed class HvscPathList
     // Keep the catalogue's original ordinals for cache rows and offsets.
     // Only names occurring more than once (including case variants) need
     // extra state. Two differently spelled paths can have unrelated keys.
-    internal sealed class Collisions
+    internal sealed class Collisions(Dictionary<string, UInt128> keys)
     {
-        private readonly Dictionary<string, UInt128?> _keys = new(StringComparer.Ordinal);
+        private readonly HvscPathMap<UInt128> _keys = new(keys);
         public HashSet<string> Repeated { get; } = new(StringComparer.Ordinal);
         public HashSet<int> ExtraRows { get; } = [];
 
-        public void Add(string path, int row, UInt128? key)
+        public bool Allows(string path, string? matched, UInt128? actual = null)
         {
-            if (_keys.TryAdd(path, key))
-                return;
-            _keys[path] ??= key;
-            Repeated.Add(path);
-            ExtraRows.Add(row);
+            if (matched is null || matched == path)
+                return true;
+            UInt128? key = actual ?? (_keys.TryGetValue(path, out var declared) ? declared : null);
+            return !_keys.Conflicts(matched, key, static (other, expected) => other != expected);
         }
-
-        public bool Allows(string path, string? matched, UInt128? actual = null) =>
-            matched is null || matched == path || _keys.GetValueOrDefault(matched) is not { } other
-            || (actual ?? _keys.GetValueOrDefault(path)) == other;
     }
 
     internal Collisions? Names { get; init; }
 
     public int Count => _paths.Length;
+    public int DistinctCount => Count - (Names?.ExtraRows.Count ?? 0);
 
     public string this[int index] => _paths[index];
 

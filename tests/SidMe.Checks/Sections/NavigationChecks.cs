@@ -20,6 +20,15 @@ internal static class NavigationChecks
         public override int Next(int maxValue) => 0;
     }
 
+    // Keep D and the second spelling in the draw. Try the first spelling
+    // at a known step among missing files, then favour A on a fresh round.
+    private sealed class ReconnectDraw(int attempt, int boundary) : Random
+    {
+        private int _step;
+        public override int Next(int maxValue) =>
+            ++_step > boundary ? 0 : _step == attempt ? 1 : maxValue - 1;
+    }
+
     public static void Run(CheckRunner r, TestEnv env)
     {
         if (!r.Section("Playlist navigation", Needs.Player))
@@ -91,6 +100,37 @@ internal static class NavigationChecks
             return true;
         }, "withdraw only keys waiting on the old auto-advance, keep a later explicit restart");
 
+        r.Check("withdrawing a manual shuffle keeps the intent of queued Play and Toggle", () =>
+        {
+            var (root, tunes) = Fixtures.ShortTuneCollection(env.Scratch, "manual-media", ["A.sid", "C.sid"], 1, "0:05");
+            string[] gaps = [.. Enumerable.Range(1, 20).Select(i => Path.Combine(root, $"gone{i}.sid"))];
+            foreach (bool refresh in new[] { false, true })
+            foreach (var command in new[] { MediaCommand.Play, MediaCommand.Toggle })
+            {
+                using var session = new PlayerSession(new SidPlayer(env.Roms), new AppConfiguration
+                    { Volume = 0, HvscRootFolder = root, AutoAdvance = refresh, PlayOrder = PlayOrders.ShuffleFolder }, env.Roms)
+                    { Dice = new LastIndex() };
+                using var driver = new SessionDriver(session, new StatusLine());
+                Action<MediaCommand>? send = null;
+                driver.UseMediaKeys(press => { send = press; return null; });
+                session.PlayFromList([.. tunes, .. gaps], tunes[0]);
+                session.Pause();
+                session.StepFile(1);
+                if (!session.HasPendingFiles)
+                    return false;
+                send!(command);
+                driver.Run(() => refresh ? session.SetHvscRoot(root) : session.CyclePlayOrder());
+                driver.WatchPlayback();
+                if (driver.Status.Error is not null || session.HasPendingFiles || session.Player.IsPlaying || session.CurrentFile != tunes[0])
+                    return false;
+                send(command);
+                driver.WatchPlayback();
+                if (!session.Player.IsPlaying || session.CurrentFile != tunes[0])
+                    return false;
+            }
+            return true;
+        }, "Z and a collection refresh leave A paused, a new Play or Toggle may start it");
+
         r.Check("an unplayed spelling survives a failed draw and reconnect", () =>
         {
             string dir = Directory.CreateDirectory(Path.Combine(env.Scratch, "missed-spelling")).FullName;
@@ -120,6 +160,37 @@ internal static class NavigationChecks
             }
             return true;
         }, "try the retained path before repeating A, or keep the distinct second file on a sensitive volume");
+
+        r.Check("reconnect at the final attempt of a batch preserves the unplayed spelling", () =>
+        {
+            var (root, tunes) = Fixtures.ShortTuneCollection(env.Scratch, "batch-shuffle", ["A.sid", "D.sid"], 1, "0:05");
+            foreach (int attempt in new[] { 19, 20, 21, 39, 40, 41 })
+            {
+                int boundary = attempt >= 39 ? 40 : 20;
+                string b = Path.Combine(root, $"Song{attempt}.sid"), other = Path.ChangeExtension(b, ".SID");
+                string[] files = [.. tunes, b, other, .. Enumerable.Range(1, boundary + 1).Select(i => Path.Combine(root, $"gone{i}.sid"))];
+                using var s = new PlayerSession(new SidPlayer(env.Roms), new AppConfiguration
+                    { Volume = 0, HvscRootFolder = root, AutoAdvance = false, PlayOrder = PlayOrders.ShuffleFolder }, env.Roms)
+                    { Dice = new ReconnectDraw(attempt, boundary) };
+                s.PlayFromList(files, tunes[0]);
+                s.StepFile(1);
+                if (boundary == 40)
+                    s.Poll();
+                if (!s.HasPendingFiles || s.CurrentFile != tunes[0])
+                    return false;
+                File.WriteAllBytes(b, Fixtures.SilentPsid(1));
+                bool separate = !File.Exists(other);
+                if (separate)
+                    File.WriteAllBytes(other, Fixtures.SilentPsid(1));
+                s.PlayFromList(files, tunes[1]);
+                if (s.HasPendingFiles || s.CurrentFile != tunes[1] || s.Playlist.Contains(other) != separate)
+                    return false;
+                s.StepFile(1);
+                if (s.CurrentFile != (separate && attempt <= boundary ? other : b))
+                    return false;
+            }
+            return true;
+        }, "picking D at the break must not cause a repeat of A before Song");
 
         r.Check("a verified playlist position survives a second disconnect", () =>
         {

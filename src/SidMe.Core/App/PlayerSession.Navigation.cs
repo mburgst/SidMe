@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using SidMe.Config;
 using SidMe.Hvsc;
+using SidMe.Model;
 
 namespace SidMe.App;
 
@@ -20,11 +21,11 @@ internal sealed partial class PlayerSession
     private string? _failedAdvance;
     private bool _awaitingShortTrack;
     private bool _returningToShortTrack;
-    private bool _historyPending;
     // Keep only a signature for files that failed before their scheduled
     // end. Completing any subtune ends the streak. A changed SID or fresh
     // catalogue gets another chance without having to reload the player.
-    private Dictionary<string, (int Generation, byte[] Contents)>? _failedFiles;
+    private readonly record struct FailedFile(int Generation, byte[] Contents, string Md5, IReadOnlyList<TimeSpan?> Lengths);
+    private Dictionary<string, FailedFile>? _failedFiles;
 
     private string? NotePlaybackFailure(string? reason)
     {
@@ -33,14 +34,15 @@ internal sealed partial class PlayerSession
         // A loop may come back to its starting point. Only stop after
         // confirming the same failure with the same file and catalogue.
         byte[] contents = SHA256.HashData(Player.LoadedData.Span);
+        IReadOnlyList<TimeSpan?> lengths = Hvsc.SongLengths?.Lengths ?? [];
         _failedFiles ??= new(Paths.FileNames);
         if (_failedFiles.TryGetValue(file, out var previous) && previous.Generation == HvscGeneration &&
-            contents.AsSpan().SequenceEqual(previous.Contents))
+            contents.AsSpan().SequenceEqual(previous.Contents) && lengths.SequenceEqual(previous.Lengths))
         {
             Stop();
             return Compose(reason, "No playable tune found. Stopped.");
         }
-        _failedFiles[file] = (HvscGeneration, contents);
+        _failedFiles[file] = new(HvscGeneration, contents, Player.CurrentInfo.Md5, lengths);
         return null;
     }
 
@@ -50,7 +52,19 @@ internal sealed partial class PlayerSession
             return false;
         try
         {
-            return SHA256.HashData(SidPlayer.ReadSidFile(file)).AsSpan().SequenceEqual(failure.Contents);
+            byte[] data = SidPlayer.ReadSidFile(file);
+            if (!SHA256.HashData(data).AsSpan().SequenceEqual(failure.Contents))
+                return false;
+
+            // An external catalogue edit does not change HvscGeneration.
+            // Recheck this SID's indexed lengths, including later subtunes
+            // which may now finish before the failed live prefill.
+            var collection = HvscCollection.Resolve(file, Config.HvscRootFolder);
+            var current = collection.SongLengthsPath is string path
+                ? SongLengthDatabase.Lookup(path, file, SidTuneInfo.Empty with { Md5 = failure.Md5 }, data, out _,
+                    collection.LocalLengths ? collection.RelativePath : null)
+                : null;
+            return failure.Lengths.SequenceEqual(current?.Lengths ?? []);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
         {
@@ -149,6 +163,8 @@ internal sealed partial class PlayerSession
             {
                 if (attempts == AttemptsPerPoll)
                 {
+                    if (request.Playlist is null && !request.GoingBack)
+                        _queue.MissedDraw();
                     if (_pendingFiles?.Ended is not null)
                         CancelPendingFiles(reconsiderEnd: true);
                     else if (_pendingFiles is not null)

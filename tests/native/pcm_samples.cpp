@@ -59,7 +59,7 @@ int main()
     const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
     const fs::path file = "pcm-blocks-" + std::to_string(nonce) + ".wav";
     std::string error;
-    if (!sidfp::detail::writeWavFile(file.u8string(), samples, {48000, 2}, error))
+    if (sidfp::detail::writeWavFile(file.u8string(), samples, {48000, 2}, error) != sidfp::detail::WavResult::Success)
     {
         std::cerr << error << '\n';
         return 1;

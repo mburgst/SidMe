@@ -144,10 +144,25 @@ internal static class FolderDetails
     }
 
     private sealed record Metadata(string Folder, HvscCollection Collection, HvscPathMap<Row>? Lengths,
-        HvscPathMap<long>? Stil, Func<UInt128, bool>? ForeignStil, HashSet<string>? Selected, Candidate[] Absent, Sources? Sources)
+        HashSet<string>? Verify, HvscPathMap<long>? Stil, Func<UInt128, bool>? ForeignStil, HashSet<string>? Selected,
+        Candidate[] Absent, Sources? Sources)
     {
         private readonly (Stamp?, Stamp?, Stamp?) _documents = Documents(Collection, Sources);
         public int Batch { get; set; }
+        public bool Conflicts(string path, string key) =>
+            Lengths?.Conflicts(path, key, static (row, actual) => !row.Key.Equals(actual, StringComparison.OrdinalIgnoreCase)) == true;
+
+        public bool AllowsHeader(string file, string path, string? matched, string? key)
+        {
+            if (matched is null || matched == path || key is null || Collection.StilLengthsPath is null)
+                return true;
+            // Selection is case-insensitive, so all declarations for this
+            // name are already here. A renamed copy may point elsewhere.
+            if (Lengths is not null && path.Equals(file, StringComparison.OrdinalIgnoreCase))
+                return !Conflicts(matched, key);
+            return StilDatabase.AllowsHeader(path, matched, Collection.StilLengthsPath, key);
+        }
+
         public bool IsCurrent(int batch)
         {
             if (_documents != Documents(Collection, Sources) || (Collection.LocalLengths && Lengths is null)
@@ -276,7 +291,8 @@ internal static class FolderDetails
         {
             string path = data.Folder + Path.GetFileName(file);
             Row? listed = null;
-            if (data.Lengths is { } lengths && lengths.TryGetValue(path, out listed)
+            bool verify = data.Verify?.Contains(path) == true;
+            if (!verify && data.Lengths is { } lengths && lengths.TryGetValue(path, out listed)
                 && start <= listed.Lengths.Length)
                 length = listed.Lengths[start - 1];
 
@@ -289,7 +305,7 @@ internal static class FolderDetails
             // Check renamed copies in small collection folders. Outside a
             // collection only the current file needs a full content lookup.
             if (source.SongLengthsPath is string database &&
-                (current || (source.RelativePath is not null && (!source.LocalLengths || (checkCopies && listed is null)))))
+                (current || verify || (source.RelativePath is not null && (!source.LocalLengths || (checkCopies && listed is null)))))
             {
                 cancel.ThrowIfCancellationRequested();
                 try
@@ -300,11 +316,10 @@ internal static class FolderDetails
                     {
                         key = actual;
                         original = identity?.HvscPath;
-                        conflict = (listed is not null && SongLengthDatabase.IsMd5(listed.Key)
-                            && !listed.Key.Equals(actual, StringComparison.OrdinalIgnoreCase))
-                            || (source.LocalLengths && original is not null && !original.Equals(path, StringComparison.OrdinalIgnoreCase));
-                        if (identity is not null || conflict || (current && listed is not null && !SongLengthDatabase.IsMd5(listed.Key)))
-                            length = identity?.GetLengthForSubtune(start);
+                        conflict = source.LocalLengths && original != path
+                            && ((original is not null && !original.Equals(path, StringComparison.OrdinalIgnoreCase))
+                                || data.Conflicts(path, actual));
+                        length = identity?.GetLengthForSubtune(start);
                     }
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
@@ -315,7 +330,7 @@ internal static class FolderDetails
                 // A missing or malformed local declaration cannot identify
                 // a foreign STIL entry. Only these exceptions need file I/O.
                 if (source.LocalLengths && source.StilLengthsPath is string other && other != source.SongLengthsPath
-                    && (key is null || !SongLengthDatabase.IsMd5(key)))
+                    && key is null)
                 {
                     cancel.ThrowIfCancellationRequested();
                     key = SongLengthDatabase.TryComputeFullFileMd5(file, null);
@@ -325,7 +340,7 @@ internal static class FolderDetails
                         CultureInfo.InvariantCulture, out var hash) && hasText(hash);
                 else if (source.StilLengthsPath is string paired && paired != source.SongLengthsPath)
                 {
-                    if (key is not null && SongLengthDatabase.IsMd5(key))
+                    if (key is not null)
                     {
                         cancel.ThrowIfCancellationRequested();
                         try
@@ -342,10 +357,10 @@ internal static class FolderDetails
                     try
                     {
                         stil = source.LocalStil && !conflict && entries.TryGetValue(path, out _, out string? headerPath)
-                            && StilDatabase.AllowsHeader(path, headerPath, source.StilLengthsPath, key);
+                            && data.AllowsHeader(path, path, headerPath, key);
                         if (!stil && source.StilLengthsPath == source.SongLengthsPath && original is not null)
                             stil = entries.TryGetValue(original, out _, out string? alias)
-                                && StilDatabase.AllowsHeader(original, alias, source.StilLengthsPath, key);
+                                && data.AllowsHeader(path, original, alias, key);
                     }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
                 }
@@ -365,6 +380,7 @@ internal static class FolderDetails
         string relative = collection.RelativePath ?? string.Empty;
         string folder = relative[..(relative.LastIndexOf('/') + 1)];
         HvscPathMap<Row>? lengths = null;
+        HashSet<string>? verify = null;
         HashSet<string>? selected = null;
         Func<UInt128, bool>? foreign = null;
         HvscPathMap<long>? stil = null;
@@ -378,8 +394,22 @@ internal static class FolderDetails
                 {
                     cancel.ThrowIfCancellationRequested();
                     int separator = line.IndexOf('=');
-                    if (separator >= 0)
-                        entries.TryAdd(path, new Row(line[..separator].Trim(), [.. SongLengthDatabase.ParseLengthList(line[(separator + 1)..].Trim())]));
+                    string key = separator < 0 ? string.Empty : line[..separator].Trim();
+                    // Invalid declarations cannot supply even a passive
+                    // row's duration. Verify these and conflicting copies
+                    // by file, retaining valid aliases for the STIL check.
+                    if (!SongLengthDatabase.IsMd5(key))
+                    {
+                        (verify ??= new(StringComparer.OrdinalIgnoreCase)).Add(path);
+                        continue;
+                    }
+                    if (entries.TryGetValue(path, out var first))
+                    {
+                        if (!first.Key.Equals(key, StringComparison.OrdinalIgnoreCase))
+                            (verify ??= new(StringComparer.OrdinalIgnoreCase)).Add(path);
+                        continue;
+                    }
+                    entries.Add(path, new Row(key, [.. SongLengthDatabase.ParseLengthList(line[(separator + 1)..].Trim())]));
                 }
                 lengths = new HvscPathMap<Row>(entries);
             }
@@ -395,7 +425,7 @@ internal static class FolderDetails
             {
                 if (!headers.TryGetValue(stilPath, out stil))
                     stil = headers[stilPath] = HvscDatabaseIndex.GetStilHeaders(stilPath, cancel);
-                if (!directLookup && collection.StilLengthsPath is string paired && paired != collection.SongLengthsPath
+                if (!directLookup && !collection.LocalStil && collection.StilLengthsPath is string paired
                     && !matches.TryGetValue((paired, stilPath), out foreign))
                     foreign = matches[(paired, stilPath)] = HvscDatabaseIndex.StilIdentities(paired, stil, cancel);
             }
@@ -404,6 +434,6 @@ internal static class FolderDetails
                 // No STIL indicators for this folder.
             }
         }
-        return new Metadata(folder, collection, lengths, stil, foreign, selected, absent, sources);
+        return new Metadata(folder, collection, lengths, verify, stil, foreign, selected, absent, sources);
     }
 }

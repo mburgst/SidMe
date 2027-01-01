@@ -227,8 +227,9 @@ internal static class HvscChecks
             byte[] sid = File.ReadAllBytes(bad);
             sid[14] = sid[15] = 255;
             File.WriteAllBytes(bad, sid);
+            static string Key(string file) => Convert.ToHexString(System.Security.Cryptography.MD5.HashData(File.ReadAllBytes(file)));
             File.WriteAllText(Path.Combine(docs, "Songlengths.md5"),
-                "[Database]\n; /A/Demo.sid\na=0:03 0:04\n; /B/Demo.sid\nb=0:16 0:30\n; /C/Demo.sid\nc=0:01\n");
+                $"[Database]\n; /A/Demo.sid\n{Key(a)}=0:03 0:04\n; /B/Demo.sid\n{Key(b)}=0:16 0:30\n; /C/Demo.sid\n{Key(c)}=0:01\n");
             File.WriteAllText(Path.Combine(docs, "STIL.txt"), "/A/Demo.sid\nCOMMENT: entry\n");
             TuneDetails[] Read(params string[] files) =>
                 [.. FolderDetails.Read(files, mainRoot, default).SelectMany(batch => batch)];

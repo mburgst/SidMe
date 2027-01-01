@@ -65,7 +65,7 @@ namespace sidfp::detail
         }
     }
 
-    bool writeWavFile(
+    WavResult writeWavFile(
         const std::string& path,
         const PcmSamples& samples,
         const AudioFormat& format,
@@ -73,13 +73,13 @@ namespace sidfp::detail
         const std::atomic<bool>* cancel)
     {
         if (path.empty())
-            return true;
+            return WavResult::Success;
 
         const uint64_t dataBytes64 = static_cast<uint64_t>(samples.size()) * sizeof(int16_t);
         if (dataBytes64 > 0xffffffffull - 44ull)
         {
             error = "WAV export would exceed classic RIFF/WAV 4 GB size limit.";
-            return false;
+            return WavResult::Failed;
         }
 
         // The managed side marshals this as UTF-8, but a narrow std::ofstream goes
@@ -99,7 +99,7 @@ namespace sidfp::detail
         if (!stream)
         {
             error = "Could not create WAV cache file: " + path;
-            return false;
+            return WavResult::Failed;
         }
 
         const uint32_t dataBytes = static_cast<uint32_t>(dataBytes64);
@@ -133,7 +133,7 @@ namespace sidfp::detail
             {
                 discard(stream, partial);
                 error = "WAV export cancelled.";
-                return false;
+                return WavResult::Cancelled;
             }
 
             const auto run = samples.read(offset, samples.size() - offset);
@@ -150,7 +150,7 @@ namespace sidfp::detail
         {
             discard(stream, partial);
             error = "Failed while writing WAV cache file: " + path;
-            return false;
+            return WavResult::Failed;
         }
 
         stream.close();
@@ -158,7 +158,7 @@ namespace sidfp::detail
         {
             discard(stream, partial);
             error = "Failed while closing WAV cache file: " + path;
-            return false;
+            return WavResult::Failed;
         }
 
         // A cancel during the final write, flush or close still wins. Once
@@ -167,7 +167,7 @@ namespace sidfp::detail
         {
             discard(stream, partial);
             error = "WAV export cancelled.";
-            return false;
+            return WavResult::Cancelled;
         }
 
         // Replaces an existing file: libstdc++ uses MoveFileExW with
@@ -188,7 +188,7 @@ namespace sidfp::detail
             {
                 discard(stream, partial);
                 error = "WAV export cancelled.";
-                return false;
+                return WavResult::Cancelled;
             }
             std::filesystem::rename(partial, target, renamed);
         }
@@ -197,9 +197,9 @@ namespace sidfp::detail
         {
             discard(stream, partial);
             error = "Could not replace WAV file " + path + ": " + renamed.message();
-            return false;
+            return WavResult::Failed;
         }
 
-        return true;
+        return WavResult::Success;
     }
 }

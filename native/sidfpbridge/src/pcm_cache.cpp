@@ -586,7 +586,7 @@ namespace sidfp::detail
             // and clear() join this thread before they touch it. The device
             // callback only reads it, under mutex_.
             written = job.wavPath;
-            return writeWavFile(written, samples_, format_, error, &cancel_) ? 0 : -96;
+            return static_cast<int>(writeWavFile(written, samples_, format_, error, &cancel_));
         });
     }
 
@@ -729,10 +729,7 @@ namespace sidfp::detail
             wavPath = wavPath_;
         }
 
-        if (!writeWavFile(wavPath, samples_, format_, error, &cancel_))
-            return -96;
-
-        return 0;
+        return static_cast<int>(writeWavFile(wavPath, samples_, format_, error, &cancel_));
     }
 
     void PcmCache::publish(int result, const char* error, const CacheRenderJob& job, std::string wavPath)
@@ -759,28 +756,22 @@ namespace sidfp::detail
             }
 
             const bool exporting = !wavPath_.empty();
-            // Success first: a cancel that arrived after the file had been renamed
-            // into place cannot undo it, and reporting it cancelled would hide a
-            // file that was replaced. A file not written is not named. A render stopped
-            // by a cancel returns 0 too, so 0 alone is not success.
-            if (rendered && result == 0)
+            // Use the live destination, including a K attached after start().
+            result = cacheRenderResult(result, rendered, wavPath_, wavPath);
+            if (result == 0)
             {
                 std::memset(error_, 0, sizeof(error_));
-                lastResult_.store(0, std::memory_order_release);
                 wavPath_ = std::move(wavPath);
-            }
-            else if (cancel_.load(std::memory_order_acquire) || result == 0)
-            {
-                copyText(error_, rendered ? "WAV export cancelled." : "Cache render cancelled.");
-                lastResult_.store(1, std::memory_order_release);
-                wavPath_.clear();
             }
             else
             {
-                copyText(error_, error != nullptr && *error != '\0' ? error : "PCM cache render failed.");
-                lastResult_.store(result, std::memory_order_release);
+                if (result > 0)
+                    copyText(error_, rendered ? "WAV export cancelled." : "Cache render cancelled.");
+                else
+                    copyText(error_, error != nullptr && *error != '\0' ? error : "PCM cache render failed.");
                 wavPath_.clear();
             }
+            lastResult_.store(result, std::memory_order_release);
             // A load may take long enough to finish the write between the
             // session's last observation and clear(). Only this worker knows
             // which side of the final rename won. Memory renders leave it alone.

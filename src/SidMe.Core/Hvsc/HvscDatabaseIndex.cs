@@ -447,11 +447,25 @@ internal static class HvscDatabaseIndex
         HvscPathList.Collisions? names = null;
         if (repeated is not null)
         {
-            names = new();
             var declared = keys ?? NamedKeys(bytes, paths.Count, cancel);
+            var keyed = new Dictionary<string, UInt128>(StringComparer.Ordinal);
+            var exact = new HashSet<string>(StringComparer.Ordinal);
+            List<int> extra = [];
             for (int i = 0; i < paths.Count; i++)
-                if (repeated.Contains(paths[i]))
-                    names.Add(paths[i], i, Array.BinarySearch(missing, i) < 0 ? declared[i] : null);
+            {
+                if (!repeated.Contains(paths[i]))
+                    continue;
+                if (!exact.Add(paths[i]))
+                    extra.Add(i);
+                if (Array.BinarySearch(missing, i) < 0)
+                    keyed.TryAdd(paths[i], declared[i]);
+            }
+            names = new(keyed);
+            foreach (int i in extra)
+            {
+                names.Repeated.Add(paths[i]);
+                names.ExtraRows.Add(i);
+            }
         }
         return new HvscPathList([.. paths])
         {

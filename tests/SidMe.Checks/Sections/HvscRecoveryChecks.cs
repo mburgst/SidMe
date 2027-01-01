@@ -184,6 +184,87 @@ internal static class HvscRecoveryChecks
             return true;
         });
 
+        foreach (string change in new[] { "catalogue", "collection", "install", "external" })
+        r.Check($"a later {change} survives an earlier publication between reading and saving", () =>
+        {
+            var (root, files) = Fixtures.ShortTuneCollection(fixture, "write-order-" + change,
+                ["A.sid"], 1, "0:11", _ => Tune("Alpha"));
+            string cache = Path.Combine(root, "overlap.bin");
+            string db = Lengths(root);
+            _ = TuneIndex.Load(root, db, null, null, default, cache);
+            byte[] baseline = File.ReadAllBytes(cache);
+            File.WriteAllBytes(files[0], Tune("Bravo"));
+            using var ready = new ManualResetEventSlim();
+            using var finish = new ManualResetEventSlim();
+            var older = Task.Run(() => TuneIndex.Load(root, db, null, done =>
+            {
+                if (done != 1) return;
+                ready.Set();
+                if (!finish.Wait(TimeSpan.FromSeconds(30)))
+                    throw new TimeoutException();
+            }, default, cache, rebuild: true));
+            void PublishFirst()
+            {
+                finish.Set();
+                older.GetAwaiter().GetResult();
+                // Simulate an unrelated replacement after the earlier
+                // writer has released the lock. Its receipt no longer fits.
+                if (change == "external")
+                {
+                    byte[] external = (byte[])baseline.Clone();
+                    external[^1] ^= 1;
+                    File.WriteAllBytes(cache, external);
+                }
+            }
+            try
+            {
+                if (!ready.Wait(TimeSpan.FromSeconds(30)))
+                    return false;
+                var (target, tunes) = change == "collection"
+                    ? Fixtures.ShortTuneCollection(fixture, "write-other", ["A.sid"], 1, "0:33")
+                    : (root, files);
+                string lengths = Lengths(target);
+                File.WriteAllBytes(tunes[0], Tune("Chico"));
+                File.WriteAllText(lengths, Row(tunes[0], "A", "0:33"));
+                HvscDatabaseIndex.Invalidate();
+                if (change == "install")
+                {
+                    // Save looks up the first known tune after taking
+                    // the initial checkpoint, just before publication.
+                    const string path = "/MUSICIANS/T/A.sid";
+                    var comparer = EqualityComparer<string>.Create((a, b) =>
+                    {
+                        PublishFirst();
+                        return a == b;
+                    }, StringComparer.Ordinal.GetHashCode);
+                    TuneIndex.Save(target, lengths, new Dictionary<string, FoundTune>(comparer)
+                    {
+                        [path] = TuneIndex.ParseTune(path, File.ReadAllBytes(tunes[0]))
+                    }, cache);
+                }
+                else
+                    _ = TuneIndex.Load(target, lengths, null, done =>
+                    {
+                        if (done == 1) PublishFirst();
+                    }, default, cache, rebuild: true);
+                if (!finish.IsSet || older.Result.Find("title:bravo", 1).Total != 1)
+                    return false;
+                if (change == "external")
+                {
+                    baseline[^1] ^= 1;
+                    return baseline.SequenceEqual(File.ReadAllBytes(cache));
+                }
+                File.Move(tunes[0], tunes[0] + ".offline");
+                var reader = TuneIndex.Load(target, lengths, null, null, default, cache);
+                return reader.Unavailable == 0 && reader.Find("title:chico", 1).Total == 1;
+            }
+            finally
+            {
+                finish.Set();
+                older.GetAwaiter().GetResult();
+            }
+        });
+
         r.Check("a delayed retry cannot roll back a newer scan in the same profile", () =>
         {
             foreach (bool lateStil in new[] { false, true })

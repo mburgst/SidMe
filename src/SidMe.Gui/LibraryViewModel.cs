@@ -289,8 +289,10 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
     // omitted names in a second pass, sharing case checks across the batch.
     internal static LibraryEntry[]? MergedPlaylist(IReadOnlyList<LibraryEntry> rows, IReadOnlyList<string> files)
     {
+        if (files.Count > rows.Count)
+            return null;
         var kept = new LibraryEntry[files.Count];
-        var omitted = new HashSet<string>(Paths.ScannedFileNames());
+        var omitted = new List<string>(rows.Count - files.Count);
         int next = 0;
         foreach (LibraryEntry entry in rows)
         {
@@ -301,8 +303,18 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
         }
         if (next != files.Count)
             return null;
-        omitted.ExceptWith(files);
-        return omitted.Count == 0 ? kept : null;
+        // A single missing row needs no name table. SameFile checks
+        // just its spelling directly in the directory buffer.
+        if (omitted.Count == 1)
+        {
+            foreach (string file in files)
+                if (Paths.SameFile(file, omitted[0]))
+                    return kept;
+            return null;
+        }
+        var unmatched = new HashSet<string>(omitted, Paths.ScannedFileNames(omitted));
+        unmatched.ExceptWith(files);
+        return unmatched.Count == 0 ? kept : null;
     }
 
     private const string PlaylistName = "Playlist";

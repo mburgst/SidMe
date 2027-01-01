@@ -670,6 +670,40 @@ internal static class LibraryChecks
             return true;
         });
 
+        r.Check("a playlist merge keeps only relevant names even beside thousands of unrelated files", () =>
+        {
+            string root = Directory.CreateDirectory(Path.Combine(env.Scratch, "sparse-merge")).FullName;
+            string first = Directory.CreateDirectory(Path.Combine(root, "First")).FullName;
+            string second = Directory.CreateDirectory(Path.Combine(root, "Second")).FullName;
+            string one = Path.Combine(first, ".One.sid"), two = Path.Combine(second, "Two.sid");
+            string alias = Path.Combine(first, ".one.SID"), parent = Path.Combine(root, "second", "Two.sid");
+            File.WriteAllBytes(one, []);
+            File.WriteAllBytes(two, []);
+            for (int i = 0; i < 1024; i++)
+                File.WriteAllBytes(Path.Combine(first, $"unrelated-{i}.txt"), []);
+            bool same = File.Exists(alias), sameParent = File.Exists(parent);
+            if (!same)
+                File.WriteAllBytes(alias, []);
+            if (!sameParent)
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(parent)!);
+                File.WriteAllBytes(parent, []);
+            }
+            static LibraryEntry Entry(string file) => new(Path.GetFileName(file), file, false);
+            LibraryEntry[] rows = [Entry(one), Entry(alias), Entry(two), Entry(parent)];
+            string[] files = [one, two];
+            _ = LibraryViewModel.MergedPlaylist(rows, files);
+            long start = GC.GetAllocatedBytesForCurrentThread();
+            var kept = LibraryViewModel.MergedPlaylist(rows, files);
+            long bytes = GC.GetAllocatedBytesForCurrentThread() - start;
+            Console.WriteLine($"          two pairs, 1024 neighbours: {bytes:N0} bytes");
+            return bytes < 64 * 1024 && (same && sameParent
+                ? kept is not null && kept.SequenceEqual([rows[0], rows[2]]) : kept is null)
+                && (LibraryViewModel.MergedPlaylist([rows[0], rows[1]], [one]) is not null) == same
+                && (LibraryViewModel.MergedPlaylist([rows[2], rows[3]], [two]) is not null) == sameParent
+                && LibraryViewModel.MergedPlaylist(rows, [two, one]) is null;
+        });
+
         r.Check("rechecking a differently cased playlist scans each folder once and respects distinct names", () =>
         {
             long Cost(int count)

@@ -6,7 +6,7 @@ using SidMe.Model;
 namespace SidMe.Checks.Sections;
 
 /// <summary>Source selection and agreement between the player, folder and title index.</summary>
-internal static class HvscDocumentChecks
+internal static partial class HvscDocumentChecks
 {
     private static string Lengths(string root) => Path.Combine(root, "DOCUMENTS", "Songlengths.md5");
     private static string Stil(string root) => Path.Combine(root, "DOCUMENTS", "STIL.txt");
@@ -17,6 +17,8 @@ internal static class HvscDocumentChecks
 
     public static void Run(CheckRunner r, string fixture)
     {
+        RunIdentities(r, fixture);
+
         r.Check("a foreign length lookup cannot redirect a local STIL entry", () =>
         {
             var (root, files) = Fixtures.ShortTuneCollection(fixture, "local-text", ["A.sid", "B.sid"], 1, "0:11");

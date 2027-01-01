@@ -172,5 +172,15 @@ public static class SongLengthDatabase
     }
 
     /// <summary>True for a 32-character hex string, the shape of an HVSC song-length key.</summary>
-    internal static bool IsMd5(string value) => value.Length == 32 && value.All(char.IsAsciiHexDigit);
+    internal static bool IsMd5(string value)
+    {
+        if (value.Length != 32)
+            return false;
+        // Every folder row goes through here. Iterate the string directly
+        // so checking 32 characters needs no enumerator allocation.
+        foreach (char digit in value)
+            if (!char.IsAsciiHexDigit(digit))
+                return false;
+        return true;
+    }
 }

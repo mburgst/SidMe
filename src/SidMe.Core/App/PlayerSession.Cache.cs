@@ -18,7 +18,7 @@ internal sealed partial class PlayerSession
     /// <summary>The cache state the most recent render change left, when the command read it.</summary>
     public AudioCacheInfo? RenderBaseline { get; private set; }
     private bool _resizeAfterExport;
-    private (long Generation, AudioCacheInfo Cache)? _replacedRender;
+    private (long Generation, AudioCacheInfo Cache, string? Cancellation)? _replacedRender;
 
     // A command may replace a finished export before the next status refresh.
     // Keep that snapshot even when a failed rename cleared the destination.
@@ -26,12 +26,13 @@ internal sealed partial class PlayerSession
     private AudioCacheInfo BeforeCacheChange()
     {
         AudioCacheInfo cache = Player.CacheInfo;
-        _replacedRender = (RenderGeneration, cache);
+        _replacedRender = (RenderGeneration, cache, null);
         return cache;
     }
 
-    internal AudioCacheInfo? ReplacedRender(long generation) =>
-        generation != RenderGeneration && _replacedRender is { } old && old.Generation == generation ? old.Cache : null;
+    internal (AudioCacheInfo Cache, string? Cancellation)? ReplacedRender(long generation) =>
+        generation != RenderGeneration && _replacedRender is { } old && old.Generation == generation
+            ? (old.Cache, old.Cancellation) : null;
 
     private void RenderChanged(AudioCacheInfo? state = null)
     {
@@ -44,24 +45,26 @@ internal sealed partial class PlayerSession
     // a rejected SID or setting must leave its predecessor running.
     private void RememberExport()
     {
+        // A failed engine load can leave no tune. A later candidate in
+        // the same command must keep the previous tune's terminal result.
         if (HasTune)
             BeforeCacheChange();
-        else
-            _replacedRender = null;
     }
 
     // Called after the old worker has been joined. Hand success or failure
     // to the normal result watcher. Only a genuine cancel belongs in the
-    // command text, where it also explains which file was interrupted.
-    private string? AbandonedExportNote()
+    // command text. A rejected load has no such text, so the watcher
+    // must report that cancellation alongside the error or next pick.
+    private string? AbandonedExportNote(bool deferCancellation = false)
     {
         if (_replacedRender is not { Cache: { Rendering: true, WavPath.Length: > 0 } before } old)
             return null;
         AudioCacheInfo final = Player.LastExport(before.WavPath);
-        _replacedRender = (old.Generation, final);
-        return final.LastResult > 0
+        string? cancellation = final.LastResult > 0
             ? $"The WAV export to {Path.GetFileName(before.WavPath)} was cancelled."
             : null;
+        _replacedRender = (old.Generation, final, deferCancellation ? cancellation : null);
+        return deferCancellation ? null : cancellation;
     }
 
     /// <summary>How the WAV export that auto-advance waited for ended, or null.</summary>
@@ -326,7 +329,7 @@ internal sealed partial class PlayerSession
         AudioCacheInfo cache = Player.CacheInfo;
         bool finished = before.WavPath.Length > 0 && cache.LastResult <= 0;
         if (finished)
-            _replacedRender = (RenderGeneration, cache);
+            _replacedRender = (RenderGeneration, cache, null);
         if (_resizeAfterExport)
         {
             string note = finished ? "Rendering the new song length." : "WAV export cancelled. Rendering the new song length.";
@@ -346,7 +349,7 @@ internal sealed partial class PlayerSession
         if (held)
             SyncPlaybackState();
         if (cache.Complete)
-            return "PCM cache ready. The export has stopped.";
+            return before.WavPath.Length > 0 ? "PCM cache ready. WAV export cancelled." : "PCM cache ready.";
         if (held && cache.Position == cache.Total)
             return "PCM cache render cancelled at the end. Space renders the new mix and plays it from the start.";
         if (held)

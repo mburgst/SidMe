@@ -80,7 +80,7 @@ internal sealed class SessionDriver(PlayerSession session, StatusLine status) : 
         {
             if (input.Id <= _ignoreThrough)
                 continue;
-            // A disabled auto-advance has withdrawn the pending selection.
+            // A change of order, collection or auto-advance withdrew a selection.
             // Apply the same Play/Toggle rules it had when the key arrived.
             // A preceding step or explicit Stop changes that context.
             if (input.Id <= _withdrawnThrough && _commands.Count == 0)
@@ -179,11 +179,10 @@ internal sealed class SessionDriver(PlayerSession session, StatusLine status) : 
     /// <summary>Runs one command and shows its result, or its failure, as the status.</summary>
     public void Run(Func<string?> command, bool needsTune = false) => Execute(BeginCommand(), command, needsTune);
 
-    internal readonly record struct CommandStart(long Render, long Selection, long LastPress, bool Advancing = false);
+    internal readonly record struct CommandStart(long Render, long Selection, long LastPress, bool Selecting = false);
 
     public CommandStart BeginCommand() =>
-        new(session.RenderGeneration, session.SelectionGeneration, Volatile.Read(ref _nextId),
-            session.AutoAdvance && session.HasPendingFiles);
+        new(session.RenderGeneration, session.SelectionGeneration, Volatile.Read(ref _nextId), session.HasPendingFiles);
 
     private void Execute(CommandStart start, Func<string?> command, bool needsTune)
     {
@@ -208,22 +207,39 @@ internal sealed class SessionDriver(PlayerSession session, StatusLine status) : 
         // A key received during a slow load belongs to the new selection.
         if (start.Selection != session.SelectionGeneration)
             _ignoreThrough = Math.Max(_ignoreThrough, start.LastPress);
-        else if (start.Advancing && !session.AutoAdvance && !session.HasPendingFiles)
+        else if (start.Selecting && !session.HasPendingFiles)
             _withdrawnThrough = Math.Max(_withdrawnThrough, start.LastPress);
         _commandError = status.Error;
         // The command is already in the log. Preserve the final WAV result
         // without hiding a command failure or repeating an explicit cancel.
-        if (_renders.WatchingExport && session.ReplacedRender(_watchedGeneration) is { Rendering: false, LastResult: <= 0 } cache)
-        {
-            string? outcome = ObserveRender(cache, out Exception? failure);
-            if (status.Error is { } error && (failure?.Message ?? outcome) is string result)
-                status.Fail(new InvalidOperationException($"{error.Message} Meanwhile: {result}", error));
-            else if (failure is not null)
-                status.Fail(failure);
-            else if (outcome is not null)
-                status.Set(outcome);
-        }
+        string? outcome = ObservePrevious(null, out Exception? failure);
+        if (status.Error is { } error && (failure?.Message ?? outcome) is string result)
+            status.Fail(new InvalidOperationException($"{error.Message} Meanwhile: {result}", error));
+        else if (failure is not null)
+            status.Fail(failure);
+        else if (outcome is not null)
+            status.Set(outcome);
         Rebaseline(start.Render);
+    }
+
+    // A command or a later batch may have examined several files, lost
+    // the old tune and started another render before we get control back.
+    private string? ObservePrevious(AudioCacheInfo? previous, out Exception? failure)
+    {
+        failure = null;
+        if (!_renders.WatchingExport)
+            return null;
+        var replaced = session.ReplacedRender(_watchedGeneration);
+        if (previous is not { Rendering: false })
+        {
+            if (replaced is not { Cache.Rendering: false } old)
+                return null;
+            // Explicit cancellations are already in the command text.
+            if (old.Cache.LastResult > 0)
+                return old.Cancellation;
+            previous = old.Cache;
+        }
+        return ObserveRender(previous, out failure);
     }
 
     /// <summary>
@@ -249,11 +265,21 @@ internal sealed class SessionDriver(PlayerSession session, StatusLine status) : 
         long renderGeneration = session.RenderGeneration;
         try
         {
-            string? message = session.Poll(out AudioCacheInfo? previous);
-            previous ??= session.ReplacedRender(_watchedGeneration);
-            if (previous is not { Rendering: false } cache || !_renders.WatchingExport)
-                return message;
-            string? outcome = ObserveRender(cache, out Exception? failure);
+            string? message;
+            AudioCacheInfo? previous;
+            try
+            {
+                message = session.Poll(out previous);
+            }
+            catch (Exception ex)
+            {
+                // A drop can run out of candidates in a later batch.
+                string? note = ObservePrevious(null, out Exception? exportError);
+                if ((exportError?.Message ?? note) is string result)
+                    throw new InvalidOperationException($"{ex.Message} Meanwhile: {result}", ex);
+                throw;
+            }
+            string? outcome = ObservePrevious(previous, out Exception? failure);
             if (failure is not null)
             {
                 string text = $"WAV export failed: {failure.Message}";

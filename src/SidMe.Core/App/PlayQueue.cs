@@ -216,17 +216,22 @@ internal sealed class PlayQueue(AppConfiguration config)
         _lastDraw = null;
         _missed?.Remove(_alternateAnchor?.Entry ?? file);
 
-        if (!deferHistory)
+        if (deferHistory)
+            HistoryPending = true;
+        else
             Heard(file, goingBack);
     }
 
     // Automatic selections count towards the shuffled draw on load, but
     // only belong in the listener's history once live or PCM playback starts.
+    public bool HistoryPending { get; private set; }
+
     public void Heard(string file, bool goingBack = false)
     {
         file = Path.GetFullPath(file);
-        if (goingBack)
+        if (goingBack && !HistoryPending)
             _history.RemoveAt(_history.Count - 1);
+        HistoryPending = false;
         if (_history.Count > 0 && Paths.SameFile(_history[^1], file))
             return;
         _history.Add(file);
@@ -240,10 +245,13 @@ internal sealed class PlayQueue(AppConfiguration config)
     /// </summary>
     public IEnumerable<string?> Previous(string? current)
     {
-        while (_history.Count >= 2)
+        // A failed automatic start has not displaced the last heard tune.
+        // In that case the newest entry is already the first candidate.
+        int fromEnd = HistoryPending ? 1 : 2;
+        while (_history.Count >= fromEnd)
         {
-            string previous = _history[^2];
-            _history.RemoveAt(_history.Count - 2);
+            string previous = _history[^fromEnd];
+            _history.RemoveAt(_history.Count - fromEnd);
             yield return current is not null && Paths.SameFile(previous, current) ? null : previous;
         }
     }
@@ -354,10 +362,20 @@ internal sealed class PlayQueue(AppConfiguration config)
             yield return next;
             // Only reached when the caller needs another candidate.
             (attempted ??= new(Paths.FileNames)).Add(next);
-            if (_spellings is not null && _positions.TryGetValue(Path.GetFullPath(next), out int group) &&
-                _spellings.ContainsKey(group))
-                (_missed ??= new(StringComparer.Ordinal)).Add(next);
+            MissedDraw();
         }
+    }
+
+    // At a batch boundary a manual pick may replace the iterator before
+    // its next MoveNext. Remember that last failure while both names exist.
+    public void MissedDraw()
+    {
+        if (_lastDraw is not string next)
+            return;
+        _lastDraw = null;
+        if (_spellings is not null && _positions.TryGetValue(Path.GetFullPath(next), out int group) &&
+            _spellings.ContainsKey(group))
+            (_missed ??= new(StringComparer.Ordinal)).Add(next);
     }
 
     internal sealed class CatalogueReadException(IOException error) : IOException(error.Message, error);

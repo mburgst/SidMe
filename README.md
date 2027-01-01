@@ -302,27 +302,33 @@ every tune in the background, which can take some minutes. Until then file and
 folder names are searched. After a download there is nothing left to read.
 The first search with an index from before 1.5.9 checks it against the
 song length catalogue and can take as long as a new scan. SidMe reuses
-indexes from 1.5.9 through 1.5.13. If only a timestamp changes, SidMe checks
+indexes from 1.5.9 through 1.5.15. If only a timestamp changes, SidMe checks
 the contents before rebuilding catalogue or STIL data. A timestamp change
 alone preserves the indexed titles of temporarily offline files.
-The search reports unavailable files. For up to 32 missing or unreadable
-files it retries when you reopen the search, at most once every 30 seconds.
+The search counts a repeated path only once, including when its file is
+unavailable. For up to 32 missing or unreadable files it retries when you
+reopen the search, at most once every 30 seconds.
 To retry a larger set or rescan local edits, choose the current collection folder
 again with `H` or the folder picker. The next search rebuilds its index.
 Checking for updates with `D` keeps that request if the collection is current.
-Another player retrying a missing tune cannot displace the new index.
+If another player has completed a rescan of this catalogue, the next search
+after `D` can pick it up. When two rescans overlap, the later successful
+one takes precedence. A cancelled scan or a retry of a missing tune cannot
+replace a complete index for that catalogue.
+
 Switching or clearing the collection releases the previous search. A download
 that finishes later leaves your newer choice in place. If the new collection
 changes the song length, both A and B update after any WAV export finishes.
 If playback reaches the old end first, it continues into the longer version
 unless you pause, stop or select a different tune. A shorter version can
-reuse the beginning of a finished PCM cache. The search checks that STIL
-comments belong to the same catalogue as the song lengths.
+reuse the beginning of a finished PCM cache.
+
+The player, folder listing and search check the source of STIL comments.
+When the spelling differs only in case, a conflicting catalogue entry
+prevents the comment from being assigned to the wrong tune.
 Opening the search checks for replaced catalogues and STIL files.
 If you edited a file without changing its size or timestamp, choose
-the same collection again with `H` for a full refresh. Checking for updates
-with `D` keeps that request if the collection is already current. When
-two players rescan it, a cancelled scan cannot displace a completed one.
+the same collection again with `H` for a full refresh.
 
 Technical words ask about the file, alone or beside others:
 
@@ -391,6 +397,9 @@ folder or playlist round.
 Choosing another favourite in the same list keeps the current shuffle round,
 including when a drive returns and two entries now identify one file.
 If a tune fails to start, shuffle tries the remaining candidates before stopping.
+During that search, `PgUp` can still return to the last tune you heard.
+An automatic selection that fails to start live enters the history only
+if playback subsequently starts, for instance from its finished PCM cache.
 If all other playable tunes in a small HVSC are in the recent history,
 shuffle can play the least recently heard one again. Removing the collection
 while shuffling HVSC switches to folder order.
@@ -454,8 +463,10 @@ PCM render again leaves any attached WAV export running. A second request
 for a different WAV destination on that same job is rejected while the
 original file is being written. If writing fails, the finished PCM cache
 remains playable and its status also shows the WAV failure.
-Changing songs while a WAV is being written reports the final result of
-that export. Once the file has been replaced, the change cannot undo it.
+Changing songs reports the result of a running export even if the player
+has to skip an unreadable tune. Cancelling before the WAV replaces its
+destination leaves the previous file intact, even if the PCM cache has
+just finished. Once the file has been replaced, the change cannot undo it.
 
 WAV exports use the song length down to milliseconds, with whole sample
 frames and a maximum of one hour. The filename keeps up to 64 UTF-16 units
@@ -492,7 +503,7 @@ Do not redistribute Commodore ROMs unless you have the rights to do so.
 
 ## Building
 
-SidMe 1.5.15 uses bridge ABI 18. Rebuild the native bridge before the
+SidMe 1.5.16 uses bridge ABI 18. Rebuild the native bridge before the
 .NET projects. The audio diagnostics count live underruns, PCM underruns,
 callbacks waiting for a seek and normal PCM endings separately.
 The native build scripts run the PCM, live buffer and WAV checks via CTest.
