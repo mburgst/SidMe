@@ -22,7 +22,7 @@
     <Content Include="..\..\third-party\SharpCompress.txt" Link="licenses\SharpCompress.txt"
              CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <!-- D-Bus, for the media keys on Linux. The version Avalonia brings too. -->
-    <PackageReference Include="Tmds.DBus.Protocol" Version="0.94.1" />
+    <PackageReference Include="Tmds.DBus.Protocol" Version="0.95.2" />
   </ItemGroup>
 
   <ItemGroup>
