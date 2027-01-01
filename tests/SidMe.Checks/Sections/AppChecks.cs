@@ -2439,14 +2439,21 @@ internal static class AppChecks
         {
             (string root, string[] tunes) = Fixtures.ShortTuneCollection(env.Scratch, "seek-end", ["A.sid"], songs: 1, length: "0:03");
             using var session = new PlayerSession(new SidPlayer(env.Roms), new AppConfiguration { HvscRootFolder = root, AutoAdvance = false }, env.Roms);
-            session.LoadTune(tunes[0]);
+            // Start inside the rendered interval even on a slow machine.
+            // Once live playback has passed the cache, staying live is correct.
+            session.Reopen(tunes[0], 1);
             if (!Fixtures.WaitWhileRendering(session.Player, TimeSpan.FromSeconds(60)).Complete)
                 return false;
 
+            session.TogglePlay();
+            if (!session.Player.IsPlaying || session.Player.CacheInfo.PlayingFromCache)
+                return false;
             session.Seek(+1);
+            // Observe well before a restarted three-second song could finish.
             Thread.Sleep(300);
             Console.WriteLine($"          playing {session.Player.IsPlaying} at {session.Player.CurrentTime.TotalSeconds:0.00} s");
-            return !session.Player.IsPlaying && session.Player.CurrentTime >= TimeSpan.FromSeconds(2.9);
+            return !session.Player.IsPlaying && session.Player.CacheInfo.PlayingFromCache
+                && session.Player.CurrentTime == TimeSpan.FromSeconds(3);
         }, "stopped at the 3-second end, not playing again from 0:00");
 
         r.Check("a tune that crashes the emulated CPU partway through is reported, not shown as a pause", () =>
@@ -2456,8 +2463,9 @@ internal static class AppChecks
             string jam = Path.Combine(env.Scratch, "jam.sid");
             File.WriteAllBytes(jam, Fixtures.JamPsid());
             using var session = new PlayerSession(new SidPlayer(env.Roms), new AppConfiguration { HvscRootFolder = null }, env.Roms);
+            // LoadTune already records a successful start. As in the player,
+            // let Poll see the failure even if the device has drained by now.
             session.LoadTune(jam);
-            session.SyncPlaybackState();
 
             var clock = System.Diagnostics.Stopwatch.StartNew();
             while (clock.Elapsed < TimeSpan.FromSeconds(10))
