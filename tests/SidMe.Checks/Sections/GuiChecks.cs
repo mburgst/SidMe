@@ -91,34 +91,56 @@ internal static class GuiChecks
         {
             (PlayerViewModel player, MainWindow window) = Open(new StartRequest.PlayFile(tunes[0], 1));
             using PlayerSession session = player.Session;
+            bool At(string action, int expected, bool playing)
+            {
+                if (session.CurrentFile == tunes[expected] && player.IsPlaying == playing &&
+                    session.Player.IsPlaying == playing)
+                    return true;
+                Console.WriteLine($"          {action}: expected {Path.GetFileName(tunes[expected])} playing={playing}, " +
+                    $"got {session.CurrentFile} UI={player.IsPlaying} device={session.Player.IsPlaying} " +
+                    $"pending={session.HasPendingFiles}, status={player.Status}");
+                return false;
+            }
             try
             {
                 Action<MediaCommand>? send = null;
                 player.UseMediaKeys(press => { send = press; return null; });
-                foreach (PhysicalKey key in new[] { PhysicalKey.S, PhysicalKey.Space })
+                foreach (Key key in new[] { Key.S, Key.Space })
                 {
                     player.Play(tunes[0]);
+                    if (!At($"before Next then {key}", 0, true))
+                        return false;
                     send!(MediaCommand.Next);
-                    Press(window, key);
+                    // Headless KeyPressQwerty pumps the dispatcher. A due 100 ms
+                    // playback tick could consume Next *before* the shortcut.
+                    // Raise the real routed event synchronously, then tick below.
+                    var down = new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = key };
+                    window.RaiseEvent(down);
+                    if (!down.Handled)
+                        throw new InvalidOperationException($"Window did not handle {key} after media Next.");
+                    if (!At($"Next then {key}, before tick", 0, false))
+                        return false;
                     player.Tick();
-                    if (session.CurrentFile != tunes[0] || player.IsPlaying)
+                    if (!At($"Next then {key}, after tick", 0, false))
                         return false;
                     send(MediaCommand.Next);
                     player.Tick();
-                    if (session.CurrentFile != tunes[1] || !player.IsPlaying)
+                    if (!At($"{key} then Next", 1, true))
                         return false;
                 }
                 foreach (MediaCommand command in new[] { MediaCommand.Next, MediaCommand.Pause, MediaCommand.Stop })
                 {
                     send!(command);
                     window.OpenDropped([tunes[0], tunes[1]]);
+                    if (!At($"{command} then drop, before tick", 0, true))
+                        return false;
                     player.Tick();
-                    if (session.CurrentFile != tunes[0] || !player.IsPlaying)
+                    if (!At($"{command} then drop, after tick", 0, true))
                         return false;
                     send(MediaCommand.Next);
                     player.VolumeDown();
                     player.Tick();
-                    if (session.CurrentFile != tunes[1] || !player.IsPlaying)
+                    if (!At($"Next then volume after {command} and drop", 1, true))
                         return false;
                 }
                 return true;

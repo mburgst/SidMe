@@ -350,47 +350,70 @@ internal static class PlaybackTransitionChecks
             string external = Path.Combine(env.Scratch, "delayed.sid");
             File.Copy(files[0], external);
             var oldEnd = TimeSpan.FromSeconds(6);
+            PlayerSession NewSession()
+            {
+                // Keep the persisted baseline, as at application startup.
+                // Saving a new collection must merge with the other player's selection.
+                var config = AppConfigStore.Load().Config;
+                config.Volume = 0;
+                config.AutoAdvance = false;
+                config.HvscRootFolder = shortRoot;
+                return new PlayerSession(new SidPlayer(env.Roms), config, env.Roms);
+            }
             foreach (string action in new[] { "finish", "cancel", "pause", "stop" })
             {
-                using var session = new PlayerSession(new SidPlayer(env.Roms),
-                    new AppConfiguration { Volume = 0, AutoAdvance = false, HvscRootFolder = shortRoot }, env.Roms);
+                using var session = NewSession();
+                var player = session.Player;
+                bool Fail(string step, string? message = null)
+                {
+                    var cache = player.CacheInfo;
+                    Console.WriteLine($"          delayed Play [{action}] {step}: {message} " +
+                        $"disk={AppConfigStore.Load().Config.LastSidFile}, recent={session.Library.Recent.FirstOrDefault()?.Path}, " +
+                        $"playing={player.IsPlaying}, requested={session.PlaybackRequested}, position={player.CurrentTime}, " +
+                        $"rendered={cache.Rendered}/{cache.Total}, rendering={cache.Rendering}, result={cache.LastResult}");
+                    return false;
+                }
                 void ChooseOther()
                 {
-                    using var other = new PlayerSession(new SidPlayer(env.Roms),
-                        new AppConfiguration { Volume = 0, AutoAdvance = false, HvscRootFolder = shortRoot }, env.Roms);
+                    using var other = NewSession();
                     other.Reopen(files[1], 1);
                     other.TogglePlay();
                     other.Stop();
                 }
                 bool Chosen(string path) => AppConfigStore.Load().Config.LastSidFile == path
                     && session.Library.Recent.FirstOrDefault()?.Path == path;
-                var player = session.Player;
                 session.Reopen(external, 1);
                 if (!WaitFor(() => player.CacheInfo.Complete) || player.CacheInfo.Total != oldEnd)
-                    return false;
+                    return Fail("initial 6 s render");
                 ChooseOther();
+                if (!Chosen(files[1])) return Fail("second session selects B");
                 session.Seek(oldEnd);
                 session.ToggleVoice(session.Voices.Voices.First());
                 player.StartCacheRender(oldEnd, Path.Combine(env.Scratch, $"delayed-{action}.wav"));
-                session.SetHvscRoot(longRoot);
-                if (!session.TogglePlay().Contains("Waiting", StringComparison.Ordinal) || !Chosen(files[1]))
-                    return false;
+                string changed = session.SetHvscRoot(longRoot);
+                if (!Chosen(files[1])) return Fail("collection change lost B", changed);
+                string firstPlay = session.TogglePlay();
+                if (!firstPlay.Contains("Waiting", StringComparison.Ordinal)) return Fail("first Play did not wait", firstPlay);
+                if (!Chosen(files[1])) return Fail("waiting Play replaced B", firstPlay);
                 if (action == "pause") session.Pause();
                 if (action == "stop") session.Stop();
                 if (action != "finish") session.CancelRender();
                 session.Poll();
                 if (action is "pause" or "stop")
                 {
-                    if (player.IsPlaying || !Chosen(files[1])) return false;
+                    if (player.IsPlaying) return Fail("withdrawn Play started");
+                    if (!Chosen(files[1])) return Fail("withdrawn Play replaced B");
                     continue;
                 }
-                if (!WaitFor(() => { session.Poll(); return player.CurrentTime > oldEnd; }) || !Chosen(external))
-                    return false;
+                if (!WaitFor(() => { session.Poll(); return player.CurrentTime > oldEnd; }))
+                    return Fail("no playback beyond 6 s");
+                if (!Chosen(external)) return Fail("deferred start did not select external SID");
                 session.Pause();
                 ChooseOther();
-                session.TogglePlay();
-                if (!player.IsPlaying || !Chosen(files[1]))
-                    return false;
+                if (!Chosen(files[1])) return Fail("second session reselects B");
+                string resumed = session.TogglePlay();
+                if (!player.IsPlaying) return Fail("resume failed", resumed);
+                if (!Chosen(files[1])) return Fail("resume replaced B", resumed);
             }
             return true;
         }, "record the first actual start after finish or X, respect a cancelled play request and a later choice on resume");
