@@ -99,13 +99,16 @@ internal static class HvscRecoveryChecks
                 TuneIndex.Load(root, db, null, progress, token, cache, scan);
             if (Load().Find("title:alpha", 1).Total != 1)
                 return false;
+            // ShortTuneCollection makes the bytes unique per file. Restore
+            // those exact bytes so the catalogue key and retry bit also match.
+            byte[] alpha = File.ReadAllBytes(files[0]);
             byte[] baseline = File.ReadAllBytes(cache);
             File.WriteAllBytes(files[0], Tune("Bravo"));
             var older = Load(true, done =>
             {
                 if (done == 1)
                 {
-                    File.WriteAllBytes(files[0], Tune("Alpha"));
+                    File.WriteAllBytes(files[0], alpha);
                     _ = Load(true);
                 }
             });
@@ -133,6 +136,7 @@ internal static class HvscRecoveryChecks
                 string db = Lengths(root), cache = Path.Combine(root, "overlap.bin");
                 TuneIndex Load() => TuneIndex.Load(root, db, null, null, default, cache);
                 _ = Load();
+                byte[] alpha = File.ReadAllBytes(files[0]);
                 File.WriteAllBytes(files[0], Tune("Bravo"));
                 byte[]? winner = null;
                 _ = TuneIndex.Load(root, db, null, done =>
@@ -141,9 +145,9 @@ internal static class HvscRecoveryChecks
                         return;
                     if (install)
                     {
-                        File.WriteAllBytes(files[0], Tune("Alpha"));
+                        File.WriteAllBytes(files[0], alpha);
                         TuneIndex.Save(root, db, new Dictionary<string, FoundTune>
-                            { [path] = TuneIndex.ParseTune(path, Tune("Alpha")) }, cache);
+                            { [path] = TuneIndex.ParseTune(path, alpha) }, cache);
                     }
                     else
                     {
