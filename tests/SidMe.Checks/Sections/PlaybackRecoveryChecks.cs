@@ -191,9 +191,15 @@ internal static class PlaybackRecoveryChecks
             var p = s.Player;
             s.Reopen(tunes[0], 1);
             WaitFor(() => !p.CacheInfo.Rendering);
-            // Clamp at the last sample, without rounding the prefix to ms.
-            s.Seek(1);
+            // Seeking beyond a failed render is refused. Play its last
+            // block to reach the exact sample without rounding to ms.
             var end = p.CacheInfo.Rendered;
+            s.Seek(end - TimeSpan.FromMilliseconds(100));
+            s.TogglePlay();
+            WaitFor(() => !p.IsPlaying);
+            s.Poll();
+            if (p.CurrentTime != end || !p.CacheInfo.PlayingFromCache)
+                return false;
             s.ToggleCompare(); // different chip, same clock and failure point
             WaitFor(() => !p.CompareInfo.Rendering);
             s.Poll();
