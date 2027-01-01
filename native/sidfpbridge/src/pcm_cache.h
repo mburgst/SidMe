@@ -74,6 +74,7 @@ namespace sidfp::detail
         void clear();
 
         void fillInfo(SidFpCacheInfo& target) const;
+        void lastExport(SidFpCacheInfo& target) const;
 
         bool hasSamples() const;
 
@@ -200,6 +201,8 @@ namespace sidfp::detail
         uint64_t targetSamples_ = 0;
         uint32_t targetMs_ = 0;
         std::string wavPath_;
+        void fillInfoLocked(SidFpCacheInfo& target) const;
+        SidFpCacheInfo lastExport_{};
         // Set once the worker has read wavPath_ to write it. Until then start()
         // may attach an export to the render that is running.
         bool wavPathTaken_ = false;

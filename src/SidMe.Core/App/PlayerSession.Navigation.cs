@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using SidMe.Config;
 using SidMe.Hvsc;
 
@@ -18,11 +19,46 @@ internal sealed partial class PlayerSession
     // or collection replaces the draw but must retain that reason to advance.
     private string? _failedAdvance;
     private bool _awaitingShortTrack;
-    // Files whose first subtune failed to start. Any playable subtune
-    // clears the set, so by the next file draw all their songs have failed.
-    private HashSet<string>? _failedStarts;
+    private bool _returningToShortTrack;
+    private bool _historyPending;
+    // Keep only a signature for files that failed before their scheduled
+    // end. Completing any subtune ends the streak. A changed SID or fresh
+    // catalogue gets another chance without having to reload the player.
+    private Dictionary<string, (int Generation, byte[] Contents)>? _failedFiles;
+
+    private string? NotePlaybackFailure(string? reason)
+    {
+        if (CurrentFile is not string file || Player.CurrentInfo.CurrentSong != _firstSubtune)
+            return null;
+        // A loop may come back to its starting point. Only stop after
+        // confirming the same failure with the same file and catalogue.
+        byte[] contents = SHA256.HashData(Player.LoadedData.Span);
+        _failedFiles ??= new(Paths.FileNames);
+        if (_failedFiles.TryGetValue(file, out var previous) && previous.Generation == HvscGeneration &&
+            contents.AsSpan().SequenceEqual(previous.Contents))
+        {
+            Stop();
+            return Compose(reason, "No playable tune found. Stopped.");
+        }
+        _failedFiles[file] = (HvscGeneration, contents);
+        return null;
+    }
+
+    private bool StillFailed(string file)
+    {
+        if (_failedFiles is null || !_failedFiles.TryGetValue(file, out var failure) || failure.Generation != HvscGeneration)
+            return false;
+        try
+        {
+            return SHA256.HashData(SidPlayer.ReadSidFile(file)).AsSpan().SequenceEqual(failure.Contents);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            return true;
+        }
+    }
     private bool RecheckingEnd => _recheckEnd && AutoAdvance && (_failedAdvance is not null || CurrentSongLength is not null);
-    internal bool HasPendingFiles => _pendingFiles is not null || RecheckingEnd;
+    internal bool HasPendingFiles => _pendingFiles is not null || _awaitingShortTrack || RecheckingEnd;
     // Only a new transport request supersedes older media callbacks.
     // Refreshing a collection or changing the order just invalidates a draw.
     internal long SelectionGeneration { get; private set; }
@@ -73,6 +109,7 @@ internal sealed partial class PlayerSession
         _recheckEnd = false;
         _failedAdvance = null;
         _awaitingShortTrack = false;
+        _returningToShortTrack = false;
     }
 
     private void CancelPendingFiles(bool reconsiderEnd = false)
@@ -130,8 +167,7 @@ internal sealed partial class PlayerSession
                 // A fresh shuffle round may draw a failed file again before
                 // it reaches a playable one. Skip it within this same bounded
                 // draw, leaving manual selections and PgUp unrestricted.
-                if (request.Ended is not null && PlayOrders.IsShuffle(Config.PlayOrder)
-                    && _failedStarts?.Contains(file) == true)
+                if (request.Ended is not null && PlayOrders.IsShuffle(Config.PlayOrder) && StillFailed(file))
                     continue;
                 LoadOutcome loaded;
                 try
@@ -172,7 +208,7 @@ internal sealed partial class PlayerSession
             if (request.Ended is null)
                 return Compose(SkippedNote(request.Skipped), "There is no other tune to shuffle to.");
 
-            bool failedStarts = _failedStarts is not null && PlayOrders.IsShuffle(Config.PlayOrder);
+            bool failedStarts = _failedFiles is not null && PlayOrders.IsShuffle(Config.PlayOrder);
             if (HasTune)
                 Stop();
             if (failedStarts)

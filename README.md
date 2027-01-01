@@ -320,7 +320,9 @@ reuse the beginning of a finished PCM cache. The search checks that STIL
 comments belong to the same catalogue as the song lengths.
 Opening the search checks for replaced catalogues and STIL files.
 If you edited a file without changing its size or timestamp, choose
-the same collection again with `H` for a full refresh.
+the same collection again with `H` for a full refresh. Checking for updates
+with `D` keeps that request if the collection is already current. When
+two players rescan it, a cancelled scan cannot displace a completed one.
 
 Technical words ask about the file, alone or beside others:
 
@@ -452,6 +454,8 @@ PCM render again leaves any attached WAV export running. A second request
 for a different WAV destination on that same job is rejected while the
 original file is being written. If writing fails, the finished PCM cache
 remains playable and its status also shows the WAV failure.
+Changing songs while a WAV is being written reports the final result of
+that export. Once the file has been replaced, the change cannot undo it.
 
 WAV exports use the song length down to milliseconds, with whole sample
 frames and a maximum of one hour. The filename keeps up to 64 UTF-16 units
@@ -488,7 +492,7 @@ Do not redistribute Commodore ROMs unless you have the rights to do so.
 
 ## Building
 
-SidMe 1.5.14 uses bridge ABI 17. Rebuild the native bridge before the
+SidMe 1.5.15 uses bridge ABI 18. Rebuild the native bridge before the
 .NET projects. The audio diagnostics count live underruns, PCM underruns,
 callbacks waiting for a seek and normal PCM endings separately.
 The native build scripts run the PCM, live buffer and WAV checks via CTest.

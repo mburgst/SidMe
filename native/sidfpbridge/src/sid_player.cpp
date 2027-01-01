@@ -533,6 +533,14 @@ namespace sidfp::detail
         return 0;
     }
 
+    int SidFpPlayer::getLastExport(SidFpCacheInfo* target)
+    {
+        if (target == nullptr)
+            return fail("SidFpCacheInfo target was null.", -82);
+        cache_.lastExport(*target);
+        return 0;
+    }
+
     int SidFpPlayer::seekCacheMs(uint32_t positionMs)
     {
         PcmCache* heard = heardCache();

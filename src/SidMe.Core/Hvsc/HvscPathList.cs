@@ -21,6 +21,31 @@ internal sealed class HvscPathList
     // cheaper than building a second index of every length and folder.
     internal UInt128[]? NamedKeys { get; init; }
 
+    // Keep the catalogue's original ordinals for cache rows and offsets.
+    // Only names occurring more than once (including case variants) need
+    // extra state. Two differently spelled paths can have unrelated keys.
+    internal sealed class Collisions
+    {
+        private readonly Dictionary<string, UInt128?> _keys = new(StringComparer.Ordinal);
+        public HashSet<string> Repeated { get; } = new(StringComparer.Ordinal);
+        public HashSet<int> ExtraRows { get; } = [];
+
+        public void Add(string path, int row, UInt128? key)
+        {
+            if (_keys.TryAdd(path, key))
+                return;
+            _keys[path] ??= key;
+            Repeated.Add(path);
+            ExtraRows.Add(row);
+        }
+
+        public bool Allows(string path, string? matched, UInt128? actual = null) =>
+            matched is null || matched == path || _keys.GetValueOrDefault(matched) is not { } other
+            || (actual ?? _keys.GetValueOrDefault(path)) == other;
+    }
+
+    internal Collisions? Names { get; init; }
+
     public int Count => _paths.Length;
 
     public string this[int index] => _paths[index];
@@ -39,8 +64,11 @@ internal sealed class HvscPathList
         var inPath = new List<string>();
         int total = 0;
 
-        foreach (string path in _paths)
+        for (int i = 0; i < _paths.Length; i++)
         {
+            if (Names?.ExtraRows.Contains(i) == true)
+                continue;
+            string path = _paths[i];
             ReadOnlySpan<char> whole = path;
             ReadOnlySpan<char> name = whole[(whole.LastIndexOf('/') + 1)..];
             bool matches = true;

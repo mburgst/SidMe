@@ -615,6 +615,7 @@ internal static class HvscChecks
             });
         }, "under 256 KiB for each warmed search, with correct counts and order even when searches overlap");
 
+        HvscDocumentChecks.Run(r, fixture);
         HvscRecoveryChecks.Run(r, fixture);
         try { Directory.Delete(fixture, recursive: true); } catch { /* best effort */ }
     }

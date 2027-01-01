@@ -359,9 +359,10 @@ internal static class HvscDatabaseIndex
 
     // Reuse the indexed comments and hashes for STIL joins. Walk in document
     // order, including duplicates. Never decode all the duration lines again.
-    internal static IEnumerable<(int Row, string Path, UInt128? Key)> Identities(string database, CancellationToken cancel)
+    internal static IEnumerable<(int Row, string Path, UInt128? Key)> Identities(string database, CancellationToken cancel,
+        HvscPathList? paths = null)
     {
-        HvscPathList paths = CurrentPaths(database, cancel);
+        paths ??= CurrentPaths(database, cancel);
         SongIndex index = ForPaths(database, paths, cancel);
         UInt128[] keys = ArrayPool<UInt128>.Shared.Rent(paths.Count);
         try
@@ -401,7 +402,9 @@ internal static class HvscDatabaseIndex
         HvscPathList paths = CurrentPaths(database, cancel);
         SongIndex index = ForPaths(database, paths, cancel);
         return hash => index.ByMd5.TryGetValue(hash, out var row)
-            && index.FirstPath(hash, row) is >= 0 and var ordinal && headers.TryGetValue(paths[ordinal], out _);
+            && index.FirstPath(hash, row) is >= 0 and var ordinal
+            && headers.TryGetValue(paths[ordinal], out _, out string? matched)
+            && paths.Names?.Allows(paths[ordinal], matched, hash) != false;
     }
 
     private static HvscPathList ListPaths(byte[] bytes, CancellationToken cancel)
@@ -434,15 +437,32 @@ internal static class HvscDatabaseIndex
         }
         if (pending >= 0)
             (unkeyed ??= []).Add(pending);
+        var seen = new HashSet<string>(paths.Count, StringComparer.OrdinalIgnoreCase);
+        HashSet<string>? repeated = null;
+        foreach (string path in paths)
+            if (!seen.Add(path))
+                (repeated ??= new(StringComparer.OrdinalIgnoreCase)).Add(path);
+        int[] missing = unkeyed?.ToArray() ?? [];
+        UInt128[]? keys = missing.Length is > 0 and <= 64 ? NamedKeys(bytes, paths.Count, cancel) : null;
+        HvscPathList.Collisions? names = null;
+        if (repeated is not null)
+        {
+            names = new();
+            var declared = keys ?? NamedKeys(bytes, paths.Count, cancel);
+            for (int i = 0; i < paths.Count; i++)
+                if (repeated.Contains(paths[i]))
+                    names.Add(paths[i], i, Array.BinarySearch(missing, i) < 0 ? declared[i] : null);
+        }
         return new HvscPathList([.. paths])
         {
             CatalogueId = Convert.ToHexString(SHA256.HashData(bytes)),
-            Unkeyed = unkeyed?.ToArray() ?? [],
-            NamedKeys = unkeyed is { Count: > 0 and <= 64 } ? NamedKeys(bytes, paths.Count, cancel) : null
+            Unkeyed = missing,
+            NamedKeys = keys,
+            Names = names
         };
     }
 
-    // Only on a catalogue with sparse missing declarations. Use these same
+    // Only with sparse missing declarations or repeated names. Use these same
     // bytes, retaining neither the file nor the offsets of all the lengths.
     private static UInt128[] NamedKeys(byte[] bytes, int count, CancellationToken cancel)
     {

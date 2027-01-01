@@ -235,7 +235,7 @@ internal sealed partial class PlayerSession : IDisposable
         // A rejected pick leaves a draw, drop or history walk intact. A
         // successful load disposes it when resetting the transport below.
         bool hadTune = Player.HasTune;
-        string? abandoned = AbandonedExportNote();
+        RememberExport();
 
         // No managed Stop or cache cancel first: the bridge's load already cancels
         // the render, clears the cache and stops the device, and the extra Stop also
@@ -260,6 +260,7 @@ internal sealed partial class PlayerSession : IDisposable
             // of it leaves no tune and no render. Describe whichever is true.
             if (hadTune && !Player.HasTune)
             {
+                AbandonedExportNote();
                 ResetTransport();
                 DropSheet();
                 CurrentFile = null;
@@ -272,6 +273,7 @@ internal sealed partial class PlayerSession : IDisposable
             throw;
         }
 
+        string? abandoned = AbandonedExportNote();
         RenderChanged();
         Voices = new VoiceSet(Player.CurrentInfo.InstalledSids, 0);
         ResetTransport();
@@ -283,7 +285,8 @@ internal sealed partial class PlayerSession : IDisposable
         _lastAttempted = path;
         if (playlist is not null)
             _queue.SetPlaylist(playlist);
-        _queue.Loaded(path, goingBack);
+        _historyPending = automatic;
+        _queue.Loaded(path, goingBack, deferHistory: automatic);
         _firstSubtune = Math.Max(1, Player.CurrentInfo.CurrentSong);
 
         // Sound first. The HVSC metadata reads the song-length and STIL databases,
@@ -293,7 +296,7 @@ internal sealed partial class PlayerSession : IDisposable
         // will not start leaves the tune loaded. Saving and the prerender still go
         // ahead, so cache mode works and a restart reopens the tune; the failure
         // used to skip both and read like a failed load.
-        string? playFailure = play ? TryPlay(automatic) : null;
+        string? playFailure = play ? TryPlay(automatic, goingBack) : null;
 
         Hvsc = HvscTuneMetadata.Load(path, Player.CurrentInfo, Config.HvscRootFolder, Player.LoadedData);
         Header = SidHeader.Parse(Player.LoadedData.Span);
@@ -336,30 +339,37 @@ internal sealed partial class PlayerSession : IDisposable
 
     private void StartPlayback() => StartPlayback(out _);
 
-    private void StartPlayback(out bool prefillFailed)
+    private void StartPlayback(out bool prefillFailed, bool automatic = false)
     {
         Player.Play(out prefillFailed);
         _wasPlaying = true;
         _endHandled = false;
-        _failedStarts = null;
+        if (_historyPending && CurrentFile is string file)
+        {
+            _queue.Heard(file);
+            _historyPending = false;
+        }
+        if (!automatic)
+            _failedFiles = null;
     }
 
     /// <summary>Starts playback, returning why it could not start instead of throwing.</summary>
-    private string? TryPlay(bool automatic = false)
+    private string? TryPlay(bool automatic = false, bool goingBack = false)
     {
         bool prefillFailed = false;
         try
         {
-            StartPlayback(out prefillFailed);
+            StartPlayback(out prefillFailed, automatic);
             return null;
         }
         catch (InvalidOperationException ex)
         {
-            if (automatic && AutoAdvance && prefillFailed)
+            if ((automatic && AutoAdvance || goingBack) && prefillFailed)
             {
                 // A short effect may end before the instruction that broke
                 // the live prefill. Wait for its own render, without blocking.
                 _awaitingShortTrack = true;
+                _returningToShortTrack = goingBack;
                 _recheckEnd = true;
                 _failedAdvance = $"Playback stopped: {ex.Message.TrimEnd('.')}.";
             }
@@ -433,7 +443,7 @@ internal sealed partial class PlayerSession : IDisposable
         if (!HasTune)
             return HasPendingFiles ? Pause() : "Load a SID first.";
         Player.Stop();
-        _failedStarts = null;
+        _failedFiles = null;
         // The next explicit start is a new choice. Pause leaves this alone.
         _recordOnPlay = true;
         // Stop rewinds both caches to A. A pending switch must not undo
@@ -482,8 +492,9 @@ internal sealed partial class PlayerSession : IDisposable
             return $"Subtune {target} is the one loaded. S, then Space, start it over.";
 
         bool wasPlaying = PlaybackRequested;
-        string? abandoned = AbandonedExportNote();
+        RememberExport();
         Player.SetSubtune(target);
+        string? abandoned = AbandonedExportNote();
         ResetTransport();
         RenderChanged();
         _firstSubtune = target;
@@ -588,14 +599,23 @@ internal sealed partial class PlayerSession : IDisposable
     /// <summary>Marks any tune, without loading it.</summary>
     public string ToggleFavourite(string file) => ToggleFavourite(LibraryEntryFor(file));
 
-    public string SetFavourite(string file, bool desired) =>
-        FavouriteStatus(file, Library.SetFavourite(file == CurrentFile && Player.HasTune
-            ? CurrentTune(file) : LibraryEntryFor(file), desired));
+    public string SetFavourite(string file, bool desired)
+    {
+        if (!desired)
+            return Library.RemoveFavourite(file) ? FavouriteStatus(file, false)
+                : $"No matching favourite found for {Path.GetFileName(file)}.";
+
+        var tune = file == CurrentFile && Player.HasTune
+            ? new LibraryTune(file, Player.CurrentInfo.Title, Player.CurrentInfo.Author) : LibraryEntryFor(file);
+        return FavouriteStatus(file, Library.SetFavourite(tune, true));
+    }
 
     private static LibraryTune LibraryEntryFor(string file)
     {
         FoundTune header = TuneIndex.ReadHeader(file, file, new byte[TuneIndex.HeaderLength]);
-        return new LibraryTune(Path.GetFullPath(file), header.Title, header.Author);
+        // Only the library can decide whether a legacy relative path is
+        // verifiable here. An offline spelling has no known base directory.
+        return new LibraryTune(file, header.Title, header.Author);
     }
 
     private string ToggleFavourite(LibraryTune tune) =>
@@ -656,8 +676,9 @@ internal sealed partial class PlayerSession : IDisposable
         // The installer returns a full path even for a relative configured
         // root. A refresh must not publish that spelling as a new selection.
         // Merely checking the version did not fulfil a pending manual scan.
+        bool unchanged = sameCollection && !outcome.Installed;
         string? warning = UseHvscRoot(sameCollection ? Config.HvscRootFolder! : outcome.Root,
-            rebuildSearch: sameCollection && _rebuildSearch && !outcome.Installed);
+            rebuildSearch: unchanged && _rebuildSearch, keepSearch: unchanged);
         string status = outcome.Message;
         if (warning is null && Config.CollectionDiffersOnDisk)
             status += " The saved collection is unchanged.";
@@ -676,6 +697,7 @@ internal sealed partial class PlayerSession : IDisposable
             (string? songLengths, string? stil) = HvscCollection.ConfiguredDatabases(root);
             if (songLengths is null)
             {
+                _rebuildSearch |= _search?.RebuildPending == true;
                 _search?.Dispose();
                 _search = null;
                 return null;
@@ -700,7 +722,8 @@ internal sealed partial class PlayerSession : IDisposable
             // queued media keys and manual drops in the same generation.
             if (_pendingFiles?.Ended is not null)
                 DisposePendingFiles();
-            ClearPendingEnd();
+            if (!_returningToShortTrack)
+                ClearPendingEnd();
             _advancePending = false;
         }
         // A live stream may still be playing past its scheduled end. A new
@@ -774,15 +797,15 @@ internal sealed partial class PlayerSession : IDisposable
                 StartPlayback();
                 return "Playing the complete PCM cache after a live prefill failure.";
             }
-            // Try at most one new tune per UI pass. A loop or shuffle made
-            // entirely of broken tunes must eventually stop.
-            if (CurrentFile is string file && Player.CurrentInfo.CurrentSong == _firstSubtune
-                && !(_failedStarts ??= new(Paths.FileNames)).Add(file))
+            if (_returningToShortTrack)
             {
-                string? failure = _failedAdvance;
-                Stop();
-                return Compose(failure, "No playable tune found. Stopped.");
+                // A previous tune may have changed. Don't turn a request
+                // for an earlier track into automatic forward playback.
+                ClearPendingEnd();
+                return StepFile(-1);
             }
+            if (NotePlaybackFailure(_failedAdvance) is string failure)
+                return failure;
         }
 
         bool playing = Player.IsPlaying;
@@ -844,6 +867,8 @@ internal sealed partial class PlayerSession : IDisposable
         // file that would not load does.
         if (AutoAdvance && length is not null && !_endHandled)
         {
+            if (NotePlaybackFailure(stopped) is string failure)
+                return failure;
             previous = stoppedCache;
             return Advance($"{stopped.TrimEnd('.')}.", liveFailure: true);
         }
@@ -854,6 +879,8 @@ internal sealed partial class PlayerSession : IDisposable
     /// <summary>Moves on once per song, with <paramref name="lead"/> saying why.</summary>
     private string Advance(string lead, bool liveFailure = false)
     {
+        if (!liveFailure)
+            _failedFiles = null;
         int retries = _shuffleRetry?.Attempt ?? 0;
         _shuffleRetry = null;
         _failedAdvance = null;
@@ -968,10 +995,11 @@ internal sealed partial class PlayerSession : IDisposable
         if (voices == Voices)
             return voices.Describe();
 
-        string? abandoned = AbandonedExportNote();
+        RememberExport();
         Player.SetMutedVoices(voices.Muted);
         Voices = voices;
         string? failure = RestartMix();
+        string? abandoned = AbandonedExportNote();
         AudioCacheInfo cache = RenderBaseline ?? Player.CacheInfo;
         bool later = cache.PlayingFromCache && cache.Rendered < cache.Position;
         return WithPrerenderNote(Compose(abandoned, voices.Describe(), later ? "Heard once the PCM cache is rendered up to here." : null), failure);
@@ -1083,8 +1111,9 @@ internal sealed partial class PlayerSession : IDisposable
         }
 
         bool wasPlaying = PlaybackRequested;
-        string? abandoned = AbandonedExportNote();
+        RememberExport();
         Player.ApplySettings(edited);
+        string? abandoned = AbandonedExportNote();
         _deferredSettings = null;
         ResetTransport();
         RenderChanged();
@@ -1164,11 +1193,17 @@ internal sealed partial class PlayerSession : IDisposable
     }
 
     /// <summary>Takes the collection's databases into use and saves the root. Returns why it could not be saved, or null.</summary>
-    private string? UseHvscRoot(string root, bool rebuildSearch = false)
+    private string? UseHvscRoot(string root, bool rebuildSearch = false, bool keepSearch = false)
     {
         InvalidateDraw();
-        _search?.Dispose();
-        _search = null;
+        // An up-to-date check must not interrupt a manual scan, including
+        // one waiting to retry after an I/O failure. Prepare still checks
+        // the database versions on the next search.
+        if (!keepSearch)
+        {
+            _search?.Dispose();
+            _search = null;
+        }
         HvscDatabaseIndex.Invalidate();
         _rebuildSearch = rebuildSearch;
         HvscGeneration++;

@@ -157,15 +157,23 @@ internal sealed partial class UserLibrary(string? path = null)
         tune = Canonical(tune);
         // Keep the intent of the displayed star if the other player
         // changed it between the last refresh and this click.
-        return ChangeFavourite(tune, _lists is null ? null : IndexOf(_lists.Favourites, tune.Path) < 0);
+        return ChangeFavourite(tune, _lists is null ? null : IndexOf(_lists.Favourites, tune.Path) < 0, out _);
     }
 
     /// <summary>Apply the action offered when a context menu opened, even after a refresh.</summary>
-    public bool SetFavourite(LibraryTune tune, bool desired) => ChangeFavourite(Canonical(tune), desired);
+    public bool SetFavourite(LibraryTune tune, bool desired) => ChangeFavourite(Canonical(tune), desired, out _);
 
-    private bool ChangeFavourite(LibraryTune tune, bool? desired)
+    // Never report a removal if an offline spelling could no longer be
+    // matched to the star shown when the menu opened.
+    internal bool RemoveFavourite(string file)
     {
-        bool added = false;
+        ChangeFavourite(new LibraryTune(LibraryPath(file) ?? file, "", ""), false, out bool edited);
+        return edited;
+    }
+
+    private bool ChangeFavourite(LibraryTune tune, bool? desired, out bool edited)
+    {
+        bool added = false, changed = false;
         Change((lists, shared) =>
         {
             int at = IndexOf(lists.Favourites, tune.Path, out bool stable);
@@ -184,14 +192,22 @@ internal sealed partial class UserLibrary(string? path = null)
                 lists.Favourites = copy;
             }
             if (insert)
+            {
+                // Older relative rows can be offline. Preserve their saved
+                // credits when promoting one from the recent list.
+                if (!IsAbsolute(tune))
+                    tune = lists.Recent.Find(item => item.Path == tune.Path) ?? tune;
                 lists.Favourites.Add(tune);
+            }
             else
                 RemoveMatches(lists.Favourites, tune.Path, at);
+            changed = true;
             lists.StarPrefix = null;
             if (!stable || lists.StarSpellings is not null || !IsAbsolute(tune))
                 Normalize(lists.Favourites, out lists.StarSpellings);
             return true;
         });
+        edited = changed;
         return added;
     }
 
@@ -509,13 +525,12 @@ internal sealed partial class UserLibrary(string? path = null)
                 // folder. A possible match still needs both exact path probes,
                 // particularly on case-sensitive drives. Don't scan a large
                 // directory eagerly for isolated or cross-directory pairs.
-                Paths.NameScan? scan = null;
                 if (parent.Length > 0 && pairs.Count >= 8)
                 {
-                    scan = new();
                     work.Scans++;
                     try
                     {
+                        var scan = Paths.NameScan.ForNames(parent, pairs.Select(static p => Path.GetFileName(p.Left)));
                         foreach (var (a, b, same) in pairs)
                         {
                             bool candidate = scan.IsUnique(parent, Path.GetFileName(a));

@@ -46,19 +46,6 @@ internal static class HvscRecoveryChecks
         return file;
     }
 
-    private sealed class CountedFiles(string[] files) : IReadOnlyList<string>
-    {
-        public int Visits { get; private set; }
-        public int Count => files.Length;
-        public string this[int i] { get { Visits++; return files[i]; } }
-        public IEnumerator<string> GetEnumerator()
-        {
-            for (int i = 0; i < Count; i++)
-                yield return this[i];
-        }
-        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
-    }
-
     public static void Run(CheckRunner r, string fixture)
     {
         r.Check("a repair during a rescan does not displace the complete result", () =>
@@ -86,6 +73,39 @@ internal static class HvscRecoveryChecks
                     }
                 }, default, cache, rebuild: true);
                 if (!repaired || earlier.Unavailable != 1 || !Current(complete) || !Current(Load()))
+                    return false;
+            }
+            return true;
+        });
+
+        r.Check("a later cancelled or unreadable scan leaves the completed rescan publishable", () =>
+        {
+            foreach (string kind in new[] { "cancel", "other", "failed" })
+            {
+                var (root, files) = Fixtures.ShortTuneCollection(fixture, "rescan-" + kind, ["A.sid"], 1,
+                    "0:11", _ => Tune("Alpha"));
+                string second = kind == "other"
+                    ? Fixtures.ShortTuneCollection(fixture, "other-collection", ["B.sid"], 1, "0:11").Root : root;
+                string cache = Path.Combine(root, "overlap.bin");
+                TuneIndex Read() => TuneIndex.Load(root, Lengths(root), null, null, default, cache);
+                _ = Read();
+                File.WriteAllBytes(files[0], Tune("Bravo"));
+                bool interrupted = false;
+                var first = TuneIndex.Load(root, Lengths(root), null, progress =>
+                {
+                    if (progress != 1)
+                        return;
+                    using var cancel = new CancellationTokenSource();
+                    string db = Lengths(second);
+                    using var held = kind == "failed" ? File.Open(db, FileMode.Open, FileAccess.Read, FileShare.None) : null;
+                    try
+                    {
+                        _ = TuneIndex.Load(second, db, null, _ => cancel.Cancel(), cancel.Token, cache, rebuild: true);
+                    }
+                    catch (OperationCanceledException) when (cancel.IsCancellationRequested) { interrupted = true; }
+                    catch (IOException) when (held is not null) { interrupted = true; }
+                }, default, cache, rebuild: true);
+                if (!interrupted || first.Find("title:bravo", 1).Total != 1 || Read().Find("title:bravo", 1).Total != 1)
                     return false;
             }
             return true;

@@ -424,8 +424,9 @@ internal static class HvscDownloadChecks
         r.Check("a current release check keeps the requested catalogue scan in either order", () =>
         {
             foreach (bool checkFirst in new[] { false, true })
+            foreach (string phase in new[] { "before", "reading", "failed", "finished" })
             {
-                var (root, files) = Fixtures.ShortTuneCollection(folder, $"pending-{checkFirst}", ["One.sid"], 1, "0:30", _ =>
+                var (root, files) = Fixtures.ShortTuneCollection(folder, $"pending-{checkFirst}-{phase}", ["One.sid"], 1, "0:30", _ =>
                 {
                     byte[] data = Fixtures.SilentPsid(1);
                     "Original"u8.CopyTo(data.AsSpan(0x16));
@@ -447,7 +448,31 @@ internal static class HvscDownloadChecks
                 if (checkFirst) session.UpdateHvsc();
                 session.SetHvscRoot(root);
                 if (!checkFirst) session.UpdateHvsc();
-                if (!Await(session).Contains("nothing to update", StringComparison.Ordinal) || Title() != "Repaired")
+                if (!SpinWait.SpinUntil(() => session.HvscDownload.Completed, TimeSpan.FromSeconds(15)))
+                    return false;
+                string db = Path.Combine(root, "DOCUMENTS", "Songlengths.md5");
+                string cache = Path.Combine(AppConfigStore.ConfigDirectory, "hvsc-index.bin");
+                HvscSearch? active = null;
+                if (phase == "failed")
+                {
+                    using var blocked = File.Open(db, FileMode.Open, FileAccess.Read, FileShare.None);
+                    active = session.Search!;
+                    active.Prepare().GetAwaiter().GetResult();
+                    if (!active.RebuildPending)
+                        return false;
+                }
+                if (phase == "finished" && Title() != "Repaired")
+                    return false;
+                using (var gate = phase == "reading"
+                    ? File.Open(cache + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None) : null)
+                {
+                    if (gate is not null)
+                        active = session.Search!;
+                    if (!Await(session).Contains("nothing to update", StringComparison.Ordinal))
+                        return false;
+                }
+                if ((active is not null && session.Search != active) || Title() != "Repaired"
+                    || TuneIndex.Load(root, db, null, null, default).Find("title:repaired", 1).Total != 1)
                     return false;
             }
             return true;

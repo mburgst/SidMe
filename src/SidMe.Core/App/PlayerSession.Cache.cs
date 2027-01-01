@@ -40,20 +40,27 @@ internal sealed partial class PlayerSession
         RenderBaseline = state;
     }
 
-    /// <summary>
-    /// A note for a command that is about to discard a running WAV export:
-    /// changing the tune, the subtune or the settings clears the cache in the
-    /// bridge, export and all, and it used to vanish without a word. Read before
-    /// the command acts.
-    /// </summary>
+    // Track the generation at the last observation. Do not cancel early:
+    // a rejected SID or setting must leave its predecessor running.
+    private void RememberExport()
+    {
+        if (HasTune)
+            BeforeCacheChange();
+        else
+            _replacedRender = null;
+    }
+
+    // Called after the old worker has been joined. Hand success or failure
+    // to the normal result watcher. Only a genuine cancel belongs in the
+    // command text, where it also explains which file was interrupted.
     private string? AbandonedExportNote()
     {
-        if (!HasTune)
+        if (_replacedRender is not { Cache: { Rendering: true, WavPath.Length: > 0 } before } old)
             return null;
-
-        AudioCacheInfo cache = BeforeCacheChange();
-        return cache.Rendering && cache.WavPath.Length > 0
-            ? $"The WAV export to {Path.GetFileName(cache.WavPath)} was cancelled."
+        AudioCacheInfo final = Player.LastExport(before.WavPath);
+        _replacedRender = (old.Generation, final);
+        return final.LastResult > 0
+            ? $"The WAV export to {Path.GetFileName(before.WavPath)} was cancelled."
             : null;
     }
 
@@ -316,12 +323,18 @@ internal sealed partial class PlayerSession
             return "No PCM cache render is running.";
 
         bool held = Player.CancelAndCheckForPause();
+        AudioCacheInfo cache = Player.CacheInfo;
+        bool finished = before.WavPath.Length > 0 && cache.LastResult <= 0;
+        if (finished)
+            _replacedRender = (RenderGeneration, cache);
         if (_resizeAfterExport)
         {
-            return WithSaveWarning("WAV export cancelled. Rendering the new song length.", RefreshRenderLength(held));
+            string note = finished ? "Rendering the new song length." : "WAV export cancelled. Rendering the new song length.";
+            return WithSaveWarning(note, RefreshRenderLength(held));
         }
         RenderChanged();
-        AudioCacheInfo cache = Player.CacheInfo;
+        if (finished)
+            return "The WAV export had already ended.";
         // X may land after the last block but before Poll has moved the
         // playback request to _advancePending. Do not turn that end into
         // an explicit pause. A real Pause or Stop clears both requests.

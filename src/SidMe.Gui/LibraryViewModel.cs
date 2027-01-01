@@ -273,16 +273,8 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
         if (files.Count == 0 || files.Count >= _all.Count)
             return;
 
-        var kept = new LibraryEntry[files.Count];
-        int next = 0;
-        foreach (LibraryEntry entry in _all)
-        {
-            if (next < files.Count && files[next] == entry.Path)
-                kept[next++] = entry;
-            else if (!files.Any(file => Paths.SameFile(file, entry.Path)))
-                return;
-        }
-        if (next != files.Count)
+        LibraryEntry[]? kept = MergedPlaylist(_all, files);
+        if (kept is null)
             return;
         LibraryEntry? selected = Selected;
         _details?.Cancel();
@@ -291,6 +283,26 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
         if (selected is not null && Selected is null)
             Selected = Entries.FirstOrDefault(entry => Paths.SameFile(entry.Path, selected.Path));
         _ = ReadDetailsAsync(kept);
+    }
+
+    // The remaining rows must be an exact subsequence. Check only the
+    // omitted names in a second pass, sharing case checks across the batch.
+    internal static LibraryEntry[]? MergedPlaylist(IReadOnlyList<LibraryEntry> rows, IReadOnlyList<string> files)
+    {
+        var kept = new LibraryEntry[files.Count];
+        var omitted = new HashSet<string>(Paths.ScannedFileNames());
+        int next = 0;
+        foreach (LibraryEntry entry in rows)
+        {
+            if (next < files.Count && files[next] == entry.Path)
+                kept[next++] = entry;
+            else
+                omitted.Add(entry.Path);
+        }
+        if (next != files.Count)
+            return null;
+        omitted.ExceptWith(files);
+        return omitted.Count == 0 ? kept : null;
     }
 
     private const string PlaylistName = "Playlist";

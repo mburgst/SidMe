@@ -40,7 +40,7 @@ internal sealed class SessionDriver(PlayerSession session, StatusLine status) : 
 
     private readonly ConcurrentQueue<(long Id, MediaCommand Command)> _pressed = new();
     private readonly Queue<MediaCommand> _commands = new();
-    private long _nextId, _ignoreThrough, _stepGeneration;
+    private long _nextId, _ignoreThrough, _stepGeneration, _withdrawnThrough;
     private ISystemMedia? _media;
     private NowPlaying _shown = NowPlaying.Nothing;
 
@@ -80,6 +80,16 @@ internal sealed class SessionDriver(PlayerSession session, StatusLine status) : 
         {
             if (input.Id <= _ignoreThrough)
                 continue;
+            // A disabled auto-advance has withdrawn the pending selection.
+            // Apply the same Play/Toggle rules it had when the key arrived.
+            // A preceding step or explicit Stop changes that context.
+            if (input.Id <= _withdrawnThrough && _commands.Count == 0)
+            {
+                if (input.Command == MediaCommand.Play)
+                    continue;
+                if (input.Command == MediaCommand.Toggle)
+                    input.Command = MediaCommand.Pause;
+            }
             // Explicit pause/stop pre-empts older steps immediately. Keep
             // a preceding Stop's rewind even if a Pause follows it.
             if (input.Command is MediaCommand.Pause or MediaCommand.Stop)
@@ -169,10 +179,11 @@ internal sealed class SessionDriver(PlayerSession session, StatusLine status) : 
     /// <summary>Runs one command and shows its result, or its failure, as the status.</summary>
     public void Run(Func<string?> command, bool needsTune = false) => Execute(BeginCommand(), command, needsTune);
 
-    internal readonly record struct CommandStart(long Render, long Selection, long LastPress);
+    internal readonly record struct CommandStart(long Render, long Selection, long LastPress, bool Advancing = false);
 
     public CommandStart BeginCommand() =>
-        new(session.RenderGeneration, session.SelectionGeneration, Volatile.Read(ref _nextId));
+        new(session.RenderGeneration, session.SelectionGeneration, Volatile.Read(ref _nextId),
+            session.AutoAdvance && session.HasPendingFiles);
 
     private void Execute(CommandStart start, Func<string?> command, bool needsTune)
     {
@@ -197,6 +208,8 @@ internal sealed class SessionDriver(PlayerSession session, StatusLine status) : 
         // A key received during a slow load belongs to the new selection.
         if (start.Selection != session.SelectionGeneration)
             _ignoreThrough = Math.Max(_ignoreThrough, start.LastPress);
+        else if (start.Advancing && !session.AutoAdvance && !session.HasPendingFiles)
+            _withdrawnThrough = Math.Max(_withdrawnThrough, start.LastPress);
         _commandError = status.Error;
         // The command is already in the log. Preserve the final WAV result
         // without hiding a command failure or repeating an explicit cancel.

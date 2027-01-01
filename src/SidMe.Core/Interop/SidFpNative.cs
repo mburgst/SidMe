@@ -174,7 +174,7 @@ internal static partial class SidFpNative
     }
 
     /// <summary>Must match SIDFP_ABI_VERSION in sidfp_bridge.h.</summary>
-    internal const int ExpectedAbiVersion = 17;
+    internal const int ExpectedAbiVersion = 18;
 
     // Every export is cdecl. Only sidfp_cache_start takes a string, marshalled as
     // UTF-8. The two const char* returns stay IntPtr on purpose: a string return
@@ -296,6 +296,10 @@ internal static partial class SidFpNative
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial int sidfp_cache_get_info(SidFpHandle handle, out NativeCacheInfo info);
+
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial int sidfp_cache_get_last_export(SidFpHandle handle, out NativeCacheInfo info);
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]

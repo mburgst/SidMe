@@ -55,6 +55,7 @@ namespace sidfp::detail
         int startCacheRender(uint32_t targetMs, const char* wavPath);
         int cancelCache();
         int getCacheInfo(SidFpCacheInfo* target);
+        int getLastExport(SidFpCacheInfo* target);
         int seekCacheMs(uint32_t positionMs);
         int setCachePlayback(int enabled);
         int takeOverCache();

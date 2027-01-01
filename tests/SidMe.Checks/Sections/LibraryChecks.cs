@@ -149,6 +149,68 @@ internal static class LibraryChecks
             return true;
         });
 
+        r.Check("dense star checks allocate for candidate names only and see a hidden returning file", () =>
+        {
+            string folder = Directory.CreateDirectory(Path.Combine(env.Scratch, "dense-stars")).FullName;
+            for (int i = 0; i < 1024; i++)
+                File.WriteAllBytes(Path.Combine(folder, $"Neighbour-{i:D4}.sid"), []);
+            foreach (int pairs in new[] { 7, 8, 16 })
+            {
+                string path = Path.Combine(env.Scratch, $"dense-stars-{pairs}.json");
+                var names = Enumerable.Range(0, pairs).Select(i =>
+                    new LibraryTune(Path.Combine(folder, $".Song{i}.sid"), "Song", "")).ToList();
+                var others = names.Select(t => t with { Path = Path.ChangeExtension(t.Path, ".SID") }).ToList();
+                AtomicFile.Write(path, new UserLibrary.Lists { Favourites = [.. names, .. others] }.WriteTo);
+                var library = new UserLibrary(path);
+                var before = library.Snapshot(null);
+                _ = library.Snapshot(null);
+                long start = GC.GetAllocatedBytesForCurrentThread();
+                var idle = library.Snapshot(null);
+                long cost = GC.GetAllocatedBytesForCurrentThread() - start;
+                Console.WriteLine($"          {pairs} missing pairs, 1024 neighbours: {cost:N0} bytes");
+                if (before.Favourites.Count != 2 * pairs || idle != before || cost > 64 * 1024)
+                    return false;
+
+                string a = names[^1].Path, b = others[^1].Path;
+                File.WriteAllBytes(a, []);
+                if (OperatingSystem.IsWindows())
+                    File.SetAttributes(a, FileAttributes.Hidden);
+                bool same = File.Exists(b);
+                if (!same)
+                    File.WriteAllBytes(b, []);
+                var back = library.Snapshot(b);
+                if (!back.IsFavourite || back.Favourites.Count != 2 * pairs - (same ? 1 : 0)
+                    || back.MarkedPath != (same ? a : b))
+                    return false;
+                File.Delete(a);
+                if (!same)
+                    File.Delete(b);
+                if (!library.Favourites.SequenceEqual(before.Favourites))
+                    return false;
+            }
+            return true;
+        });
+
+        r.Check("terminal filters use the same favourites and recent list as their sampled version", () =>
+        {
+            string path = Path.Combine(env.Scratch, "terminal-snapshot.json");
+            var a = new LibraryTune(path + ".sid", "A", "");
+            var b = new LibraryTune(path + ".other.sid", "B", "");
+            var writer = new UserLibrary(path);
+            writer.SetFavourite(a, true);
+            writer.Played(b);
+            var reader = new UserLibrary(path);
+            var original = reader.Snapshot(null);
+            writer.SetFavourite(a, false);
+            writer.Played(a);
+            var oldRows = SearchScreen.Search(original, "").Entries;
+            var rows = SearchScreen.Search(reader, "").Entries;
+            return oldRows.Count == 2 && oldRows[0].FromFavourites && oldRows[0].Path == a.Path
+                && !oldRows[1].FromFavourites && oldRows[1].Path == b.Path
+                && reader.Version != original.Version && rows.Count == 2 && !rows[0].FromFavourites
+                && rows[0].Path == a.Path && rows[1].Path == b.Path;
+        });
+
         r.Check("idle library checks group missing pairs and still verify each returning file", () =>
         {
             string dir = Directory.CreateDirectory(Path.Combine(env.Scratch, "idle-pairs")).FullName;
@@ -570,6 +632,44 @@ internal static class LibraryChecks
             return new UserLibrary(file).Recent.SequenceEqual([updated, stars[1]]);
         }, "duplicates repaired, identical replay below 64 KiB with timestamp and version unchanged, newest title and other history retained");
 
+        r.Check("playlist merges verify omitted aliases in two linear passes, even near the last row", () =>
+        {
+            string folder = Directory.CreateDirectory(Path.Combine(env.Scratch, "playlist-rows")).FullName;
+            string[] files = [.. Enumerable.Range(0, 9900).Select(i => Path.Combine(folder, $"{i:D4}.sid"))];
+            var rows = files.Select(file => new LibraryEntry(Path.GetFileName(file), file, false)).ToArray();
+            foreach (int first in new[] { 0, files.Length - 100 })
+            {
+                var before = new List<LibraryEntry>(10000);
+                for (int i = 0; i < files.Length; i++)
+                {
+                    before.Add(rows[i]);
+                    if (i < first || i >= first + 100)
+                        continue;
+                    string alternate = Path.ChangeExtension(files[i], ".SID");
+                    File.WriteAllBytes(files[i], []);
+                    if (!File.Exists(alternate))
+                    {
+                        // Distinct on this drive. Validate rejection first,
+                        // then use exact duplicates for the traversal count.
+                        File.WriteAllBytes(alternate, []);
+                        var distinct = new LibraryEntry("Other", alternate, false);
+                        if (LibraryViewModel.MergedPlaylist([rows[i], distinct], [files[i]]) is not null)
+                            return false;
+                        alternate = files[i];
+                    }
+                    before.Add(new LibraryEntry("Alias", alternate, false));
+                }
+                var measured = new CountedFiles(files);
+                var kept = LibraryViewModel.MergedPlaylist(before, measured);
+                Console.WriteLine($"          100 pairs from {first} in 10,000 rows: {measured.Visits:N0} visits");
+                if (kept is null || !kept.SequenceEqual(rows) || measured.Visits > 3 * before.Count)
+                    return false;
+                if (LibraryViewModel.MergedPlaylist(before, files[1..]) is not null)
+                    return false;
+            }
+            return true;
+        });
+
         r.Check("rechecking a differently cased playlist scans each folder once and respects distinct names", () =>
         {
             long Cost(int count)
@@ -679,6 +779,78 @@ internal static class LibraryChecks
 
     internal static void Window(CheckRunner r, TestEnv env, HeadlessUnitTestSession headless)
     {
+        r.Check("favourite actions use the selected offline relative row, independent of list order", () =>
+            headless.Dispatch(() =>
+            {
+                string before = Environment.CurrentDirectory;
+                try
+                {
+                    Environment.CurrentDirectory = env.Scratch;
+                    using var session = new PlayerSession(new SidPlayer(env.Roms), new AppConfiguration(), env.Roms);
+                    var player = new PlayerViewModel(session, null, null);
+                    var view = player.Library;
+                    var relative = new LibraryTune("offline-menu.sid", "Original title", "Original author");
+                    var absolute = relative with { Path = Path.GetFullPath(relative.Path), Title = "Absolute" };
+                    var library = session.Library;
+                    library.Played(relative);
+                    foreach (var first in new[] { absolute, relative })
+                    {
+                        library.SetFavourite(first, true);
+                        library.SetFavourite(first == absolute ? relative : absolute, true);
+                        view.RefreshLists();
+                        var selected = view.Favourites.Single(e => e.Path == relative.Path);
+                        player.SetFavourite(selected.Path, false);
+                        var disk = new UserLibrary();
+                        if (disk.IsFavourite(relative.Path) || !disk.Favourites.Contains(absolute)
+                            || view.Favourites.Contains(selected) || !view.Favourites.Any(e => e.Path == absolute.Path))
+                            return false;
+                        player.SetFavourite(absolute.Path, false);
+                        if (library.IsFavourite(absolute.Path))
+                            return false;
+                    }
+
+                    var recent = view.Recent.Single(e => e.Path == relative.Path);
+                    player.SetFavourite(recent.Path, true);
+                    if (!new UserLibrary().Favourites.Contains(relative) || library.IsFavourite(absolute.Path))
+                        return false;
+                    player.SetFavourite(recent.Path, false);
+                    if (new UserLibrary().IsFavourite(relative.Path))
+                        return false;
+                    session.ToggleFavourite(relative.Path);
+                    if (!new UserLibrary().IsFavourite(relative.Path) || library.IsFavourite(absolute.Path))
+                        return false;
+                    File.WriteAllBytes(absolute.Path, Fixtures.SilentPsid());
+                    player.SetFavourite(relative.Path, false);
+                    return !new UserLibrary().IsFavourite(absolute.Path) && File.Exists(absolute.Path);
+                }
+                finally { Environment.CurrentDirectory = before; }
+            }, CancellationToken.None).GetAwaiter().GetResult());
+
+        r.Check("losing an alias after opening the star menu cannot confirm an unverified removal", () =>
+            headless.Dispatch(() =>
+            {
+                string a = Path.Combine(env.Scratch, "menu-alias.sid");
+                string b = Path.ChangeExtension(a, ".SID");
+                File.WriteAllBytes(a, Fixtures.SilentPsid());
+                var tune = new LibraryTune(a, "Alias", "");
+                using var session = new PlayerSession(new SidPlayer(env.Roms), new AppConfiguration(), env.Roms);
+                var player = new PlayerViewModel(session, null, null);
+                session.Library.SetFavourite(tune, true);
+                bool same = session.Library.IsFavourite(b);
+                File.Move(a, a + ".away");
+                try
+                {
+                    player.SetFavourite(b, false);
+                    if (!player.Status.Contains("No matching favourite", StringComparison.Ordinal)
+                        || !new UserLibrary().Favourites.Contains(tune))
+                        return false;
+                }
+                finally { File.Move(a + ".away", a); }
+                bool restored = player.Library.RefreshLists(b);
+                player.SetFavourite(a, false);
+                return restored == same && !new UserLibrary().IsFavourite(a);
+            }, CancellationToken.None).GetAwaiter().GetResult());
+
         r.Check("a relative selection follows its verified row on reconnect and clears on removal", () =>
             headless.Dispatch(() =>
             {

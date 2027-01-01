@@ -291,6 +291,17 @@ namespace sidfp::detail
     void PcmCache::fillInfo(SidFpCacheInfo& target) const
     {
         std::lock_guard<std::mutex> guard(mutex_);
+        fillInfoLocked(target);
+    }
+
+    void PcmCache::lastExport(SidFpCacheInfo& target) const
+    {
+        std::lock_guard<std::mutex> guard(mutex_);
+        target = lastExport_;
+    }
+
+    void PcmCache::fillInfoLocked(SidFpCacheInfo& target) const
+    {
         const bool rendering = rendering_.load(std::memory_order_acquire);
         target.enabled = !active().empty() || rendering || resumeOnPlay_ ? 1 : 0;
         target.rendering = rendering ? 1 : 0;
@@ -747,6 +758,7 @@ namespace sidfp::detail
                 targetSamples_ = job.totalSamples;
             }
 
+            const bool exporting = !wavPath_.empty();
             // Success first: a cancel that arrived after the file had been renamed
             // into place cannot undo it, and reporting it cancelled would hide a
             // file that was replaced. A file not written is not named. A render stopped
@@ -769,8 +781,15 @@ namespace sidfp::detail
                 lastResult_.store(result, std::memory_order_release);
                 wavPath_.clear();
             }
+            // A load may take long enough to finish the write between the
+            // session's last observation and clear(). Only this worker knows
+            // which side of the final rename won. Memory renders leave it alone.
+            if (exporting)
+            {
+                fillInfoLocked(lastExport_);
+                lastExport_.rendering = 0;
+            }
+            rendering_.store(false, std::memory_order_release);
         }
-
-        rendering_.store(false, std::memory_order_release);
     }
 }

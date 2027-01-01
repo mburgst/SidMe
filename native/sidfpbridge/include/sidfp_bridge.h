@@ -191,7 +191,7 @@ typedef struct SidFpSettings
 // ABI handshake. Bumped whenever a struct passed across this boundary changes
 // shape or an export is added. The managed side checks it once at startup so a stale bridge DLL next
 // to the executable fails loudly instead of reading past the end of a struct.
-#define SIDFP_ABI_VERSION 17
+#define SIDFP_ABI_VERSION 18
 
 SIDFP_API int32_t sidfp_abi_version(void);
 
@@ -254,6 +254,9 @@ SIDFP_API int32_t sidfp_cache_start(SidFpHandle handle, uint32_t targetMs, const
 // pauses there and returns 1. Play resumes the new render at the saved cursor.
 SIDFP_API int32_t sidfp_cache_cancel(SidFpHandle handle);
 SIDFP_API int32_t sidfp_cache_get_info(SidFpHandle handle, SidFpCacheInfo* info);
+// Terminal state of the most recently finished WAV job, retained across
+// cache replacement. All zero before the first export. Never waits for a job.
+SIDFP_API int32_t sidfp_cache_get_last_export(SidFpHandle handle, SidFpCacheInfo* info);
 SIDFP_API int32_t sidfp_cache_seek_ms(SidFpHandle handle, uint32_t positionMs);
 SIDFP_API int32_t sidfp_cache_set_playback(SidFpHandle handle, int32_t enabled);
 

@@ -36,20 +36,33 @@ internal static class PlaybackFailureChecks
             return sid;
         }
 
-        foreach (bool addTune in new[] { true, false })
-        r.Check($"folder shuffle checks the rest of the round after a failed prefill (new tune {addTune})", () =>
+        static void PlayFirst(PlayerSession s, string file)
         {
-            var (root, tunes) = Fixtures.ShortTuneCollection(env.Scratch, $"shuffle-prefill-{addTune}",
-                ["A.sid", "B.sid", "C.sid"], 1, "0:01", i => i == 0 ? null : EarlyJam());
-            using var s = Open(root);
             s.SetPlayOrder(PlayOrders.ShuffleFolder);
-            s.Reopen(tunes[0], 1);
+            s.Reopen(file, 1);
             WaitFor(() => s.Player.CacheInfo.Complete);
             s.Seek(TimeSpan.FromMilliseconds(900));
             s.TogglePlay();
             WaitFor(() => !s.Player.IsPlaying);
-            // Only D will play in the new round. With this seed its first
-            // candidate is B, whose prefill has already failed.
+        }
+
+        static void ShortenSecondSong(string root)
+        {
+            string catalogue = Path.Combine(root, "DOCUMENTS", "Songlengths.md5");
+            string[] lines = File.ReadAllLines(catalogue);
+            lines[4] = lines[4].Replace("=0:01", "=0:00.100", StringComparison.Ordinal);
+            File.WriteAllLines(catalogue, lines);
+        }
+
+        foreach (string change in new[] { "new tune True", "new tune False", "repaired", "shorter" })
+        r.Check($"folder shuffle checks the rest of the round after a failed prefill ({change})", () =>
+        {
+            var (root, tunes) = Fixtures.ShortTuneCollection(env.Scratch, $"shuffle-prefill-{change}",
+                ["A.sid", "B.sid", "C.sid"], 1, "0:01", i => i == 0 ? null : EarlyJam());
+            using var s = Open(root);
+            PlayFirst(s, tunes[0]);
+            // With this seed B is the first draw of the new round, after
+            // the failed prefills of both B and C in the original round.
             File.WriteAllBytes(tunes[0], EarlyJam());
             foreach (int i in new[] { 1, 2 })
             {
@@ -59,8 +72,15 @@ internal static class PlaybackFailureChecks
                 WaitFor(() => !s.Player.CacheInfo.Rendering);
             }
             string extra = Path.Combine(Path.GetDirectoryName(tunes[0])!, "D.sid");
-            if (addTune)
+            if (change == "new tune True")
                 File.WriteAllBytes(extra, Fixtures.SilentPsid(1));
+            if (change == "repaired")
+                File.WriteAllBytes(tunes[1], Fixtures.SilentPsid(1));
+            if (change == "shorter")
+            {
+                ShortenSecondSong(root);
+                s.SetHvscRoot(root);
+            }
             string? last = null;
             for (int i = 0; i < 6 && s.HasPendingFiles; i++)
             {
@@ -68,8 +88,80 @@ internal static class PlaybackFailureChecks
                 if (s.HasPendingFiles)
                     WaitFor(() => !s.Player.CacheInfo.Rendering);
             }
-            return addTune ? s.CurrentFile == extra && s.Player.IsPlaying
-                : last?.Contains("No playable tune") == true && !s.HasPendingPlayback && !s.Player.IsPlaying;
+            return change switch
+            {
+                "new tune True" => s.CurrentFile == extra && s.Player.IsPlaying,
+                "repaired" => s.CurrentFile == tunes[1] && s.Player.IsPlaying,
+                "shorter" => s.CurrentFile == tunes[1] && s.Player.CacheInfo.PlayingFromCache && !s.HasPendingFiles,
+                _ => last?.Contains("No playable tune") == true && !s.HasPendingPlayback && !s.Player.IsPlaying,
+            };
+        });
+
+        foreach (bool shortTrack in new[] { false, true })
+        r.Check($"shuffle history counts a failed prefill only if PCM played (short {shortTrack})", () =>
+        {
+            var (root, tunes) = Fixtures.ShortTuneCollection(env.Scratch, $"history-prefill-{shortTrack}",
+                ["A.sid", "B.sid", "C.sid"], 1, "0:01", i => i == 1 ? EarlyJam() : null);
+            if (shortTrack)
+                ShortenSecondSong(root);
+            using var s = Open(root);
+            PlayFirst(s, tunes[0]);
+            s.Poll();
+            if (s.CurrentFile != tunes[1] || !s.HasPendingFiles)
+                return false;
+            WaitFor(() => !s.Player.CacheInfo.Rendering);
+            s.Poll();
+            if (shortTrack)
+            {
+                if (!s.Player.CacheInfo.PlayingFromCache)
+                    return false;
+                WaitFor(() => !s.Player.IsPlaying);
+                s.Poll();
+            }
+            if (s.CurrentFile != tunes[2] || !s.Player.IsPlaying)
+                return false;
+            // A history lookup must work independently of automatic advance.
+            s.ToggleAutoAdvance();
+            if (shortTrack)
+                s.StepFile(-1);
+            else
+            {
+                using var driver = new SessionDriver(s, new StatusLine());
+                Action<MediaCommand>? send = null;
+                driver.UseMediaKeys(receive => { send = receive; return null; });
+                send!(MediaCommand.Previous);
+                driver.WatchPlayback();
+            }
+            if (shortTrack)
+            {
+                WaitFor(() => !s.Player.CacheInfo.Rendering);
+                s.Poll();
+                if (s.CurrentFile != tunes[1] || !s.Player.CacheInfo.PlayingFromCache || s.HasPendingFiles)
+                    return false;
+                s.StepFile(-1);
+            }
+            return s.CurrentFile == tunes[0] && s.Player.IsPlaying;
+        });
+
+        r.Check("a shuffle of exclusively failing live streams stops after one failed round", () =>
+        {
+            byte[] sid = Fixtures.JamPsid();
+            sid[0x7c + 8] = 24; // starts, but fails before its one-second duration
+            var (root, tunes) = Fixtures.ShortTuneCollection(env.Scratch, "late-jam",
+                ["Start.sid", "A.sid", "B.sid", "C.sid"], 1, "0:01", i => i == 0 ? null : sid);
+            using var s = Open(root);
+            PlayFirst(s, tunes[0]);
+            File.Delete(tunes[0]);
+            var tried = new HashSet<string>();
+            for (int i = 0; i < 3; i++)
+            {
+                s.Poll();
+                WaitFor(() => !s.Player.IsPlaying && !s.Player.CacheInfo.Rendering);
+                if (s.CurrentFile is not string file || !tried.Add(file) ||
+                    s.Player.CurrentTime == TimeSpan.Zero || string.IsNullOrEmpty(s.Player.AudioDebug.LastError))
+                    return false;
+            }
+            return s.Poll()?.Contains("No playable tune") == true && !s.Player.IsPlaying && !s.HasPendingPlayback;
         });
 
         r.Check("a manual subtune keeps its playable PCM after a failed live prefill", () =>
@@ -102,6 +194,61 @@ internal static class PlaybackFailureChecks
             s.TogglePlay();
             WaitFor(() => !s.Player.IsPlaying);
             return s.Player.CacheInfo.PlayingFromCache && s.Player.CurrentTime == TimeSpan.FromMilliseconds(100);
+        });
+
+        foreach (string change in new[] { "load", "subtune", "cancel", "refused" })
+        r.Check($"the WAV result survives a concurrent {change} and agrees with the replaced file", () =>
+        {
+            var (root, files) = Fixtures.ShortTuneCollection(env.Scratch, $"wav-boundary-{change}",
+                ["A.sid", "B.sid"], 2, "0:01");
+            using var s = Open(root);
+            var p = s.Player;
+            s.Reopen(files[0], 1);
+            string path = Path.Combine(root, "first.wav");
+            // A real, previously successful export to the same destination.
+            // Neither existence nor a previous success can settle this job.
+            p.StartCacheRender(TimeSpan.FromMilliseconds(100), path);
+            WaitFor(() => !p.CacheInfo.Rendering);
+            byte[] original = File.ReadAllBytes(path);
+            if (original.Length != 44 + p.SampleRate * 4 / 10)
+                return false;
+            var status = new StatusLine();
+            using var driver = new SessionDriver(s, status);
+            driver.Start();
+            var duration = TimeSpan.FromSeconds(change == "cancel" ? 60 : 1);
+            if (change != "cancel")
+            {
+                p.StartCacheRender(duration, null);
+                WaitFor(() => !p.CacheInfo.Rendering);
+            }
+            p.StartCacheRender(duration, path);
+            // A tiny export can already be finished by the first poll.
+            // Recreate the observation, never the result, in that case.
+            driver.ObserveRender(p.CacheInfo with { Rendering = true, WavPath = path }, out _);
+            switch (change)
+            {
+                case "cancel": driver.Run(s.CancelCacheRender); break;
+                case "subtune": driver.Run(() => s.StepSubtune(1)); break;
+                case "refused": driver.Run(() => s.LoadTune(path + ".missing")); break;
+                default: driver.Run(() => s.StepFile(1)); break;
+            }
+            WaitFor(() => !p.CacheInfo.Rendering);
+            driver.ReportFinishedRender(p.CacheInfo);
+            driver.ReportFinishedRender(p.CacheInfo);
+            var result = p.LastExport(path);
+            byte[] destination = File.ReadAllBytes(path);
+            bool replaced = !original.SequenceEqual(destination);
+            int written = status.History.Count(e => e.Text.Contains("WAV written:", StringComparison.Ordinal));
+            int cancelled = status.History.Count(e => e.Text.Contains("cancelled", StringComparison.Ordinal));
+            if (change == "refused" && (s.CurrentFile != files[0] || !replaced))
+                return false;
+            if (change == "cancel" && replaced)
+                return false;
+            return !result.Rendering && (replaced
+                ? result is { Complete: true, LastResult: 0 } && result.WavPath == path
+                    && result.Total == duration && destination.Length == 44 + p.SampleRate * 4
+                    && written == 1 && cancelled == 0
+                : result.LastResult > 0 && result.WavPath.Length == 0 && written == 0 && cancelled == 1);
         });
 
         foreach (string action in new[] { "PgDn", "N", "mute", "Next", "reported", "success", "resize", "resize-reported", "resize-cancel" })

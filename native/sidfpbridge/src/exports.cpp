@@ -235,6 +235,11 @@ SIDFP_API int32_t sidfp_cache_get_info(SidFpHandle handle, SidFpCacheInfo* info)
     return callResult(handle, [&](SidFpPlayer& p) { return p.getCacheInfo(info); });
 }
 
+SIDFP_API int32_t sidfp_cache_get_last_export(SidFpHandle handle, SidFpCacheInfo* info)
+{
+    return callResult(handle, [&](SidFpPlayer& p) { return p.getLastExport(info); });
+}
+
 SIDFP_API int32_t sidfp_cache_seek_ms(SidFpHandle handle, uint32_t positionMs)
 {
     return callResult(handle, [&](SidFpPlayer& p) { return p.seekCacheMs(positionMs); });

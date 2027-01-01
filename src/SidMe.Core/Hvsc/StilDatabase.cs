@@ -18,7 +18,11 @@ public static class StilDatabase
     /// path, or null when there is none. Both come from the same
     /// <see cref="HvscCollection"/>, so the key always belongs to that database.
     /// </summary>
-    public static StilInfo? Lookup(string stilPath, string hvscPath, SidTuneInfo tuneInfo)
+    public static StilInfo? Lookup(string stilPath, string hvscPath, SidTuneInfo tuneInfo) =>
+        Lookup(stilPath, hvscPath, tuneInfo, null, null);
+
+    internal static StilInfo? Lookup(string stilPath, string hvscPath, SidTuneInfo tuneInfo,
+        string? catalogue, string? key)
     {
         if (string.IsNullOrWhiteSpace(hvscPath))
             return null;
@@ -30,6 +34,10 @@ public static class StilDatabase
         string directoryPath = lastSlash >= 0 ? hvscPath[..(lastSlash + 1)] : string.Empty;
 
         List<string> entryLines = HvscDatabaseIndex.FindStilEntry(stilPath, hvscPath);
+        // A unique spelling in STIL may name a different SID in Songlengths.
+        // Retain an independent folder comment even when the tune is excluded.
+        if (entryLines.Count > 0 && !AllowsHeader(hvscPath, entryLines[0].TrimEnd(), catalogue, key))
+            entryLines.Clear();
         List<string> directoryLines = HvscDatabaseIndex.FindStilEntry(stilPath, directoryPath);
         if (entryLines.Count == 0 && directoryLines.Count == 0)
             return null;
@@ -37,6 +45,10 @@ public static class StilDatabase
         IReadOnlyList<string> currentSubtuneLines = ExtractCurrentSubtune(entryLines, tuneInfo.CurrentSong <= 0 ? 1 : tuneInfo.CurrentSong);
         return new StilInfo(stilPath, hvscPath, entryLines, currentSubtuneLines, directoryLines);
     }
+
+    internal static bool AllowsHeader(string path, string? matched, string? catalogue, string? key) =>
+        matched is null || matched == path || catalogue is null || key is null
+        || !HvscDatabaseIndex.DeclaresPath(catalogue, matched, key);
 
     internal static IReadOnlyList<string> ExtractCurrentSubtune(IReadOnlyList<string> entryLines, int subtune)
     {

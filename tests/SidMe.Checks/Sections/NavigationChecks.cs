@@ -15,6 +15,11 @@ internal static class NavigationChecks
         public override int Next(int maxValue) => maxValue - 1;
     }
 
+    private sealed class FirstIndex : Random
+    {
+        public override int Next(int maxValue) => 0;
+    }
+
     public static void Run(CheckRunner r, TestEnv env)
     {
         if (!r.Section("Playlist navigation", Needs.Player))
@@ -48,6 +53,73 @@ internal static class NavigationChecks
             }
             return true;
         }, "Stop rewinds, Pause stays put, with or without a search crossing the 20-file boundary");
+
+        r.Check("Play and Toggle waiting on an automatic draw do not restart a finished cache after A", () =>
+        {
+            var (root, tunes) = Fixtures.ShortTuneCollection(env.Scratch, "media-ended", ["First.sid", "Last.sid"], 1, "0:01");
+            string[] gaps = [.. Enumerable.Range(1, 30).Select(i => Path.Combine(root, $"gone{i}.sid"))];
+            foreach (var (count, command) in new[] { (20, MediaCommand.Toggle), (21, MediaCommand.Play),
+                (30, MediaCommand.Toggle), (30, MediaCommand.Play) })
+            {
+                using var session = new PlayerSession(new SidPlayer(env.Roms), new AppConfiguration
+                    { Volume = 0, HvscRootFolder = root, AutoAdvance = true }, env.Roms);
+                var app = new PlayerApp(session, null, null);
+                Action<MediaCommand>? send = null;
+                app.UseMediaKeys(press => { send = press; return null; });
+                session.PlayFromList([tunes[0], .. gaps.Take(count), tunes[1]], tunes[0]);
+                session.Stop();
+                var player = session.Player;
+                if (!Fixtures.WaitWhileRendering(player, TimeSpan.FromSeconds(15)).Complete)
+                    return false;
+                session.Seek(TimeSpan.FromMilliseconds(975));
+                session.TogglePlay();
+                if (!SpinWait.SpinUntil(() => !player.IsPlaying, TimeSpan.FromSeconds(10)))
+                    return false;
+                app.InputReady(() => false);
+                if (!session.HasPendingFiles || player.CurrentTime != TimeSpan.FromSeconds(1))
+                    return false;
+                send!(command);
+                app.Dispatch(ConsoleKey.A);
+                app.InputReady(() => false);
+                if (session.HasPendingFiles || player.IsPlaying || player.CurrentTime != TimeSpan.FromSeconds(1))
+                    return false;
+                send(command);
+                app.InputReady(() => false);
+                if (!player.IsPlaying || session.CurrentFile != tunes[0])
+                    return false;
+            }
+            return true;
+        }, "withdraw only keys waiting on the old auto-advance, keep a later explicit restart");
+
+        r.Check("an unplayed spelling survives a failed draw and reconnect", () =>
+        {
+            string dir = Directory.CreateDirectory(Path.Combine(env.Scratch, "missed-spelling")).FullName;
+            string a = Path.Combine(dir, "A.sid"), b = Path.Combine(dir, "Song.sid"), other = Path.ChangeExtension(b, ".SID");
+            string c = Path.Combine(dir, "C.sid"), d = Path.Combine(dir, "D.sid");
+            foreach (bool manual in new[] { false, true })
+            {
+                File.Delete(b);
+                File.Delete(other);
+                var q = new PlayQueue(new AppConfiguration { PlayOrder = PlayOrders.ShuffleFolder }) { Dice = new FirstIndex() };
+                q.SetPlaylist(manual ? [a, b, other, d, c] : [a, b, other, c]);
+                q.Loaded(a);
+                if (!q.After(a).Take(2).SequenceEqual([b, c]))
+                    return false;
+                q.Loaded(c);
+                File.WriteAllBytes(b, []);
+                bool separate = !File.Exists(other);
+                if (separate)
+                    File.WriteAllBytes(other, []);
+                if (manual)
+                {
+                    q.SetPlaylist(separate ? [a, b, other, d, c] : [a, b, d, c]);
+                    q.Loaded(d);
+                }
+                if (q.After(manual ? d : c).First() != (separate ? other : b))
+                    return false;
+            }
+            return true;
+        }, "try the retained path before repeating A, or keep the distinct second file on a sensitive volume");
 
         r.Check("a verified playlist position survives a second disconnect", () =>
         {

@@ -12,7 +12,7 @@ public sealed class SidPlayer : IDisposable
     private SidTuneInfo _currentInfo = SidTuneInfo.Empty;
     private volatile bool _disposed;
     private SidPlaybackSettings? _settings;
-    // The bridge's ABI 17 status buffer only holds 511 UTF-8 bytes.
+    // The bridge's status buffer only holds 511 UTF-8 bytes.
     // Pair each accepted destination with the native status of that job.
     private readonly Lock _cacheInfoLock = new();
     private string? _wavPath;
@@ -363,6 +363,16 @@ public sealed class SidPlayer : IDisposable
         int result = SidFpNative.sidfp_get_settings(_handle, out NativeSidSettings nativeSettings);
         ThrowIfNativeError(result);
         return SidPlaybackSettings.FromNative(nativeSettings);
+    }
+
+    // The caller has just replaced a cache which was exporting. The bridge
+    // joined that worker before clearing it. Preserve the full managed path
+    // only if this job actually committed its destination.
+    internal AudioCacheInfo LastExport(string destination)
+    {
+        EnsureAlive();
+        ThrowIfNativeError(SidFpNative.sidfp_cache_get_last_export(_handle, out NativeCacheInfo info));
+        return info.ToManaged(info.WavPath[0] == 0 ? null : destination);
     }
 
     private AudioCacheInfo GetCacheInfo()

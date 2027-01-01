@@ -68,14 +68,19 @@ internal static class FolderDetails
     // offsets. Larger lists share the full folder and identity maps.
     private const int DirectLookupLimit = 8;
     private sealed record Row(string Key, TimeSpan?[] Lengths);
-    private readonly record struct Stamp(long Length, DateTime Written)
+    private sealed record Stamp(long Length, DateTime Written, HvscDatabaseIndex.Sample Edges)
     {
-        public static Stamp Of(string? path)
+        public static Stamp? Read(string path, Stamp? previous)
         {
-            if (path is null)
-                return default;
-            var file = new FileInfo(path);
-            return file.Exists ? new Stamp(file.Length, file.LastWriteTimeUtc) : default;
+            try
+            {
+                var file = new FileInfo(path);
+                if (previous is not null && previous.Length == file.Length && previous.Written == file.LastWriteTimeUtc
+                    && previous.Edges.Matches(path))
+                    return previous;
+                return new Stamp(file.Length, file.LastWriteTimeUtc, HvscDatabaseIndex.Sample.Read(path));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
         }
     }
 
@@ -102,7 +107,22 @@ internal static class FolderDetails
     {
         private readonly Dictionary<string, Candidate> _locations = new(StringComparer.Ordinal);
         private readonly List<Candidate> _absent = [];
+        private readonly Dictionary<string, (int Batch, Stamp? Value)> _documents = new(StringComparer.Ordinal);
         public int Batch { get; set; }
+
+        // A replacement may keep both file size and time. Sample each document
+        // just once per page, even if a playlist spans many sibling folders.
+        public Stamp? Document(string? path)
+        {
+            if (path is null)
+                return null;
+            _documents.TryGetValue(path, out var saved);
+            if (saved.Batch == Batch)
+                return saved.Value;
+            Stamp? current = Stamp.Read(path, saved.Value);
+            _documents[path] = (Batch, current);
+            return current;
+        }
 
         private bool Exists(string path)
         {
@@ -124,13 +144,13 @@ internal static class FolderDetails
     }
 
     private sealed record Metadata(string Folder, HvscCollection Collection, HvscPathMap<Row>? Lengths,
-        HvscPathMap<long>? Stil, Func<UInt128, bool>? ForeignStil, HashSet<string>? Selected, Candidate[] Absent)
+        HvscPathMap<long>? Stil, Func<UInt128, bool>? ForeignStil, HashSet<string>? Selected, Candidate[] Absent, Sources? Sources)
     {
-        private readonly (Stamp, Stamp, Stamp) _documents = Documents(Collection);
+        private readonly (Stamp?, Stamp?, Stamp?) _documents = Documents(Collection, Sources);
         public int Batch { get; set; }
         public bool IsCurrent(int batch)
         {
-            if (_documents != Documents(Collection) || (Collection.LocalLengths && Lengths is null)
+            if (_documents != Documents(Collection, Sources) || (Collection.LocalLengths && Lengths is null)
                 || (Collection.StilPath is not null && Stil is null))
                 return false;
             foreach (var missing in Absent)
@@ -138,9 +158,9 @@ internal static class FolderDetails
                     return false;
             return true;
         }
-        private static (Stamp, Stamp, Stamp) Documents(HvscCollection collection) =>
-            (Stamp.Of(collection.SongLengthsPath), Stamp.Of(collection.StilPath),
-             collection.StilLengthsPath == collection.SongLengthsPath ? default : Stamp.Of(collection.StilLengthsPath));
+        private static (Stamp?, Stamp?, Stamp?) Documents(HvscCollection collection, Sources? sources) =>
+            (sources?.Document(collection.SongLengthsPath), sources?.Document(collection.StilPath),
+             sources?.Document(collection.StilLengthsPath));
     }
 
     // Most rows are siblings. Reuse an exact directory spelling without
@@ -283,7 +303,7 @@ internal static class FolderDetails
                         conflict = (listed is not null && SongLengthDatabase.IsMd5(listed.Key)
                             && !listed.Key.Equals(actual, StringComparison.OrdinalIgnoreCase))
                             || (source.LocalLengths && original is not null && !original.Equals(path, StringComparison.OrdinalIgnoreCase));
-                        if (identity is not null || conflict)
+                        if (identity is not null || conflict || (current && listed is not null && !SongLengthDatabase.IsMd5(listed.Key)))
                             length = identity?.GetLengthForSubtune(start);
                     }
                 }
@@ -311,16 +331,23 @@ internal static class FolderDetails
                         try
                         {
                             stil = HvscDatabaseIndex.FindSongLengthLine(paired, [key], batch: lookups)?.HvscPath is string matched
-                                && entries.TryGetValue(matched, out _);
+                                && entries.TryGetValue(matched, out _, out string? headerPath)
+                                && StilDatabase.AllowsHeader(matched, headerPath, paired, key);
                         }
                         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
                     }
                 }
                 else
                 {
-                    stil = source.LocalStil && !conflict && entries.TryGetValue(path, out _);
-                    if (!stil && source.StilLengthsPath == source.SongLengthsPath && original is not null)
-                        stil = entries.TryGetValue(original, out _);
+                    try
+                    {
+                        stil = source.LocalStil && !conflict && entries.TryGetValue(path, out _, out string? headerPath)
+                            && StilDatabase.AllowsHeader(path, headerPath, source.StilLengthsPath, key);
+                        if (!stil && source.StilLengthsPath == source.SongLengthsPath && original is not null)
+                            stil = entries.TryGetValue(original, out _, out string? alias)
+                                && StilDatabase.AllowsHeader(original, alias, source.StilLengthsPath, key);
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
                 }
             }
         }
@@ -377,6 +404,6 @@ internal static class FolderDetails
                 // No STIL indicators for this folder.
             }
         }
-        return new Metadata(folder, collection, lengths, stil, foreign, selected, absent);
+        return new Metadata(folder, collection, lengths, stil, foreign, selected, absent, sources);
     }
 }

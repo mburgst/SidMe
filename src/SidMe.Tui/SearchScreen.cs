@@ -56,11 +56,27 @@ internal static class SearchScreen
         return new(entries, note.Length == 0 ? count : $"{count} ({note})", refresh);
     }
 
+    // Show samples the generation exactly once on opening and after each
+    // input wait. Search the very same lists, even if another player writes.
+    internal static FileBrowser.Entry? ShowLibrary(UserLibrary library, IDialogHost host)
+    {
+        UserLibrary.LibrarySnapshot snapshot = default;
+        int Refresh()
+        {
+            snapshot = library.Snapshot(null);
+            return snapshot.Version;
+        }
+
+        return Show("Favourites and tunes played last", query => Search(snapshot, query), Refresh, host);
+    }
+
     /// <summary>The favourites, then the tunes played last, with every word typed in title, author or path.</summary>
-    internal static Results Search(UserLibrary library, string query)
+    internal static Results Search(UserLibrary library, string query) => Search(library.Snapshot(null), query);
+
+    internal static Results Search(UserLibrary.LibrarySnapshot snapshot, string query)
     {
         var filter = new WordFilter(query);
-        IReadOnlyList<LibraryTune> favourites = library.Favourites, recent = library.Recent;
+        IReadOnlyList<LibraryTune> favourites = snapshot.Favourites, recent = snapshot.Recent;
         var entries = new List<FileBrowser.Entry>(filter.IsEmpty ? favourites.Count + recent.Count : 0);
 
         void List(IReadOnlyList<LibraryTune> tunes, bool favourites)
@@ -144,7 +160,6 @@ internal static class SearchScreen
 
         void Update()
         {
-            version = generation();
             (entries, count, refresh) = source(query);
             listed = DateTime.UtcNow;
             selected = 0;
@@ -172,8 +187,10 @@ internal static class SearchScreen
 
             ConsoleKeyInfo? input = DialogInput.ReadKey(host);
             // Idle can finish a download or update the shared favourites.
-            if (version != generation() || (input is null && refresh && DateTime.UtcNow - listed > TimeSpan.FromSeconds(1)))
+            int current = generation();
+            if (version != current || (input is null && refresh && DateTime.UtcNow - listed > TimeSpan.FromSeconds(1)))
             {
+                version = current;
                 FileBrowser.Entry? previous = selected < 0 ? null : entries[selected];
                 Update();
                 selected = KeepSelection(previous, entries);

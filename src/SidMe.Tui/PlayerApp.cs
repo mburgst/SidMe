@@ -478,8 +478,7 @@ internal sealed class PlayerApp : IDialogHost
     /// <summary>T: a favourite picked plays on through the favourites, a recent tune through its folder.</summary>
     private string? PickFromLibrary()
     {
-        if (SearchScreen.Show("Favourites and tunes played last", query => SearchScreen.Search(_session.Library, query),
-                () => _session.Library.Version, this) is not FileBrowser.Entry picked)
+        if (SearchScreen.ShowLibrary(_session.Library, this) is not FileBrowser.Entry picked)
             return null;
         return PlaySelection(_session, picked);
     }

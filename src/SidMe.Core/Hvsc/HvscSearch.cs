@@ -50,6 +50,10 @@ internal sealed class HvscSearch(string root, string songLengthsPath, string? st
 
     public string Root => root;
 
+    // Transferring a request to the worker does not fulfil it. Only a
+    // successful, still-current Load clears the request under this lock.
+    internal bool RebuildPending { get { lock (_gate) return rebuild; } }
+
     public int Count
     {
         get

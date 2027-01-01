@@ -75,7 +75,8 @@ public sealed record HvscTuneMetadata(
                         local = null;
                 }
                 if (local is not null)
-                    stil = StilDatabase.Lookup(stilPath, local, tuneInfo);
+                    stil = StilDatabase.Lookup(stilPath, local, tuneInfo, collection.StilLengthsPath,
+                        songLengthError is null ? fileKey : null);
 
                 // A folder comment alone must not hide a renamed tune's own
                 // text. Even a change of case may disambiguate a STIL key.
@@ -85,7 +86,7 @@ public sealed record HvscTuneMetadata(
                         : SongLengthDatabase.Lookup(paired, sidFilePath, tuneInfo, loadedData);
                     if (identity?.HvscPath is string original && original != local)
                     {
-                        var match = StilDatabase.Lookup(stilPath, original, tuneInfo);
+                        var match = StilDatabase.Lookup(stilPath, original, tuneInfo, paired, identity.MatchedMd5);
                         if (stil is null)
                             stil = match;
                         else if (match is { EntryLines.Count: > 1 })

@@ -30,6 +30,9 @@ internal sealed class PlayQueue(AppConfiguration config)
     // Until the first draw, remember manual starts without enumerating
     // a potentially slow folder every time the user opens a tune.
     private readonly HashSet<string> _manual = new(Paths.FileNames);
+    // Only failed draws with competing playlist spellings matter when a
+    // reconnect leaves the other spelling in the unplayed part of the round.
+    private HashSet<string>? _missed;
     private string? _lastDraw;
     private string? _roundFolder;
 
@@ -92,6 +95,19 @@ internal sealed class PlayQueue(AppConfiguration config)
         if (_round.Count > 0)
         {
             var remaining = kept.ToHashSet(StringComparer.Ordinal);
+            if (_missed is { Count: > 0 })
+            {
+                var retained = new HashSet<string>(_missed.Where(remaining.Contains), Paths.ScannedFileNames());
+                for (int i = 0; i < _round.Count; i++)
+                {
+                    if (!remaining.Contains(_round[i]) && retained.TryGetValue(_round[i], out string? first))
+                    {
+                        _round[i] = first;
+                        _missed.Remove(first);
+                        retained.Remove(first);
+                    }
+                }
+            }
             _round.RemoveAll(file => !remaining.Contains(file));
         }
         IndexPlaylist(kept);
@@ -160,12 +176,13 @@ internal sealed class PlayQueue(AppConfiguration config)
     {
         _round.Clear();
         _manual.Clear();
+        _missed = null;
         _lastDraw = null;
         _roundFolder = null;
     }
 
     /// <summary>Notes a tune that has been loaded.</summary>
-    public void Loaded(string file, bool goingBack = false)
+    public void Loaded(string file, bool goingBack = false, bool deferHistory = false)
     {
         file = Path.GetFullPath(file);
         _alternateAnchor = null;
@@ -197,7 +214,17 @@ internal sealed class PlayQueue(AppConfiguration config)
             }
         }
         _lastDraw = null;
+        _missed?.Remove(_alternateAnchor?.Entry ?? file);
 
+        if (!deferHistory)
+            Heard(file, goingBack);
+    }
+
+    // Automatic selections count towards the shuffled draw on load, but
+    // only belong in the listener's history once live or PCM playback starts.
+    public void Heard(string file, bool goingBack = false)
+    {
+        file = Path.GetFullPath(file);
         if (goingBack)
             _history.RemoveAt(_history.Count - 1);
         if (_history.Count > 0 && Paths.SameFile(_history[^1], file))
@@ -290,6 +317,7 @@ internal sealed class PlayQueue(AppConfiguration config)
                     yield break;
                 var (files, self, present) = Neighbours(current);
                 _round = new List<string>(files);
+                _missed = null;
                 _roundFolder = Path.GetDirectoryName(Path.GetFullPath(current));
                 if (present)
                     _round.RemoveAt(self);
@@ -311,15 +339,24 @@ internal sealed class PlayQueue(AppConfiguration config)
             string next = _round[index];
             _round[index] = _round[^1];
             _round.RemoveAt(_round.Count - 1);
-            if (_spellings is not null && !Retained(next))
+            if (_spellings is not null)
             {
-                yield return null;
-                continue;
+                int position = PlaylistIndex(next);
+                if (position < 0 || (_playlist[position] != next &&
+                    (_missed?.Remove(_playlist[position]) != true || attempted?.Contains(_playlist[position]) == true)))
+                {
+                    yield return null;
+                    continue;
+                }
+                next = _playlist[position];
             }
             _lastDraw = next;
             yield return next;
             // Only reached when the caller needs another candidate.
             (attempted ??= new(Paths.FileNames)).Add(next);
+            if (_spellings is not null && _positions.TryGetValue(Path.GetFullPath(next), out int group) &&
+                _spellings.ContainsKey(group))
+                (_missed ??= new(StringComparer.Ordinal)).Add(next);
         }
     }
 

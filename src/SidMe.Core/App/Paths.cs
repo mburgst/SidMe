@@ -104,6 +104,24 @@ internal static class Paths
     {
         private readonly Dictionary<string, Dictionary<string, bool>> _folders = new(StringComparer.Ordinal);
 
+        // A refresh knows all the names it needs. Keep only those names in
+        // the scan, including hidden files and ambiguous case variants.
+        public static NameScan ForNames(string parent, IEnumerable<string> names)
+        {
+            var wanted = new HashSet<string>(names, StringComparer.OrdinalIgnoreCase);
+            var unique = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+            var entries = new FileSystemEnumerable<string?>(parent,
+                (ref FileSystemEntry entry) => wanted.GetAlternateLookup<ReadOnlySpan<char>>()
+                    .TryGetValue(entry.FileName, out string? name) ? name : null,
+                new EnumerationOptions { AttributesToSkip = 0, IgnoreInaccessible = false });
+            foreach (string? name in entries)
+                if (name is not null && !unique.TryAdd(name, true))
+                    unique[name] = false;
+            var scan = new NameScan();
+            scan._folders.Add(parent, unique);
+            return scan;
+        }
+
         public bool IsUnique(string parent, string name)
         {
             if (!_folders.TryGetValue(parent, out var unique))
