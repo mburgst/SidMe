@@ -79,24 +79,64 @@ internal static class FolderDetails
         }
     }
 
+    // A long listing may revisit every directory on every page. Remember
+    // the missing candidates along the original lookup, sharing ancestors
+    // and fallback locations across directories. Probe each once per page.
+    private sealed class Candidate(string path)
+    {
+        private int _batch;
+        private bool _present;
+
+        public bool Present(int batch)
+        {
+            if (batch != _batch)
+            {
+                _present = File.Exists(path);
+                _batch = batch;
+            }
+            return _present;
+        }
+    }
+
+    private sealed class Sources
+    {
+        private readonly Dictionary<string, Candidate> _locations = new(StringComparer.Ordinal);
+        private readonly List<Candidate> _absent = [];
+        public int Batch { get; set; }
+
+        private bool Exists(string path)
+        {
+            if (!_locations.TryGetValue(path, out var candidate))
+                _locations.Add(path, candidate = new(path));
+            if (candidate.Present(Batch))
+                return true;
+            _absent.Add(candidate);
+            return false;
+        }
+
+        public HvscCollection Resolve(string file, string? root, out Candidate[] absent)
+        {
+            _absent.Clear();
+            var collection = HvscCollection.Resolve(file, root, Exists);
+            absent = _absent.ToArray();
+            return collection;
+        }
+    }
+
     private sealed record Metadata(string Folder, HvscCollection Collection, HvscPathMap<Row>? Lengths,
-        HvscPathMap<long>? Stil, Func<UInt128, bool>? ForeignStil, HashSet<string>? Selected)
+        HvscPathMap<long>? Stil, Func<UInt128, bool>? ForeignStil, HashSet<string>? Selected, Candidate[] Absent)
     {
         private readonly (Stamp, Stamp, Stamp) _documents = Documents(Collection);
         public int Batch { get; set; }
-        public bool IsCurrent(string file, string? hvscRoot)
+        public bool IsCurrent(int batch)
         {
             if (_documents != Documents(Collection) || (Collection.LocalLengths && Lengths is null)
                 || (Collection.StilPath is not null && Stil is null))
                 return false;
-            if (Collection.LocalLengths && Collection.LocalStil)
-                return true;
-            // A previously absent local document may now supersede a
-            // fallback. The relative file can differ within this folder.
-            HvscCollection current = HvscCollection.Resolve(file, hvscRoot);
-            return current.Root == Collection.Root && current.SongLengthsPath == Collection.SongLengthsPath
-                && current.StilPath == Collection.StilPath && current.StilLengthsPath == Collection.StilLengthsPath
-                && current.LocalStil == Collection.LocalStil && current.LocalLengths == Collection.LocalLengths;
+            foreach (var missing in Absent)
+                if (missing.Present(batch))
+                    return false;
+            return true;
         }
         private static (Stamp, Stamp, Stamp) Documents(HvscCollection collection) =>
             (Stamp.Of(collection.SongLengthsPath), Stamp.Of(collection.StilPath),
@@ -120,12 +160,22 @@ internal static class FolderDetails
         var matches = new Dictionary<(string Lengths, string Stil), Func<UInt128, bool>>();
         string directory = string.Empty;
         int batchNumber = 0;
+        Sources? sources = files.Count > BatchSize ? new() : null;
+        string? configured = null;
         var options = new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = cancel };
         foreach (string[] batch in files.Chunk(BatchSize))
         {
             // The caller can hold the iterator while the collection is
             // updated. Never join fresh lengths with the previous STIL map.
             batchNumber++;
+            if (sources is not null)
+            {
+                sources.Batch = batchNumber;
+                string? currentRoot = HvscDatabaseLocator.NormalizeExistingDirectory(hvscRoot);
+                if (configured != currentRoot)
+                    folders.Clear();
+                configured = currentRoot;
+            }
             headers.Clear();
             matches.Clear();
             // Group only the visible batch. A playlist may be abandoned
@@ -154,7 +204,7 @@ internal static class FolderDetails
                     bool known = folders.TryGetValue(directory, out var previous);
                     if (previous is not null && previous.Batch != batchNumber)
                     {
-                        if (!previous.IsCurrent(file, hvscRoot))
+                        if (!previous.IsCurrent(batchNumber))
                         {
                             previous = null;
                             known = false;
@@ -169,7 +219,7 @@ internal static class FolderDetails
                         continue;
                     if (previous is not null || File.Exists(file))
                     {
-                        data[i] = folders[directory] = Collection(file, hvscRoot, headers, matches,
+                        data[i] = folders[directory] = Collection(file, sources is null ? hvscRoot : configured, sources, headers, matches,
                             previous, SelectNames, files.Count <= DirectLookupLimit, cancel);
                         if (data[i] is { } current)
                             current.Batch = batchNumber;
@@ -277,12 +327,14 @@ internal static class FolderDetails
         return new TuneDetails(tune.Title, tune.Author, tune.Released, songs, length, stil);
     }
 
-    private static Metadata Collection(string file, string? hvscRoot,
+    private static Metadata Collection(string file, string? hvscRoot, Sources? sources,
         Dictionary<string, HvscPathMap<long>> headers,
         Dictionary<(string Lengths, string Stil), Func<UInt128, bool>> matches,
         Metadata? previous, Func<int, bool, HashSet<string>?> selectNames, bool directLookup, CancellationToken cancel)
     {
-        HvscCollection collection = previous?.Collection ?? HvscCollection.Resolve(file, hvscRoot);
+        Candidate[] absent = previous?.Absent ?? [];
+        HvscCollection collection = previous?.Collection ?? (sources is null
+            ? HvscCollection.Resolve(file, hvscRoot) : sources.Resolve(file, hvscRoot, out absent));
         string relative = collection.RelativePath ?? string.Empty;
         string folder = relative[..(relative.LastIndexOf('/') + 1)];
         HvscPathMap<Row>? lengths = null;
@@ -325,6 +377,6 @@ internal static class FolderDetails
                 // No STIL indicators for this folder.
             }
         }
-        return new Metadata(folder, collection, lengths, stil, foreign, selected);
+        return new Metadata(folder, collection, lengths, stil, foreign, selected, absent);
     }
 }

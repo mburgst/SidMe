@@ -114,6 +114,81 @@ internal static class LibraryChecks
             finally { Environment.CurrentDirectory = previous; }
         });
 
+        r.Check("a second disconnect restores only spellings that are still on disk", () =>
+        {
+            foreach (bool save in new[] { false, true })
+            {
+                string path = Path.Combine(env.Scratch, $"twice-{save}.json");
+                var a = new LibraryTune(path + ".sid", "A", "");
+                var b = a with { Path = path + ".SID", Title = "B" };
+                var older = Enumerable.Range(1, 198).Select(i => a with { Path = path + i + ".sid" });
+                AtomicFile.Write(path, new UserLibrary.Lists { Favourites = [a, b], Recent = [b, a, .. older] }.WriteTo);
+                var library = new UserLibrary(path);
+                var original = File.ReadAllBytes(path);
+                var offline = library.Snapshot(b.Path);
+                File.WriteAllBytes(a.Path, []);
+                bool same = File.Exists(b.Path);
+                if (!same) File.WriteAllBytes(b.Path, []);
+                var online = library.Snapshot(b.Path);
+                if (!online.IsFavourite || online.Favourites.Count != (same ? 1 : 2)
+                    || online.Recent.Count != (same ? 199 : 200) || !File.ReadAllBytes(path).SequenceEqual(original))
+                    return false;
+                if (save)
+                    library.Played(a with { Path = path + ".new.sid" });
+                File.Delete(a.Path);
+                if (!same) File.Delete(b.Path);
+                var after = library.Snapshot(b.Path);
+                var fresh = new UserLibrary(path).Snapshot(b.Path);
+                if (after.IsFavourite != fresh.IsFavourite || !after.Favourites.SequenceEqual(fresh.Favourites)
+                    || !after.Recent.SequenceEqual(fresh.Recent) || offline.Favourites.Count != 2
+                    || (save && same && after.Favourites.Count != 1)
+                    || (!save && (!after.IsFavourite || after.Recent.Count != 200
+                        || !File.ReadAllBytes(path).SequenceEqual(original))))
+                    return false;
+            }
+            return true;
+        });
+
+        r.Check("idle library checks group missing pairs and still verify each returning file", () =>
+        {
+            string dir = Directory.CreateDirectory(Path.Combine(env.Scratch, "idle-pairs")).FullName;
+            var checks = new UserLibrary.SpellingChecks();
+            for (int i = 0; i < 320; i++)
+                checks.Pair(Path.Combine(dir, $"{i}.sid"), Path.Combine(dir, $"{i}.SID"), false);
+            if (checks.Changed(out var idle) || idle != (1, 0))
+                return false;
+            string file = Path.Combine(dir, "319.sid");
+            File.WriteAllBytes(file, []);
+            bool alias = File.Exists(Path.ChangeExtension(file, ".SID"));
+            if (checks.Changed(out var back) != alias || back != (1, 1))
+                return false;
+            Directory.Move(dir, dir + "-away");
+            return !checks.Changed(out var gone) && gone == (1, 0);
+        });
+
+        r.Check("one unresolved pair does not force a second player to reparse 3,000 stars", () =>
+        {
+            string path = Path.Combine(env.Scratch, "one-pair.json");
+            var a = new LibraryTune(path + ".sid", "A", "");
+            var b = a with { Path = path + ".SID", Title = "B" };
+            var stars = Enumerable.Range(0, 2998).Select(i => a with { Path = path + i + ".sid" }).ToList();
+            AtomicFile.Write(path, new UserLibrary.Lists { Favourites = [a, b, .. stars] }.WriteTo);
+            var reader = new UserLibrary(path);
+            var writer = new UserLibrary(path);
+            var initial = reader.Favourites;
+            writer.Played(stars[0]);
+            if (!ReferenceEquals(reader.Favourites, initial) || initial.Count != 3000)
+                return false;
+            writer.Played(stars[1]);
+            File.WriteAllBytes(a.Path, []);
+            bool same = File.Exists(b.Path);
+            var back = reader.Snapshot(b.Path);
+            if (back.Favourites.Count != (same ? 2999 : 3000) || !back.IsFavourite || back.Recent[0] != stars[1])
+                return false;
+            File.Delete(a.Path);
+            return reader.Favourites.SequenceEqual(initial) && reader.IsFavourite(b.Path);
+        });
+
         r.Check("a second player shares only verified favourites across large recent-only updates", () =>
         {
             string path = Path.Combine(env.Scratch, "large-reader.json");
@@ -604,6 +679,36 @@ internal static class LibraryChecks
 
     internal static void Window(CheckRunner r, TestEnv env, HeadlessUnitTestSession headless)
     {
+        r.Check("a relative selection follows its verified row on reconnect and clears on removal", () =>
+            headless.Dispatch(() =>
+            {
+                string before = Environment.CurrentDirectory;
+                try
+                {
+                    Environment.CurrentDirectory = env.Scratch;
+                    using var session = new PlayerSession(new SidPlayer(env.Roms), new AppConfiguration(), env.Roms);
+                    var relative = new LibraryTune("selection-return.sid", "Relative", "");
+                    var absolute = relative with { Path = Path.GetFullPath(relative.Path), Title = "Absolute" };
+                    var library = session.Library;
+                    foreach (var tune in new[] { absolute, relative })
+                    {
+                        library.SetFavourite(tune, true);
+                        library.Played(tune);
+                    }
+                    var view = new PlayerViewModel(session, null, null).Library;
+                    view.RefreshLists(absolute.Path);
+                    view.SelectedFavourite = view.Favourites.Single(e => e.Path == relative.Path);
+                    view.SelectedRecent = view.Recent.Single(e => e.Path == relative.Path);
+                    File.WriteAllBytes(absolute.Path, []);
+                    if (!view.RefreshLists(absolute.Path) || view.SelectedFavourite?.Path != absolute.Path
+                        || view.SelectedRecent?.Path != absolute.Path)
+                        return false;
+                    library.SetFavourite(absolute, false);
+                    return !view.RefreshLists(absolute.Path) && view.SelectedFavourite is null;
+                }
+                finally { Environment.CurrentDirectory = before; }
+            }, CancellationToken.None).GetAwaiter().GetResult());
+
         r.Check("the star click keeps its displayed intent across an unrelated menu lookup", () =>
             headless.Dispatch(() =>
             {

@@ -21,6 +21,9 @@ internal sealed class PlayQueue(AppConfiguration config)
     // Only keys with multiple spellings need more than a dictionary lookup.
     // The positions dictionary always gives the first entry in list order.
     private Dictionary<int, List<int>>? _spellings;
+    private IReadOnlyList<string> _playlist = [];
+    private HashSet<int>? _redundant;
+    private (string Loaded, string Entry)? _alternateAnchor;
 
     // The rest of the folder's shuffled round, and the folder it is of.
     private List<string> _round = [];
@@ -37,21 +40,67 @@ internal sealed class PlayQueue(AppConfiguration config)
     /// The tunes dropped together, in order; empty while the folder is what plays.
     /// The play orders treat it as they do a folder. Loading any other tune ends it.
     /// </summary>
-    public IReadOnlyList<string> Playlist { get; private set; } = [];
+    public IReadOnlyList<string> Playlist
+    {
+        get
+        {
+            CompactPlaylist();
+            return _playlist;
+        }
+    }
 
     public void SetPlaylist(IReadOnlyList<string> files)
     {
         // Choosing another favourite from the same list consumes a draw
         // in the existing round. Reordering the list starts a new round.
+        CompactPlaylist();
         if (SamePlaylist(files))
             return;
+        // A manual pick normalises the whole list. If the only change
+        // was a reconnected alias, keep the current shuffled round.
+        if (config.PlayOrder == PlayOrders.ShuffleFolder && _spellings is not null &&
+            files.Count > 0 && files.Count < _playlist.Count)
+        {
+            string[] distinct = [.. Paths.UniqueFiles(_playlist)];
+            if (distinct.SequenceEqual(files, Paths.ScannedFileNames()))
+            {
+                RetainPlaylist(distinct);
+                return;
+            }
+        }
+        _alternateAnchor = null;
         IndexPlaylist(files);
         ResetRound();
     }
 
+    // A draw can pass many unusable files. Keep the original indices
+    // while drawing and rebuild once when a new snapshot is needed.
+    private void CompactPlaylist()
+    {
+        if (_redundant is not { } removed)
+            return;
+        var kept = new string[_playlist.Count - removed.Count];
+        int next = 0;
+        for (int i = 0; i < _playlist.Count; i++)
+            if (!removed.Contains(i))
+                kept[next++] = _playlist[i];
+        RetainPlaylist(kept);
+    }
+
+    private void RetainPlaylist(string[] kept)
+    {
+        if (_round.Count > 0)
+        {
+            var remaining = kept.ToHashSet(StringComparer.Ordinal);
+            _round.RemoveAll(file => !remaining.Contains(file));
+        }
+        IndexPlaylist(kept);
+    }
+
     private void IndexPlaylist(IReadOnlyList<string> files)
     {
-        Playlist = files;
+        _playlist = files;
+        _redundant = null;
         _positions.Clear();
         _spellings = null;
         for (int i = 0; i < files.Count; i++)
@@ -74,29 +123,17 @@ internal sealed class PlayQueue(AppConfiguration config)
     private int ResolveSpelling(string file, List<int> group)
     {
         int first = -1;
-        HashSet<int>? redundant = null;
         // A single pair needs only the streaming directory comparison.
         var scan = group.Count > 2 ? new Paths.NameScan() : null;
         foreach (int index in group)
         {
-            if (!Paths.SameFile(Path.GetFullPath(Playlist[index]), file, scan))
+            if (_redundant?.Contains(index) == true || !Paths.SameFile(Path.GetFullPath(_playlist[index]), file, scan))
                 continue;
             if (first < 0)
                 first = index;
             else
-                (redundant ??= []).Add(index);
+                (_redundant ??= []).Add(index);
         }
-        if (redundant is null)
-            return first;
-
-        // Keep the remaining shuffle round. Restarting it would repeat
-        // already heard files just because a drive came back online.
-        if (_round.Count > 0)
-        {
-            var removed = redundant.Select(index => Playlist[index]).ToHashSet(StringComparer.Ordinal);
-            _round.RemoveAll(removed.Contains);
-        }
-        IndexPlaylist([.. Playlist.Where((_, index) => !redundant.Contains(index))]);
         return first;
     }
 
@@ -105,16 +142,16 @@ internal sealed class PlayQueue(AppConfiguration config)
     private bool Retained(string file)
     {
         int index = PlaylistIndex(file);
-        return index >= 0 && Playlist[index] == file;
+        return index >= 0 && _playlist[index] == file;
     }
 
     private bool SamePlaylist(IReadOnlyList<string> files)
     {
-        if (Playlist.Count != files.Count)
+        if (_playlist.Count != files.Count)
             return false;
         Paths.NameScan? scan = null;
         for (int i = 0; i < files.Count; i++)
-            if (Playlist[i] != files[i] && !Paths.SameFile(Path.GetFullPath(Playlist[i]), Path.GetFullPath(files[i]), scan ??= new()))
+            if (_playlist[i] != files[i] && !Paths.SameFile(Path.GetFullPath(_playlist[i]), Path.GetFullPath(files[i]), scan ??= new()))
                 return false;
         return true;
     }
@@ -131,7 +168,17 @@ internal sealed class PlayQueue(AppConfiguration config)
     public void Loaded(string file, bool goingBack = false)
     {
         file = Path.GetFullPath(file);
-        if (Playlist.Count > 0 && PlaylistIndex(file) < 0)
+        _alternateAnchor = null;
+        int index = PlaylistIndex(file);
+        if (index >= 0)
+        {
+            // Remember the verified position if the file disappears while
+            // playing. A later load always checks identity afresh.
+            if (_playlist[index] != file)
+                _alternateAnchor = (file, _playlist[index]);
+            CompactPlaylist();
+        }
+        else if (_playlist.Count > 0)
             SetPlaylist([]);
 
         // A manual selection counts as a draw too. Check the last draw first so
@@ -144,7 +191,7 @@ internal sealed class PlayQueue(AppConfiguration config)
             {
                 _roundFolder = Path.GetDirectoryName(file);
                 if (_round.Count == 0)
-                    _manual.Add(file);
+                    _manual.Add(_alternateAnchor?.Entry ?? file);
                 else
                     _round.RemoveAll(candidate => Paths.SameFile(candidate, file));
             }
@@ -180,20 +227,20 @@ internal sealed class PlayQueue(AppConfiguration config)
     /// </summary>
     public string? Beside(string anchor, int delta)
     {
-        while (true)
+        var (files, index, present) = Neighbours(anchor);
+        // A file that has gone from the folder sits between its old neighbours:
+        // index is where it would sort, so +1 goes to index and -1 to the one before.
+        int target = present ? index + delta : (delta > 0 ? index : index - 1);
+        for (int i = 0; i < files.Count; i++, target += delta)
         {
-            var (files, index, present) = Neighbours(anchor);
-            if (files.Count == 0 || (files.Count == 1 && present))
+            int position = (target % files.Count + files.Count) % files.Count;
+            if (present && position == index)
                 return null;
-
-            // A file that has gone from the folder sits between its old neighbours:
-            // index is where it would sort, so +1 goes to index and -1 to the one before.
-            int target = present ? index + delta : (delta > 0 ? index : index - 1);
-            string candidate = files[(target % files.Count + files.Count) % files.Count];
-            if (_spellings is null || !ReferenceEquals(Playlist, files) || Retained(candidate))
+            string candidate = files[position];
+            if (_spellings is null || !ReferenceEquals(_playlist, files) || Retained(candidate))
                 return candidate;
-            // The target was removed. Its replacement depends on direction.
         }
+        return null;
     }
 
     /// <summary>
@@ -221,12 +268,12 @@ internal sealed class PlayQueue(AppConfiguration config)
         // The tune itself last, so a folder of one loops as well.
         if (loop)
             rest = rest.Concat(files.Take(present ? index + 1 : index));
-        return _spellings is not null && ReferenceEquals(Playlist, files)
+        return _spellings is not null && ReferenceEquals(_playlist, files)
             ? rest.Select(file => Retained(file) ? file : null) : rest;
     }
 
     // A playlist has one round wherever its files are.
-    private bool InRound(string file) => Playlist.Count > 0 ||
+    private bool InRound(string file) => _playlist.Count > 0 ||
         (_roundFolder is not null && Path.GetDirectoryName(Path.GetFullPath(file)) is string folder && Paths.SameFile(_roundFolder, folder));
 
     private IEnumerable<string?> ShuffledFolder(string current)
@@ -335,7 +382,7 @@ internal sealed class PlayQueue(AppConfiguration config)
             return -1;
         if (_spellings is not null && _spellings.TryGetValue(index, out var group))
             return ResolveSpelling(full, group);
-        return Paths.SameFile(Path.GetFullPath(Playlist[index]), full) ? index : -1;
+        return Paths.SameFile(Path.GetFullPath(_playlist[index]), full) ? index : -1;
     }
 
     /// <summary>
@@ -345,6 +392,9 @@ internal sealed class PlayQueue(AppConfiguration config)
     /// </summary>
     private (IReadOnlyList<string> Files, int Index, bool Present) Neighbours(string file)
     {
+        CompactPlaylist();
+        if (_alternateAnchor is { } anchor && anchor.Loaded == Path.GetFullPath(file))
+            file = anchor.Entry;
         int index = PlaylistIndex(file);
         if (index >= 0)
             return (Playlist, index, true);

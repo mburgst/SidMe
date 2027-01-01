@@ -302,13 +302,15 @@ every tune in the background, which can take some minutes. Until then file and
 folder names are searched. After a download there is nothing left to read.
 The first search with an index from before 1.5.9 checks it against the
 song length catalogue and can take as long as a new scan. SidMe reuses
-indexes from 1.5.9 through 1.5.12. If only a timestamp changes, SidMe checks
+indexes from 1.5.9 through 1.5.13. If only a timestamp changes, SidMe checks
 the contents before rebuilding catalogue or STIL data. A timestamp change
 alone preserves the indexed titles of temporarily offline files.
 The search reports unavailable files. For up to 32 missing or unreadable
 files it retries when you reopen the search, at most once every 30 seconds.
 To retry a larger set or rescan local edits, choose the current collection folder
 again with `H` or the folder picker. The next search rebuilds its index.
+Checking for updates with `D` keeps that request if the collection is current.
+Another player retrying a missing tune cannot displace the new index.
 Switching or clearing the collection releases the previous search. A download
 that finishes later leaves your newer choice in place. If the new collection
 changes the song length, both A and B update after any WAV export finishes.
@@ -375,8 +377,8 @@ Songs without a known length play until they are stopped, and the State row
 says so. A WAV export still being written when its song ends is finished before
 moving on. Turning off auto-advance with `A` cancels a waiting change and
 lets the export finish. Turning it back on leaves a stopped tune stopped.
-The export result is reported even when the song and the export finish
-between the same two status updates.
+The player reports the result once, even if you change tunes before the
+next status update or the catalogue changes the song length during export.
 
 `Z` changes what comes after the last subtune, for auto-advance and `PgDn` alike:
 the next file in the folder (stopping after the last), the folder in a loop, the
@@ -384,7 +386,9 @@ folder shuffled (every tune once before any repeats), or all of HVSC shuffled. I
 the shuffle orders `PgUp` goes back through the tunes heard, skipping missing
 or unreadable files. A tune you select manually counts towards the current
 folder or playlist round.
-Choosing another favourite in the same list keeps the current shuffle round.
+Choosing another favourite in the same list keeps the current shuffle round,
+including when a drive returns and two entries now identify one file.
+If a tune fails to start, shuffle tries the remaining candidates before stopping.
 If all other playable tunes in a small HVSC are in the recent history,
 shuffle can play the least recently heard one again. Removing the collection
 while shuffling HVSC switches to folder order.
@@ -401,8 +405,9 @@ Add and Remove in the context menu keep their meaning if another player
 changes the favourite while the menu is open. The window's star button
 and `V` apply the change shown by the star, even across a library refresh.
 Stop (`S`) cancels a pending selection even before the first tune loads.
-Older media keys cannot restart playback after a local stop. Changing
-play order or refreshing the collection keeps a pending media Stop or Pause.
+Older media keys cannot restart playback after a local stop. Turning off
+auto-advance, changing play order or refreshing the collection keeps a
+pending media Stop or Pause.
 While a selection is pending, a media Play request waits for the selection.
 Space and the play/pause button cancel it and leave playback paused.
 Repeated media keys in the same direction share a pending search. Once
@@ -414,8 +419,9 @@ the retry.
 Before reusing favourites or skipping a repeat entry in the history,
 SidMe checks that the saved file still matches the copy in memory.
 When a drive returns, the player merges duplicate spellings of the same
-file before trimming the history to the 200 most recent tunes. Files
-that differ only in case stay separate on case-sensitive volumes.
+file before trimming the history to the 200 most recent tunes. If the drive
+goes offline again, the lists show both names while both are still saved.
+Files that differ only in case stay separate on case-sensitive volumes.
 
 Messages appear on the status line above the key hints. A window of 21 rows or
 more gives the status two lines, so a long message wraps instead of being cut off.
@@ -482,7 +488,7 @@ Do not redistribute Commodore ROMs unless you have the rights to do so.
 
 ## Building
 
-SidMe 1.5.13 uses bridge ABI 17. Rebuild the native bridge before the
+SidMe 1.5.14 uses bridge ABI 17. Rebuild the native bridge before the
 .NET projects. The audio diagnostics count live underruns, PCM underruns,
 callbacks waiting for a seek and normal PCM endings separately.
 The native build scripts run the PCM, live buffer and WAV checks via CTest.

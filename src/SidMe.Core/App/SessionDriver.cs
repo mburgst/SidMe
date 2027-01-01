@@ -12,6 +12,7 @@ namespace SidMe.App;
 internal sealed class SessionDriver(PlayerSession session, StatusLine status) : IDisposable
 {
     private readonly CacheRenderWatcher _renders = new();
+    private long _watchedGeneration;
 
     /// <summary>
     /// A command has just set the status and no watch has run since. The very next
@@ -31,6 +32,7 @@ internal sealed class SessionDriver(PlayerSession session, StatusLine status) : 
     public void Start()
     {
         _renders.Reset(session.Player.CacheInfo);
+        _watchedGeneration = session.RenderGeneration;
         Hvsc.HvscDatabaseIndex.PrewarmInBackground(session.Config.HvscRootFolder);
     }
 
@@ -196,6 +198,18 @@ internal sealed class SessionDriver(PlayerSession session, StatusLine status) : 
         if (start.Selection != session.SelectionGeneration)
             _ignoreThrough = Math.Max(_ignoreThrough, start.LastPress);
         _commandError = status.Error;
+        // The command is already in the log. Preserve the final WAV result
+        // without hiding a command failure or repeating an explicit cancel.
+        if (_renders.WatchingExport && session.ReplacedRender(_watchedGeneration) is { Rendering: false, LastResult: <= 0 } cache)
+        {
+            string? outcome = ObserveRender(cache, out Exception? failure);
+            if (status.Error is { } error && (failure?.Message ?? outcome) is string result)
+                status.Fail(new InvalidOperationException($"{error.Message} Meanwhile: {result}", error));
+            else if (failure is not null)
+                status.Fail(failure);
+            else if (outcome is not null)
+                status.Set(outcome);
+        }
         Rebaseline(start.Render);
     }
 
@@ -215,31 +229,40 @@ internal sealed class SessionDriver(PlayerSession session, StatusLine status) : 
         return changed;
     }
 
-    private bool PollPlayback()
+    // The main display and a dialog's deferred messages consume the same
+    // result. A resize can replace the cache even when no song changes.
+    public string? PollSession()
     {
         long renderGeneration = session.RenderGeneration;
+        try
+        {
+            string? message = session.Poll(out AudioCacheInfo? previous);
+            previous ??= session.ReplacedRender(_watchedGeneration);
+            if (previous is not { Rendering: false } cache || !_renders.WatchingExport)
+                return message;
+            string? outcome = ObserveRender(cache, out Exception? failure);
+            if (failure is not null)
+            {
+                string text = $"WAV export failed: {failure.Message}";
+                throw new InvalidOperationException(message is null ? text : $"{text} Meanwhile: {message}", failure);
+            }
+            return message is null ? outcome : outcome is null ? message : $"{outcome} {message}";
+        }
+        finally
+        {
+            Rebaseline(renderGeneration);
+        }
+    }
+
+    private bool PollPlayback()
+    {
         // A render can already have reported its own failure since the
         // command. Only carry an actual command error into the next poll.
         Exception? commandError = ReferenceEquals(_commandError, status.Error) ? _commandError : null;
         _commandError = null;
         try
         {
-            string? message = session.Poll(out AudioCacheInfo? previous);
-            // The new song replaces the old cache. Consume its export once,
-            // before resetting the watcher, including a failed final rename.
-            if (previous is { Rendering: false } cache && _renders.WatchingExport)
-            {
-                string? outcome = ObserveRender(cache, out Exception? failure);
-                if (failure is not null)
-                {
-                    string failed = $"WAV export failed: {failure.Message}";
-                    commandError = new InvalidOperationException(commandError is null
-                        ? failed : $"{commandError.Message} Meanwhile: {failed}", failure);
-                }
-                else if (outcome is not null)
-                    message = $"{outcome} {message}";
-            }
-            Rebaseline(renderGeneration);
+            string? message = PollSession();
             if (message is null)
                 return false;
 
@@ -251,7 +274,6 @@ internal sealed class SessionDriver(PlayerSession session, StatusLine status) : 
         catch (Exception ex)
         {
             status.Fail(commandError is null ? ex : new InvalidOperationException($"{commandError.Message} Meanwhile: {ex.Message}", ex));
-            Rebaseline(renderGeneration);
         }
         return true;
     }
@@ -298,14 +320,16 @@ internal sealed class SessionDriver(PlayerSession session, StatusLine status) : 
     /// own while the info screen or a browser was open, failures and K's "WAV
     /// written" included.
     /// </summary>
-    public void Rebaseline(long renderGeneration)
+    private void Rebaseline(long renderGeneration)
     {
-        if (session.RenderGeneration == renderGeneration)
+        // A nested dialog command may already have observed this generation.
+        if (session.RenderGeneration == renderGeneration || session.RenderGeneration == _watchedGeneration)
             return;
 
         try
         {
             _renders.Reset(session.RenderBaseline ?? session.Player.CacheInfo);
+            _watchedGeneration = session.RenderGeneration;
         }
         catch (Exception)
         {

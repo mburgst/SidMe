@@ -366,8 +366,14 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
             return result;
         }
 
-        static LibraryEntry? Find(IReadOnlyList<LibraryEntry> entries, string? path) =>
-            path is null ? null : entries.FirstOrDefault(entry => Paths.SameFile(entry.Path, path));
+        static LibraryEntry? Find(IReadOnlyList<LibraryEntry> entries, string? path)
+        {
+            if (path is null)
+                return null;
+            return entries.FirstOrDefault(entry => entry.Path == path)
+                ?? entries.FirstOrDefault(entry => UserLibrary.CouldBeAlias(path, entry.Path)
+                    && UserLibrary.MatchesAlias(path, entry.Path));
+        }
     }
 
     // A drive can reconnect without a change to library.json or the tune.

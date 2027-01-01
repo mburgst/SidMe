@@ -214,16 +214,87 @@ internal static class HvscDatabaseIndex
     // A foreign STIL catalogue may know a key missing from the local one.
     internal readonly record struct Redirect(string? Path, UInt128? Key, bool PreferLocal = false);
 
+    // Both the player and search prefer an exact copy, then a single
+    // case-insensitive alias. Ambiguous spellings keep the first hit.
+    private struct PreferredCopy(string path)
+    {
+        private int? _alias;
+        private bool _ambiguous;
+        public readonly int? Choice => _ambiguous ? null : _alias;
+
+        public bool Consider(string candidate, int position)
+        {
+            if (!candidate.Equals(path, StringComparison.OrdinalIgnoreCase))
+                return false;
+            bool exact = candidate == path;
+            _ambiguous = !exact && _alias is not null;
+            _alias = position;
+            return exact;
+        }
+    }
+
+    private static SongLengthEntry Preferred(HvscPathList paths, List<SongLengthEntry> copies, string path)
+    {
+        var choice = new PreferredCopy(path);
+        for (int i = 0; i < copies.Count; i++)
+            if (copies[i].Ordinal >= 0 && choice.Consider(paths[copies[i].Ordinal], i))
+                break;
+        return copies[choice.Choice ?? 0];
+    }
+
+    // DeclaresPath checks the player against the other valid declarations
+    // of this path. Keep just those aliases for unkeyed search rows, in
+    // catalogue order, without opening the catalogue once per exception.
+    private static Dictionary<string, List<int>?>? Declarations(HvscPathList paths, CancellationToken cancel)
+    {
+        if (paths.Unkeyed.Length == 0 || paths.Unkeyed.Length == paths.Count)
+            return null;
+        var aliases = new Dictionary<string, List<int>?>(StringComparer.OrdinalIgnoreCase);
+        foreach (int missing in paths.Unkeyed)
+            aliases.TryAdd(paths[missing], null);
+        int next = 0;
+        for (int i = 0; i < paths.Count; i++)
+        {
+            cancel.ThrowIfCancellationRequested();
+            if (next < paths.Unkeyed.Length && paths.Unkeyed[next] == i)
+                next++;
+            else if (aliases.TryGetValue(paths[i], out var rows))
+                (rows ?? (aliases[paths[i]] = [])).Add(i);
+        }
+        return aliases;
+    }
+
     internal static Func<int, byte[], Redirect?> VerifyPaths(string database, HvscPathList paths, CancellationToken cancel,
         bool unkeyedOnly = false)
     {
         UInt128[]? keys = unkeyedOnly ? paths.NamedKeys : null;
         SongIndex? index = keys is null ? ForPaths(database, paths, cancel) : null;
+        var declarations = Declarations(paths, cancel);
+        bool Matches(int row, UInt128 key)
+        {
+            if (keys is not null)
+                return keys[row] == key;
+            if (!index!.ByMd5.TryGetValue(key, out var first))
+                return false;
+            if (first.Ordinal == row)
+                return true;
+            if (index.Duplicates.TryGetValue(key, out var copies))
+                foreach (var copy in copies)
+                    if (copy.Ordinal == row)
+                        return true;
+            return false;
+        }
         Redirect Unkeyed(int ordinal, UInt128 key, int original)
         {
             string path = paths[ordinal];
-            return original < 0 ? new Redirect(path, key) : new Redirect(paths[original], key,
-                PreferLocal: path.Equals(paths[original], StringComparison.OrdinalIgnoreCase));
+            string? matched = original < 0 ? null : paths[original];
+            if (matched is not null && !path.Equals(matched, StringComparison.OrdinalIgnoreCase))
+                return new Redirect(matched, key);
+            if (declarations?[path] is { } rows)
+                foreach (int row in rows)
+                    if (!Matches(row, key))
+                        return new Redirect(matched, key);
+            return new Redirect(matched ?? path, key, PreferLocal: matched is not null);
         }
         return (ordinal, bytes) =>
         {
@@ -234,22 +305,31 @@ internal static class HvscDatabaseIndex
             if (index is null)
             {
                 // Skip undeclared rows even for the valid all-zero key.
-                int match = Array.IndexOf(keys!, key);
-                while (match >= 0 && key == 0 && Array.BinarySearch(paths.Unkeyed, match) >= 0)
-                    match = Array.IndexOf(keys!, key, match + 1);
-                return Unkeyed(ordinal, key, match);
+                var choice = new PreferredCopy(paths[ordinal]);
+                int match = -1;
+                for (int row = Array.IndexOf(keys!, key); row >= 0; row = Array.IndexOf(keys!, key, row + 1))
+                {
+                    if (key == 0 && Array.BinarySearch(paths.Unkeyed, row) >= 0)
+                        continue;
+                    if (match < 0)
+                        match = row;
+                    if (choice.Consider(paths[row], row))
+                        break;
+                }
+                return Unkeyed(ordinal, key, choice.Choice ?? match);
             }
-            if (!index.HasKey[ordinal])
-                return Unkeyed(ordinal, key, index.ByMd5.TryGetValue(key, out var named) ? index.FirstPath(key, named) : -1);
+            bool declared = index.HasKey[ordinal];
             if (!index.ByMd5.TryGetValue(key, out var first))
-                return new Redirect(null, key);
+                return declared ? new Redirect(null, key) : Unkeyed(ordinal, key, -1);
             if (first.Ordinal == ordinal)
                 return null;
             if (index.Duplicates.TryGetValue(key, out var copies))
-                foreach (var copy in copies)
-                    if (copy.Ordinal == ordinal)
-                        return null;
+                first = Preferred(paths, copies, paths[ordinal]);
+            if (first.Ordinal == ordinal)
+                return null;
             int original = index.FirstPath(key, first);
+            if (!declared)
+                return Unkeyed(ordinal, key, original);
             return new Redirect(original < 0 ? null : paths[original], key);
         };
     }
@@ -474,29 +554,8 @@ internal static class HvscDatabaseIndex
                     continue;
                 }
                 fallbackPath = paths[cached.Value.FirstPath(selected, found)];
-                SongLengthEntry? alias = null;
-                bool ambiguous = false;
-                foreach (var copy in copies)
-                {
-                    if (preferredPath is null)
-                        break;
-                    if (copy.Ordinal < 0)
-                        continue;
-                    string path = paths[copy.Ordinal];
-                    if (path == preferredPath)
-                    {
-                        alias = copy;
-                        ambiguous = false;
-                        break;
-                    }
-                    if (path.Equals(preferredPath, StringComparison.OrdinalIgnoreCase))
-                    {
-                        ambiguous |= alias is not null;
-                        alias = copy;
-                    }
-                }
-                if (!ambiguous && alias is { } local)
-                    found = local;
+                if (preferredPath is not null)
+                    found = Preferred(paths, copies, preferredPath);
             }
             // A new preferred copy can leave the old hit intact at its
             // original offset, even with unchanged size and timestamp.

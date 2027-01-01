@@ -10,14 +10,16 @@ namespace SidMe.App;
 /// </summary>
 internal sealed class HvscDownload(Func<HttpClient>? client = null) : IDisposable
 {
-    /// <param name="Root">The collection, null when nothing changed.</param>
-    internal sealed record Outcome(string? Root, string Message, Exception? Failure = null);
+    /// <param name="Root">The target, null on cancellation or failure.</param>
+    /// <param name="Installed">Whether the installer ran and prepared the new collection.</param>
+    internal sealed record Outcome(string? Root, string Message, Exception? Failure = null, bool Installed = false);
 
     private CancellationTokenSource? _cancel;
     private Task<Outcome>? _job;
     private volatile string? _note;
 
     public bool Running => _job is not null;
+    internal bool Completed => _job is { IsCompleted: true };
 
     /// <summary>What it is doing, null while there is none.</summary>
     public string? Note => _note;
@@ -77,7 +79,7 @@ internal sealed class HvscDownload(Func<HttpClient>? client = null) : IDisposabl
             string changes = $"{result.Written:N0} files written" + (result.Removed > 0 ? $", {result.Removed:N0} removed" : string.Empty);
             return new Outcome(target, installed is int old
                 ? $"HVSC updated from release {old} to {latest.Version}: {changes}."
-                : $"{name} is in {target}: {changes}.");
+                : $"{name} is in {target}: {changes}.", Installed: true);
         }
         catch (OperationCanceledException) when (cancel.IsCancellationRequested)
         {

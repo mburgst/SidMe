@@ -636,7 +636,6 @@ internal sealed class PlayerApp : IDialogHost
     /// </summary>
     void IDialogHost.Idle()
     {
-        long renderGeneration = _session.RenderGeneration;
         _meanwhile.Watch(() =>
         {
             string? media = _driver.RunMedia(out Exception? failed);
@@ -645,9 +644,8 @@ internal sealed class PlayerApp : IDialogHost
             // As on the main screen, a media key may already have used
             // this pass to try a batch of files.
             if (media is null && failed is null)
-                _meanwhile.Add(_session.Poll());
+                _meanwhile.Add(_driver.PollSession());
         });
-        _driver.Rebaseline(renderGeneration);
 
         DateTime now = DateTime.UtcNow;
         if (now - _rendersObservedUtc >= RenderObserveInterval)

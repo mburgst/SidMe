@@ -34,6 +34,7 @@ internal static class GuiChecks
         using HeadlessUnitTestSession headless = HeadlessUnitTestSession.StartNew(typeof(HeadlessApp));
 
         LibraryChecks.Window(r, env, headless);
+        NavigationChecks.Window(r, env, headless);
 
         void Check(string title, Func<bool> body, string expected) =>
             r.Check(title, () => headless.Dispatch(body, CancellationToken.None).GetAwaiter().GetResult(), expected);

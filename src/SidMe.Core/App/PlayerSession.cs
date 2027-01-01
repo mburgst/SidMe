@@ -489,7 +489,22 @@ internal sealed partial class PlayerSession : IDisposable
         _firstSubtune = target;
         NoteSubtune();
         Hvsc = Hvsc.WithSubtune(Player.CurrentInfo.CurrentSong);
-        string? saveWarning = wasPlaying ? StartRequestedPlayback() : null;
+        string? saveWarning = null;
+        if (wasPlaying)
+        {
+            try
+            {
+                saveWarning = StartRequestedPlayback();
+            }
+            catch (InvalidOperationException ex)
+            {
+                // As on a manual load, keep the selected song and render it.
+                // An effect can finish before the failed live prefill does.
+                string? failure = TryStartPrerender().Failure;
+                throw new InvalidOperationException(Compose(abandoned, $"Selected subtune {target}.", ex.Message,
+                    failure is null ? "Press M to try the PCM cache." : $"PCM cache not started: {failure}"), ex);
+            }
+        }
         return WithPrerenderNote(Compose(abandoned, $"Selected subtune {target}.", SaveNote(saveWarning)), TryStartPrerender().Failure);
     }
 
@@ -597,6 +612,7 @@ internal sealed partial class PlayerSession : IDisposable
     /// <summary>Goes up when the collection is selected, cleared or updated, for lists that show it.</summary>
     public int HvscGeneration { get; private set; }
     private int _downloadGeneration;
+    private bool _refreshingCollection;
     private bool _rebuildSearch;
 
     /// <summary>Whether <see cref="UpdateHvsc"/> has to be told where the collection is to go.</summary>
@@ -612,8 +628,12 @@ internal sealed partial class PlayerSession : IDisposable
             return "The HVSC download is running; X cancels it.";
         if ((folder ?? Views.Root) is not string place)
             return "No folder chosen for the HVSC.";
+        string target = HvscInstaller.TargetFor(place);
         _downloadGeneration = HvscGeneration;
-        HvscDownload.Start(HvscInstaller.TargetFor(place));
+        // A relative or aliased root may disappear before the result is
+        // polled. Remember whether this was a refresh while it is available.
+        _refreshingCollection = Views.IsRoot(target);
+        HvscDownload.Start(target);
         return "Looking for the current HVSC release; X cancels.";
     }
 
@@ -629,12 +649,15 @@ internal sealed partial class PlayerSession : IDisposable
 
         // The user may have picked a different collection, or cleared it, while
         // the download was running. Only refresh the collection still in use.
-        bool sameCollection = Views.IsRoot(outcome.Root);
+        bool sameCollection = (_downloadGeneration == HvscGeneration && _refreshingCollection)
+            || Views.IsRoot(outcome.Root);
         if (_downloadGeneration != HvscGeneration && !sameCollection)
             return $"{outcome.Message} Keeping the later HVSC folder selection.";
         // The installer returns a full path even for a relative configured
         // root. A refresh must not publish that spelling as a new selection.
-        string? warning = UseHvscRoot(sameCollection ? Config.HvscRootFolder! : outcome.Root);
+        // Merely checking the version did not fulfil a pending manual scan.
+        string? warning = UseHvscRoot(sameCollection ? Config.HvscRootFolder! : outcome.Root,
+            rebuildSearch: sameCollection && _rebuildSearch && !outcome.Installed);
         string status = outcome.Message;
         if (warning is null && Config.CollectionDiffersOnDisk)
             status += " The saved collection is unchanged.";
@@ -673,12 +696,11 @@ internal sealed partial class PlayerSession : IDisposable
         Config.AutoAdvance = !Config.AutoAdvance;
         if (!Config.AutoAdvance)
         {
-            // Withdraw every form of automatic advance, including a draw
-            // between batches and a last block not yet observed by Poll.
+            // Withdraw only the automatic search and end check. Leave
+            // queued media keys and manual drops in the same generation.
             if (_pendingFiles?.Ended is not null)
-                CancelPendingFiles();
-            else
-                ClearPendingEnd(); // keep any manual drop or history request
+                DisposePendingFiles();
+            ClearPendingEnd();
             _advancePending = false;
         }
         // A live stream may still be playing past its scheduled end. A new
@@ -710,7 +732,7 @@ internal sealed partial class PlayerSession : IDisposable
     /// </summary>
     public string? Poll()
     {
-        bool waited = _advancePending;
+        bool waited = _advancePending || _resizeAfterExport;
         string? message = Poll(out AudioCacheInfo? previous);
         return waited && previous is { } cache ? Compose(ExportOutcome(cache), message) : message;
     }
@@ -723,8 +745,9 @@ internal sealed partial class PlayerSession : IDisposable
         if (TakeHvscDownload() is string hvsc)
             return hvsc;
 
-        if (FinishDeferredResize() is string export)
-            return export;
+        string? resizeWarning = FinishDeferredResize(out previous);
+        if (previous is not null)
+            return resizeWarning;
 
         if (_pendingFiles is { } request)
             return OpenNext(request);
@@ -753,7 +776,8 @@ internal sealed partial class PlayerSession : IDisposable
             }
             // Try at most one new tune per UI pass. A loop or shuffle made
             // entirely of broken tunes must eventually stop.
-            if (!(_failedStarts ??= []).Add((CurrentFile, Player.CurrentInfo.CurrentSong)))
+            if (CurrentFile is string file && Player.CurrentInfo.CurrentSong == _firstSubtune
+                && !(_failedStarts ??= new(Paths.FileNames)).Add(file))
             {
                 string? failure = _failedAdvance;
                 Stop();

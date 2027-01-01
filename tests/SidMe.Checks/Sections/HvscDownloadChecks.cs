@@ -381,6 +381,78 @@ internal static class HvscDownloadChecks
             finally { Environment.CurrentDirectory = previous; }
         });
 
+        r.Check("an offline root at poll time cannot overwrite another player's newer choice", () =>
+        {
+            var (root, _) = Fixtures.ShortTuneCollection(folder, "unplug", ["One.sid"], 1, "0:30");
+            File.WriteAllText(Path.Combine(root, "DOCUMENTS", "HVSC.txt"), "Release 86\n");
+            var (other, _) = Fixtures.ShortTuneCollection(folder, "other-drive", ["Two.sid"], 1, "0:30");
+            string previous = Environment.CurrentDirectory;
+            try
+            {
+                Environment.CurrentDirectory = folder;
+                foreach (string spelling in new[] { "unplug", Path.Combine(folder, ".", "unplug"), root, root + Path.DirectorySeparatorChar })
+                foreach (string choice in new[] { other, "" })
+                {
+                    AppConfigStore.Save(new AppConfiguration { HvscRootFolder = spelling, PlayOrder = PlayOrders.ShuffleHvsc });
+                    using var first = new PlayerSession(new SidPlayer(env.Roms), AppConfigStore.Load().Config, env.Roms)
+                    {
+                        HvscDownload = new HvscDownload(() => new HttpClient(new Site(Archive))),
+                    };
+                    first.UpdateHvsc();
+                    if (!SpinWait.SpinUntil(() => first.HvscDownload.Completed, TimeSpan.FromSeconds(15)))
+                        return false;
+                    using var second = new PlayerSession(new SidPlayer(env.Roms), AppConfigStore.Load().Config, env.Roms);
+                    second.SetHvscRoot(choice);
+                    Directory.Move(root, root + "-away");
+                    try
+                    {
+                        string result = Await(first);
+                        string? saved = AppConfigStore.Load().Config.HvscRootFolder;
+                        if (!result.Contains("nothing to update", StringComparison.Ordinal)
+                            || first.Config.HvscRootFolder != Path.TrimEndingDirectorySeparator(spelling)
+                            || saved != (choice == "" ? null : other))
+                            throw new InvalidOperationException($"Checked '{spelling}', selected '{choice}',"
+                                + $" active '{first.Config.HvscRootFolder}', saved '{saved}': {result}");
+                    }
+                    finally { Directory.Move(root + "-away", root); }
+                }
+                return true;
+            }
+            finally { Environment.CurrentDirectory = previous; }
+        });
+
+        r.Check("a current release check keeps the requested catalogue scan in either order", () =>
+        {
+            foreach (bool checkFirst in new[] { false, true })
+            {
+                var (root, files) = Fixtures.ShortTuneCollection(folder, $"pending-{checkFirst}", ["One.sid"], 1, "0:30", _ =>
+                {
+                    byte[] data = Fixtures.SilentPsid(1);
+                    "Original"u8.CopyTo(data.AsSpan(0x16));
+                    return data;
+                });
+                File.WriteAllText(Path.Combine(root, "DOCUMENTS", "HVSC.txt"), "Release 86\n");
+                using var session = Session(env, new Site(Archive));
+                string Title()
+                {
+                    var search = session.Search!;
+                    search.Prepare().GetAwaiter().GetResult();
+                    return search.Find("", 5).Shown.Single().Title;
+                }
+                session.SetHvscRoot(root);
+                if (Title() != "Original") return false;
+                var edited = File.ReadAllBytes(files[0]);
+                "Repaired"u8.CopyTo(edited.AsSpan(0x16));
+                File.WriteAllBytes(files[0], edited);
+                if (checkFirst) session.UpdateHvsc();
+                session.SetHvscRoot(root);
+                if (!checkFirst) session.UpdateHvsc();
+                if (!Await(session).Contains("nothing to update", StringComparison.Ordinal) || Title() != "Repaired")
+                    return false;
+            }
+            return true;
+        });
+
         r.Check("the session follows new, moved and removed STIL files in the selected folder", () =>
         {
             var (root, _) = Fixtures.ShortTuneCollection(folder, "live-documents", ["One.sid"], 1, "0:30");

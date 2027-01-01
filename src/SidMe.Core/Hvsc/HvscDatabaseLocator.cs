@@ -26,7 +26,8 @@ public sealed record HvscCollection(string? Root, string? RelativePath, string? 
     public static (string? SongLengthsPath, string? StilPath) ConfiguredDatabases(string? configuredRoot)
     {
         string? configured = HvscDatabaseLocator.NormalizeExistingDirectory(configuredRoot);
-        return (FindDatabase(configured, configured, "Songlengths.md5").Path, FindDatabase(configured, configured, "STIL.txt").Path);
+        return (FindDatabase(configured, configured, "Songlengths.md5", File.Exists).Path,
+            FindDatabase(configured, configured, "STIL.txt", File.Exists).Path);
     }
 
     // Local STIL names files in this root. If only STIL came from elsewhere,
@@ -68,39 +69,43 @@ public sealed record HvscCollection(string? Root, string? RelativePath, string? 
     /// A tune in none of these has no HVSC path, and only the databases of the
     /// configured root or beside the executable can still match it, by MD5.
     /// </remarks>
-    public static HvscCollection Resolve(string sidFilePath, string? configuredRoot)
-    {
-        string? configured = HvscDatabaseLocator.NormalizeExistingDirectory(configuredRoot);
+    public static HvscCollection Resolve(string sidFilePath, string? configuredRoot) =>
+        Resolve(sidFilePath, HvscDatabaseLocator.NormalizeExistingDirectory(configuredRoot), File.Exists);
 
+    // Let a listing remember exactly which higher-priority locations did
+    // not exist. Keep the candidate order identical to the player's.
+    internal static HvscCollection Resolve(string sidFilePath, string? configured, Func<string, bool> exists)
+    {
         // A tune whose file has gone (a moved file, an unplugged stick) still has
         // the configured databases; saying "not found" there blamed the root.
         if (string.IsNullOrWhiteSpace(sidFilePath) || !File.Exists(sidFilePath))
-            return Locate(null, null, configured);
+            return Locate(null, null, configured, exists);
 
         string fullSidPath = Path.GetFullPath(sidFilePath);
         bool holdsTune = configured is not null && HvscDatabaseLocator.IsBelowDirectory(fullSidPath, configured);
 
-        string? root = holdsTune && HasDatabases(configured!)
+        bool CollectionAt(string folder) => HasDatabases(folder, exists);
+        string? root = holdsTune && CollectionAt(configured!)
             ? configured
-            : FindAbove(fullSidPath, HasDatabases)
+            : FindAbove(fullSidPath, CollectionAt)
               ?? (holdsTune ? configured : null)
               ?? FindAbove(fullSidPath, IsNamedC64Music);
 
-        return Locate(root, root is null ? null : HvscDatabaseLocator.ToHvscRelativePath(root, fullSidPath), configured);
+        return Locate(root, root is null ? null : HvscDatabaseLocator.ToHvscRelativePath(root, fullSidPath), configured, exists);
     }
 
-    private static HvscCollection Locate(string? root, string? relative, string? configured)
+    private static HvscCollection Locate(string? root, string? relative, string? configured, Func<string, bool> exists)
     {
-        var lengths = FindDatabase(root, configured, "Songlengths.md5");
-        var stil = FindDatabase(root, configured, "STIL.txt");
+        var lengths = FindDatabase(root, configured, "Songlengths.md5", exists);
+        var stil = FindDatabase(root, configured, "STIL.txt", exists);
         return new HvscCollection(root, relative, lengths.Path, stil.Path)
         {
             LocalLengths = lengths.Origin == Source.Local,
             LocalStil = stil.Origin == Source.Local,
             StilLengthsPath = stil.Path is null ? null : stil.Origin == lengths.Origin ? lengths.Path : stil.Origin switch
             {
-                Source.Configured => InCollection(configured, "Songlengths.md5").FirstOrDefault(File.Exists),
-                Source.BesideApp => BesideExecutable("Songlengths.md5").FirstOrDefault(File.Exists),
+                Source.Configured => InCollection(configured, "Songlengths.md5").FirstOrDefault(exists),
+                Source.BesideApp => BesideExecutable("Songlengths.md5").FirstOrDefault(exists),
                 _ => null
             }
         };
@@ -113,13 +118,13 @@ public sealed record HvscCollection(string? Root, string? RelativePath, string? 
     /// whole home folder a collection, so every STIL key came out as
     /// "/Music/HVSC/MUSICIANS/..." and nothing matched.
     /// </summary>
-    private static bool HasDatabases(string directory) =>
+    private static bool HasDatabases(string directory, Func<string, bool> exists) =>
         InCollection(directory, "STIL.txt").Concat(InCollection(directory, "Songlengths.md5"))
             .Where(path => !string.Equals(Path.GetDirectoryName(path), directory, StringComparison.Ordinal))
-            .Any(File.Exists);
+            .Any(exists);
 
     /// <summary>Whether a folder is a collection itself: it holds the databases, or has HVSC's name for its folder.</summary>
-    internal static bool IsCollection(string directory) => HasDatabases(directory) || IsNamedC64Music(directory);
+    internal static bool IsCollection(string directory) => HasDatabases(directory, File.Exists) || IsNamedC64Music(directory);
 
     /// <summary>
     /// The way HVSC ships its music folder. Only a last resort, for a collection
@@ -141,13 +146,14 @@ public sealed record HvscCollection(string? Root, string? RelativePath, string? 
     }
 
     /// <summary>The tune's own collection first, then the configured root, then the copies beside the executable.</summary>
-    private static (string? Path, Source Origin) FindDatabase(string? root, string? configured, string fileName)
+    private static (string? Path, Source Origin) FindDatabase(string? root, string? configured, string fileName,
+        Func<string, bool> exists)
     {
-        if (InCollection(root, fileName).FirstOrDefault(File.Exists) is string own)
+        if (InCollection(root, fileName).FirstOrDefault(exists) is string own)
             return (own, Source.Local);
-        if (configured != root && InCollection(configured, fileName).FirstOrDefault(File.Exists) is string other)
+        if (configured != root && InCollection(configured, fileName).FirstOrDefault(exists) is string other)
             return (other, Source.Configured);
-        return (BesideExecutable(fileName).FirstOrDefault(File.Exists), Source.BesideApp);
+        return (BesideExecutable(fileName).FirstOrDefault(exists), Source.BesideApp);
     }
 
     private static IEnumerable<string> InCollection(string? root, string fileName)

@@ -18,6 +18,20 @@ internal sealed partial class PlayerSession
     /// <summary>The cache state the most recent render change left, when the command read it.</summary>
     public AudioCacheInfo? RenderBaseline { get; private set; }
     private bool _resizeAfterExport;
+    private (long Generation, AudioCacheInfo Cache)? _replacedRender;
+
+    // A command may replace a finished export before the next status refresh.
+    // Keep that snapshot even when a failed rename cleared the destination.
+    // A rejected command leaves the same generation for the normal watcher.
+    private AudioCacheInfo BeforeCacheChange()
+    {
+        AudioCacheInfo cache = Player.CacheInfo;
+        _replacedRender = (RenderGeneration, cache);
+        return cache;
+    }
+
+    internal AudioCacheInfo? ReplacedRender(long generation) =>
+        generation != RenderGeneration && _replacedRender is { } old && old.Generation == generation ? old.Cache : null;
 
     private void RenderChanged(AudioCacheInfo? state = null)
     {
@@ -37,7 +51,7 @@ internal sealed partial class PlayerSession
         if (!HasTune)
             return null;
 
-        AudioCacheInfo cache = Player.CacheInfo;
+        AudioCacheInfo cache = BeforeCacheChange();
         return cache.Rendering && cache.WavPath.Length > 0
             ? $"The WAV export to {Path.GetFileName(cache.WavPath)} was cancelled."
             : null;
@@ -109,7 +123,7 @@ internal sealed partial class PlayerSession
             _wasPlaying = true;
             _resizeAfterExport = true;
         }
-        if (ExportInProgress is not null)
+        if (BeforeCacheChange() is { Rendering: true, WavPath.Length: > 0 })
         {
             _resizeAfterExport = true;
             return null;
@@ -137,13 +151,13 @@ internal sealed partial class PlayerSession
         return failure;
     }
 
-    private string? FinishDeferredResize()
+    private string? FinishDeferredResize(out AudioCacheInfo? previous)
     {
+        previous = null;
         if (!_resizeAfterExport || !HasTune || Player.CacheInfo is not { Rendering: false } cache)
             return null;
-        string? outcome = ExportOutcome(cache);
-        string? warning = RefreshRenderLength();
-        return warning is null ? outcome : Compose(outcome, SaveNote(warning));
+        previous = cache;
+        return SaveNote(RefreshRenderLength());
     }
 
     public string ExportWav()
@@ -161,7 +175,8 @@ internal sealed partial class PlayerSession
             _advancePending = true;
         }
         CancelPendingFiles();
-        FinishDeferredResize();
+        BeforeCacheChange();
+        FinishDeferredResize(out _);
         TimeSpan targetLength = CacheFiles.TargetLength(Hvsc, Player.CurrentInfo);
         string folder = CacheFiles.DefaultFolder;
         Directory.CreateDirectory(folder);

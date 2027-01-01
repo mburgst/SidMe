@@ -61,6 +61,105 @@ internal static class HvscRecoveryChecks
 
     public static void Run(CheckRunner r, string fixture)
     {
+        r.Check("a repair during a rescan does not displace the complete result", () =>
+        {
+            foreach (bool newReader in new[] { false, true })
+            {
+                var (root, files) = Fixtures.ShortTuneCollection(fixture, "rescan-repair-" + newReader,
+                    ["A.sid", "B.sid", "C.sid"], 1, "0:11", i => Tune(i switch { 0 => "Alpha", 1 => "Bravo", _ => "Chico" }));
+                string db = Lengths(root), stil = Stil(root), cache = Path.Combine(root, "overlap.bin");
+                File.WriteAllText(stil, "/MUSICIANS/T/B.sid\nCOMMENT: Berry\n/MUSICIANS/T/C.sid\nCOMMENT: Cherry\n");
+                TuneIndex Load() => TuneIndex.Load(root, db, stil, null, default, cache);
+                bool Current(TuneIndex index) => index.Find("title:chico stil:cherry", 3).Total == 2
+                    && index.Find("title:bravo", 3).Total == 0;
+                File.Move(files[0], files[0] + ".offline");
+                TuneIndex earlier = Load();
+                File.Move(files[0] + ".offline", files[0]);
+                File.Copy(files[2], files[1], true);
+                bool repaired = false;
+                TuneIndex complete = TuneIndex.Load(root, db, stil, done =>
+                {
+                    if (done == 1)
+                    {
+                        var other = newReader ? Load() : earlier.RetryTitles(root, db, stil, false, default);
+                        repaired = other.Unavailable == 0 && other.Find("title:bravo", 1).Total == 1;
+                    }
+                }, default, cache, rebuild: true);
+                if (!repaired || earlier.Unavailable != 1 || !Current(complete) || !Current(Load()))
+                    return false;
+            }
+            return true;
+        });
+
+        r.Check("a newer explicit scan wins even if it restores identical checkpoint bytes", () =>
+        {
+            var (root, files) = Fixtures.ShortTuneCollection(fixture, "overlap-explicit", ["A.sid"], 1, "0:11", _ => Tune("Alpha"));
+            string db = Lengths(root), cache = Path.Combine(root, "overlap.bin");
+            TuneIndex Load(bool scan = false, Action<double>? progress = null, CancellationToken token = default) =>
+                TuneIndex.Load(root, db, null, progress, token, cache, scan);
+            if (Load().Find("title:alpha", 1).Total != 1)
+                return false;
+            byte[] baseline = File.ReadAllBytes(cache);
+            File.WriteAllBytes(files[0], Tune("Bravo"));
+            var older = Load(true, done =>
+            {
+                if (done == 1)
+                {
+                    File.WriteAllBytes(files[0], Tune("Alpha"));
+                    _ = Load(true);
+                }
+            });
+            if (older.Find("title:bravo", 1).Total != 1 || !baseline.SequenceEqual(File.ReadAllBytes(cache)))
+                return false;
+            using var cancel = new CancellationTokenSource();
+            File.WriteAllBytes(files[0], Tune("Chico"));
+            try
+            {
+                _ = Load(true, _ => cancel.Cancel(), cancel.Token);
+                return false;
+            }
+            catch (OperationCanceledException) { }
+            return baseline.SequenceEqual(File.ReadAllBytes(cache)) && Load().Find("title:alpha", 1).Total == 1
+                && Load(true).Find("title:chico", 1).Total == 1 && Load().Find("title:chico", 1).Total == 1;
+        });
+
+        r.Check("an earlier rescan preserves a newer installation and a changed catalogue", () =>
+        {
+            foreach (bool install in new[] { false, true })
+            {
+                var (root, files) = Fixtures.ShortTuneCollection(fixture, "rescan-install-" + install,
+                    ["A.sid"], 1, "0:11", _ => Tune("Alpha"));
+                const string path = "/MUSICIANS/T/A.sid";
+                string db = Lengths(root), cache = Path.Combine(root, "overlap.bin");
+                TuneIndex Load() => TuneIndex.Load(root, db, null, null, default, cache);
+                _ = Load();
+                File.WriteAllBytes(files[0], Tune("Bravo"));
+                byte[]? winner = null;
+                _ = TuneIndex.Load(root, db, null, done =>
+                {
+                    if (done != 1)
+                        return;
+                    if (install)
+                    {
+                        File.WriteAllBytes(files[0], Tune("Alpha"));
+                        TuneIndex.Save(root, db, new Dictionary<string, FoundTune>
+                            { [path] = TuneIndex.ParseTune(path, Tune("Alpha")) }, cache);
+                    }
+                    else
+                    {
+                        File.WriteAllBytes(files[0], Tune("Chico"));
+                        File.WriteAllText(db, Row(files[0], "A", "0:33"));
+                        _ = Load();
+                    }
+                    winner = File.ReadAllBytes(cache);
+                }, default, cache, rebuild: true);
+                if (winner is null || !winner.SequenceEqual(File.ReadAllBytes(cache))
+                    || Load().Find(install ? "title:alpha" : "title:chico", 1).Total != 1)
+                    return false;
+            }
+            return true;
+        });
+
         r.Check("a delayed retry cannot roll back a newer scan in the same profile", () =>
         {
             foreach (bool lateStil in new[] { false, true })
@@ -163,6 +262,47 @@ internal static class HvscRecoveryChecks
             return true;
         }, "cold and warm searches fall back to a confirmed alias only when the exact text is missing or disqualified");
 
+        r.Check("a third spelling or a preceding identical copy cannot separate player and search STIL", () =>
+        {
+            var (root, files) = Fixtures.ShortTuneCollection(fixture, "aliases-three",
+                ["A.sid", "B.sid", "C.sid"], 1, "0:11", i => Tune(i == 1 ? "Bravo" : "Alpha"));
+            string db = Lengths(root), stil = Stil(root), cache = Path.Combine(root, "alias.bin");
+            const string own = "/MUSICIANS/T/A.sid", alias = "/MUSICIANS/T/a.sid", copy = "/MUSICIANS/T/C.sid";
+            File.WriteAllText(stil, $"{own}\nCOMMENT: Apple\n{alias}\nCOMMENT: Berry\n{copy}\nCOMMENT: Cherry\n");
+            if (!File.Exists(HvscCollection.FilePath(root, alias)))
+                File.Copy(files[0], HvscCollection.FilePath(root, alias));
+            var known = new Dictionary<string, FoundTune> { [own] = TuneIndex.ParseTune(own, Tune("Alpha")) };
+            string lower = Row(files[0], "a"), identical = Row(files[2], "C"), conflict = Row(files[1], "A");
+            string confirmed = Row(files[0], "A");
+            foreach (string declaration in new[] { "; " + own + "\n", "; " + own + "\nbad=0:11\n", confirmed, conflict })
+            foreach (string suffix in new[] { lower + identical, identical + lower,
+                lower + conflict.Replace("/MUSICIANS/", "/musicians/"), lower + conflict })
+            {
+                File.WriteAllText(db, declaration + suffix);
+                HvscDatabaseIndex.Invalidate();
+                string? player = HvscTuneMetadata.Load(files[0], SidTuneInfo.Empty, root).Stil?.EntryLines.Last();
+                if (player is not ("COMMENT: Apple" or "COMMENT: Berry"))
+                    return false;
+                bool apple = player == "COMMENT: Apple";
+                foreach (int mode in new[] { 0, 1, 2 })
+                {
+                    // Seed an unkeyed prefix without a persisted retry bit,
+                    // to cover the sparse warm verification independently.
+                    if (mode == 2)
+                    {
+                        if (declaration == confirmed || declaration == conflict)
+                            continue;
+                        TuneIndex.Save(root, db, known, cache);
+                    }
+                    var index = TuneIndex.Load(root, db, stil, null, default, cache, rebuild: mode == 0);
+                    bool Hit(string term) => index.Find("title:alpha stil:" + term, 10).Shown.Any(t => t.Path == own);
+                    if (Hit("apple") != apple || Hit("berry") == apple || Hit("cherry"))
+                        return false;
+                }
+            }
+            return true;
+        });
+
         r.Check("a sparse warm verification keeps the first named match without allocating the length index", () =>
         {
             var (root, files) = Fixtures.ShortTuneCollection(fixture, "sparse-keys", ["A.sid", "B.sid"], 1, "0:22");
@@ -187,7 +327,8 @@ internal static class HvscRecoveryChecks
         {
             var (_, fill) = Fixtures.ShortTuneCollection(fixture, "mixed-fill",
                 Enumerable.Range(1, 99).Select(i => $"F{i}.sid").ToArray(), 1, "0:11");
-            foreach (string change in new[] { "both", "lengths", "stil", "foreign", "locked", "locked-both" })
+            foreach (string change in new[] { "both", "lengths", "stil", "foreign", "locked", "locked-both",
+                "prefer-lengths", "prefer-stil", "prefer-both" })
             {
                 var (root, files) = Fixtures.ShortTuneCollection(fixture, "mixed-" + change, ["A.sid", "B.sid"], 1, "0:22");
                 string db = Lengths(root), stil = Stil(root), source = root;
@@ -195,6 +336,12 @@ internal static class HvscRecoveryChecks
                 const string text = "/MUSICIANS/T/B.sid\nCOMMENT: Berry\n";
                 File.WriteAllText(db, rows);
                 File.WriteAllText(stil, text);
+                bool preferLengths = change is "prefer-lengths" or "prefer-both";
+                bool preferStil = change is "prefer-stil" or "prefer-both";
+                if (preferLengths)
+                    File.Move(db, Path.Combine(root, "Songlengths.md5"));
+                if (preferStil)
+                    File.Move(stil, Path.Combine(root, "STIL.txt"));
                 if (change == "foreign")
                 {
                     var (other, _) = Fixtures.ShortTuneCollection(fixture, "mixed-foreign-source", ["X.sid"], 1, "0:11");
@@ -214,14 +361,35 @@ internal static class HvscRecoveryChecks
                     if (!pages.MoveNext() || pages.Current.Count != 100)
                         return false;
                 if (!File.Exists(db))
-                    File.WriteAllText(db, rows);
+                    File.WriteAllText(db, preferLengths ? rows.Replace("0:22", "0:33") : rows);
                 if (!File.Exists(stil))
-                    File.WriteAllText(stil, change == "foreign" ? "/MUSICIANS/T/A.sid\nCOMMENT: Apple\n" : text);
-                if (!pages.MoveNext() || pages.Current.Single().Length != TimeSpan.FromSeconds(22)
-                    || pages.Current.Single().HasStil != (change != "foreign"))
+                    File.WriteAllText(stil, change == "foreign" || preferStil ? "/MUSICIANS/T/A.sid\nCOMMENT: Apple\n" : text);
+                if (!pages.MoveNext() || pages.Current.Single().Length != TimeSpan.FromSeconds(preferLengths ? 33 : 22)
+                    || pages.Current.Single().HasStil != (change != "foreign" && !preferStil))
                     return false;
             }
             return true;
+        });
+
+        r.Check("mixed pages reuse missing document locations across loose directories", () =>
+        {
+            string[] files = new string[100];
+            for (int i = 0; i < files.Length; i++)
+            {
+                var directory = Directory.CreateDirectory(Path.Combine(fixture, "loose-pages", "Dir" + i));
+                files[i] = Path.Combine(directory.FullName, "Alpha.sid");
+                File.WriteAllBytes(files[i], Tune("Alpha"));
+            }
+            using var pages = FolderDetails.Read([.. files, .. files, .. files], null, default).GetEnumerator();
+            if (!pages.MoveNext())
+                return false;
+            long start = GC.GetAllocatedBytesForCurrentThread();
+            for (int page = 1; page <= 2; page++)
+                if (!pages.MoveNext() || pages.Current.Count != 100 || pages.Current.Any(row => row.Title != "Alpha"))
+                    return false;
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - start;
+            Console.WriteLine($"          two mixed pages, 100 loose directories (calling thread): {allocated:N0} bytes");
+            return allocated < 1024 * 1024;
         });
 
         r.Check("a foreign length snapshot expires before the next block even at the same file size and time", () =>

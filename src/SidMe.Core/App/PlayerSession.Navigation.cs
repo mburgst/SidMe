@@ -18,7 +18,9 @@ internal sealed partial class PlayerSession
     // or collection replaces the draw but must retain that reason to advance.
     private string? _failedAdvance;
     private bool _awaitingShortTrack;
-    private HashSet<(string? File, int Song)>? _failedStarts;
+    // Files whose first subtune failed to start. Any playable subtune
+    // clears the set, so by the next file draw all their songs have failed.
+    private HashSet<string>? _failedStarts;
     private bool RecheckingEnd => _recheckEnd && AutoAdvance && (_failedAdvance is not null || CurrentSongLength is not null);
     internal bool HasPendingFiles => _pendingFiles is not null || RecheckingEnd;
     // Only a new transport request supersedes older media callbacks.
@@ -87,6 +89,11 @@ internal sealed partial class PlayerSession
         }
         else
             ClearPendingEnd();
+        DisposePendingFiles();
+    }
+
+    private void DisposePendingFiles()
+    {
         _pendingFiles?.Dispose();
         _pendingFiles = null;
         _displaced?.Dispose();
@@ -119,6 +126,12 @@ internal sealed partial class PlayerSession
                 if (!request.Candidates.MoveNext())
                     break;
                 if (request.Candidates.Current is not string file)
+                    continue;
+                // A fresh shuffle round may draw a failed file again before
+                // it reaches a playable one. Skip it within this same bounded
+                // draw, leaving manual selections and PgUp unrestricted.
+                if (request.Ended is not null && PlayOrders.IsShuffle(Config.PlayOrder)
+                    && _failedStarts?.Contains(file) == true)
                     continue;
                 LoadOutcome loaded;
                 try
@@ -159,8 +172,11 @@ internal sealed partial class PlayerSession
             if (request.Ended is null)
                 return Compose(SkippedNote(request.Skipped), "There is no other tune to shuffle to.");
 
+            bool failedStarts = _failedStarts is not null && PlayOrders.IsShuffle(Config.PlayOrder);
             if (HasTune)
                 Stop();
+            if (failedStarts)
+                return Compose(request.Ended, SkippedNote(request.Skipped), "No playable tune found. Stopped.");
             return Compose(request.Ended, SkippedNote(request.Skipped), Config.PlayOrder == PlayOrders.Folder
                 ? $"That was the last tune in the {(Playlist.Count > 0 ? "playlist" : "folder")}; stopped."
                 : "No other tune would load; stopped.");

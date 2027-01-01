@@ -506,6 +506,10 @@ internal sealed class TuneIndex
         cacheFile ??= CacheFile;
         // Preparing the search can happen long after the explicit rescan,
         // with lookups and edits in between. Refresh the metadata together.
+        Guid? scan = rebuild ? BeginScan(cacheFile, cancel) : null;
+        // Take the baseline before reading any catalogue bytes. A new
+        // catalogue can be published while CurrentPaths is working.
+        CacheSnapshot checkpoint = scan.HasValue ? CacheSnapshot.Inspect(cacheFile) : new(cacheFile, null);
         if (rebuild)
             HvscDatabaseIndex.Invalidate();
 
@@ -513,13 +517,9 @@ internal sealed class TuneIndex
         string stamp = Stamp(root, songLengthsPath, paths);
         bool needsSave = false, verifyLegacy = false;
         var credits = new TextPool(paths.Count);
-        CacheSnapshot checkpoint;
         FoundTune[] tunes;
         if (rebuild)
-        {
-            checkpoint = CacheSnapshot.Inspect(cacheFile);
             tunes = [];
-        }
         else
             tunes = ReadCache(cacheFile, stamp, paths, credits, cancel, out checkpoint, out needsSave, out verifyLegacy) ?? [];
         var redirects = new ConcurrentDictionary<int, Redirect>();
@@ -574,7 +574,8 @@ internal sealed class TuneIndex
             int next = NextCheckpoint(ready, paths.Count);
             ReadHeaders(paths.Count, tunes, Read, ready, next, progress, cancel);
             ready = next;
-            checkpoint = WriteCache(checkpoint, stamp, new ArraySegment<FoundTune>(tunes, 0, ready), cancel, redirects);
+            checkpoint = WriteCache(checkpoint, stamp, new ArraySegment<FoundTune>(tunes, 0, ready), cancel, redirects,
+                scan: scan);
         }
         return Build(root, songLengthsPath, stilPath, paths, tunes, redirects, checkpoint, cancel);
     }
@@ -668,13 +669,18 @@ internal sealed class TuneIndex
     /// </summary>
     public static void Save(string root, string songLengthsPath, IReadOnlyDictionary<string, FoundTune> known, string? cacheFile = null)
     {
-        CacheSnapshot checkpoint = CacheSnapshot.Inspect(cacheFile ?? CacheFile);
+        // A newly installed collection supersedes a manual scan, even
+        // when its saved prefix happens to have exactly the old bytes.
+        cacheFile ??= CacheFile;
+        if (BeginScan(cacheFile, default) is not { } scan)
+            return;
+        CacheSnapshot checkpoint = CacheSnapshot.Inspect(cacheFile);
         HvscPathList paths = HvscDatabaseIndex.CurrentPaths(songLengthsPath);
         var tunes = new List<FoundTune>(paths.Count);
         while (tunes.Count < paths.Count && known.TryGetValue(paths[tunes.Count], out FoundTune? tune))
             tunes.Add(tune);
         if (tunes.Count > 0)
-            WriteCache(checkpoint, Stamp(root, songLengthsPath, paths), tunes);
+            WriteCache(checkpoint, Stamp(root, songLengthsPath, paths), tunes, scan: scan);
     }
 
     // The full prefix is saved atomically, so do it less often as it grows.
@@ -960,6 +966,12 @@ internal sealed class TuneIndex
             }
         }
 
+        public bool ContainsCatalogue(string stamp)
+        {
+            using var reader = new BinaryReader(Open(FileName));
+            return SameCatalogue(reader.ReadString(), stamp);
+        }
+
         // A recovered collection can reclaim the profile's shared slot from
         // a different collection, never overwrite a newer scan of itself.
         public bool IsOtherCollection(string root)
@@ -1054,8 +1066,42 @@ internal sealed class TuneIndex
         }
     }
 
+    // The existing writer lock also records which explicit rescan started
+    // last. Ordinary readers need no lease and never wait for the SID reads.
+    // The token gives priority only to that scan's own checkpoints, never
+    // to later retries made using the finished in-memory index.
+    private static Guid? BeginScan(string file, CancellationToken cancel)
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+            using var gate = OpenWriter(file, true, cancel);
+            var scan = Guid.NewGuid();
+            gate.Write(scan.ToByteArray());
+            return scan;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    private static FileStream OpenWriter(string file, bool scan, CancellationToken cancel)
+    {
+        // A brief repair can be writing just as a rescan starts or finishes.
+        // Bound the wait for this optional file and keep cancellation prompt.
+        long until = Environment.TickCount64 + 1000;
+        while (true)
+        {
+            cancel.ThrowIfCancellationRequested();
+            try { return new FileStream(file + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
+            catch (IOException) when (scan && Environment.TickCount64 < until) { Thread.Sleep(10); }
+        }
+    }
+
     private static CacheSnapshot WriteCache(CacheSnapshot expected, string stamp, IReadOnlyList<FoundTune> tunes,
-        CancellationToken cancel = default, IReadOnlyDictionary<int, Redirect>? redirects = null, string? recoveredRoot = null)
+        CancellationToken cancel = default, IReadOnlyDictionary<int, Redirect>? redirects = null, string? recoveredRoot = null,
+        Guid? scan = null)
     {
         if (expected.Digest is null)
             return expected;
@@ -1067,11 +1113,24 @@ internal sealed class TuneIndex
             // finish this index in memory, including any later checkpoints.
             cancel.ThrowIfCancellationRequested();
             Directory.CreateDirectory(Path.GetDirectoryName(file)!);
-            using var gate = new FileStream(file + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            using var gate = OpenWriter(file, scan.HasValue, cancel);
+            if (scan is { } ticket)
+            {
+                Span<byte> current = stackalloc byte[16];
+                gate.ReadExactly(current);
+                if (ticket != new Guid(current))
+                    return new(file, null);
+            }
             var actual = CacheSnapshot.Inspect(file);
-            if (actual != expected && (recoveredRoot is null || string.IsNullOrEmpty(actual.Digest)
-                || !actual.IsOtherCollection(recoveredRoot)))
-                return new(file, null);
+            if (actual != expected)
+            {
+                // A repair to the old contents of this collection can finish
+                // during the scan. A newer explicit scan already won above.
+                if (string.IsNullOrEmpty(actual.Digest) || (scan.HasValue
+                    ? !actual.ContainsCatalogue(stamp)
+                    : recoveredRoot is null || !actual.IsOtherCollection(recoveredRoot)))
+                    return new(file, null);
+            }
             using var digest = SHA256.Create();
             AtomicFile.Write(file, stream =>
             {
