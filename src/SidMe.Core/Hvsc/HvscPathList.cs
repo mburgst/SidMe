@@ -24,9 +24,9 @@ internal sealed class HvscPathList
     // Keep the catalogue's original ordinals for cache rows and offsets.
     // Only names occurring more than once (including case variants) need
     // extra state. Two differently spelled paths can have unrelated keys.
-    internal sealed class Collisions(Dictionary<string, UInt128> keys)
+    internal sealed class Collisions(Dictionary<string, UInt128?> keys)
     {
-        private readonly HvscPathMap<UInt128> _keys = new(keys);
+        private readonly HvscPathMap<UInt128?> _keys = new(keys);
         public HashSet<string> Repeated { get; } = new(StringComparer.Ordinal);
         public HashSet<int> ExtraRows { get; } = [];
 
@@ -35,7 +35,7 @@ internal sealed class HvscPathList
             if (matched is null || matched == path)
                 return true;
             UInt128? key = actual ?? (_keys.TryGetValue(path, out var declared) ? declared : null);
-            return !_keys.Conflicts(matched, key, static (other, expected) => other != expected);
+            return !_keys.Conflicts(matched, key, static (other, expected) => other is null || other != expected);
         }
     }
 

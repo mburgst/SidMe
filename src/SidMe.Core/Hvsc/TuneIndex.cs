@@ -568,6 +568,12 @@ internal sealed class TuneIndex
             {
                 // Keep any readable title fields. The retry bit prevents
                 // a path-based STIL match until the identity is verified.
+                // Another window may have rescanned while this file was
+                // offline. Retain only the known title for the same row.
+                if (previous is not null && cached is { Title.Length: 0 }
+                    && ex is IOException or UnauthorizedAccessException
+                    && previous.CatalogueId == paths.CatalogueId && previous._tunes[i].Path == path)
+                    return cached with { Title = previous._tunes[i].Title, ReadFailed = true };
                 return cached is null ? Failed(path) : cached with { ReadFailed = true };
             }
         }
@@ -1224,6 +1230,18 @@ internal sealed class TuneIndex
                 else if (recoveredRoot is null || !actual.IsOtherCollection(recoveredRoot))
                     return new(file, null);
             }
+            // A retry can repair the latest complete publication. Follow
+            // its bytes without issuing a new scan or advancing its rank.
+            // Never promote an unrelated replacement or a partial prefix.
+            bool repair = false;
+            if (!scan.HasValue && !partial && actual == expected && !string.IsNullOrEmpty(actual.Digest)
+                && gate.Length == state.Length)
+            {
+                gate.ReadExactly(state);
+                repair = BinaryPrimitives.ReadInt64LittleEndian(state[24..]) > 0
+                    && actual.Digest == Convert.ToHexString(state[32..])
+                    && actual.ContainsCatalogue(stamp, tunes.Count);
+            }
             using var digest = SHA256.Create();
             AtomicFile.Write(file, stream =>
             {
@@ -1247,9 +1265,9 @@ internal sealed class TuneIndex
                 }
             });
             byte[] written = digest.Hash!;
-            if (scan is { } writer)
+            if (scan.HasValue || repair)
             {
-                if (!partial)
+                if (!partial && scan is { } writer)
                     BinaryPrimitives.WriteInt64LittleEndian(state[24..], writer.Number);
                 written.CopyTo(state[32..]);
                 gate.Position = 24;

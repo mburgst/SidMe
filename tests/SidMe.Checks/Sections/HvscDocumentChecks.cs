@@ -18,6 +18,7 @@ internal static partial class HvscDocumentChecks
     public static void Run(CheckRunner r, string fixture)
     {
         RunIdentities(r, fixture);
+        RunListings(r, fixture);
 
         r.Check("a foreign length lookup cannot redirect a local STIL entry", () =>
         {

@@ -248,6 +248,60 @@ internal static class PlaybackFailureChecks
             return s.Player.CacheInfo.PlayingFromCache && s.Player.CurrentTime == TimeSpan.FromMilliseconds(100);
         });
 
+        foreach (string action in new[] { "file", "subtune", "failed", "reported" })
+        r.Check($"one WAV outcome when a live failure triggers auto-advance ({action})", () =>
+        {
+            int songs = action == "file" ? 1 : 2;
+            byte[] sid = Fixtures.JamPsid();
+            sid[15] = (byte)songs;
+            var (root, files) = Fixtures.ShortTuneCollection(env.Scratch, $"wav-auto-{action}",
+                ["A.sid", "B.sid"], songs, "0:04", i => i == 0 ? sid : null);
+            using var s = Open(root);
+            var p = s.Player;
+            s.LoadTune(files[0]);
+            WaitFor(() => !p.IsPlaying && !p.CacheInfo.Rendering);
+            if (string.IsNullOrEmpty(p.AudioDebug.LastError) || p.CurrentTime >= TimeSpan.FromSeconds(4))
+                return false;
+
+            // Start the export after the device has stopped, before the
+            // first poll observes the failure and discards the old cache.
+            var status = new StatusLine();
+            using var driver = new SessionDriver(s, status);
+            driver.Start();
+            string path = Path.Combine(root, "first.wav");
+            byte[] original = "earlier export"u8.ToArray();
+            File.WriteAllBytes(path, original);
+            p.StartCacheRender(TimeSpan.FromSeconds(action == "reported" ? 1 : 4), path);
+            driver.ObserveRender(p.CacheInfo with { Rendering = true, WavPath = path }, out _);
+            if (action is "failed" or "reported")
+                WaitFor(() => !p.CacheInfo.Rendering);
+            if (action == "reported")
+                driver.ReportFinishedRender(p.CacheInfo);
+            for (int i = 0; i < 3; i++)
+            {
+                driver.WatchPlayback();
+                driver.ReportFinishedRender(p.CacheInfo);
+            }
+
+            if (songs == 1 ? s.CurrentFile != files[1] : p.CurrentInfo.CurrentSong != 2)
+                return false;
+            string next = songs == 1 ? "B.sid" : "Subtune 2 of 2";
+            if (!status.History.Any(e => e.Text.Contains("Playback stopped:") && e.Text.Contains(next)))
+                return false;
+            var reports = status.History.Where(e => e.Text.Contains("WAV")).ToArray();
+            var final = p.LastExport(path);
+            if (reports.Length != 1 || final.Rendering)
+                return false;
+            if (action == "reported")
+                return final.LastResult == 0 && reports[0].Text.Contains("WAV written:")
+                    && new FileInfo(path).Length == 44 + p.SampleRate * 4;
+            if (!File.ReadAllBytes(path).SequenceEqual(original))
+                return false;
+            return action == "failed"
+                ? final.LastResult < 0 && reports[0].IsError && reports[0].Text.Contains("WAV export failed:")
+                : final.LastResult == 1 && !reports[0].IsError && reports[0].Text.Contains("first.wav was cancelled");
+        });
+
         foreach (string action in new[] { "drop", "shuffle", "direct", "later batch" })
         foreach (string outcome in new[] { "success", "failure", "cancel" })
         r.Check($"one WAV {outcome} after a late SID rejection ({action})", () =>

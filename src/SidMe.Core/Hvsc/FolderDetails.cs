@@ -67,7 +67,8 @@ internal static class FolderDetails
     // A small selection needs only a few names and foreign catalogue
     // offsets. Larger lists share the full folder and identity maps.
     private const int DirectLookupLimit = 8;
-    private sealed record Row(string Key, TimeSpan?[] Lengths);
+    // A null key marks conflicting declarations for this exact spelling.
+    private sealed record Row(string? Key, TimeSpan?[] Lengths);
     private sealed record Stamp(long Length, DateTime Written, HvscDatabaseIndex.Sample Edges)
     {
         public static Stamp? Read(string path, Stamp? previous)
@@ -150,7 +151,7 @@ internal static class FolderDetails
         private readonly (Stamp?, Stamp?, Stamp?) _documents = Documents(Collection, Sources);
         public int Batch { get; set; }
         public bool Conflicts(string path, string key) =>
-            Lengths?.Conflicts(path, key, static (row, actual) => !row.Key.Equals(actual, StringComparison.OrdinalIgnoreCase)) == true;
+            Lengths?.Conflicts(path, key, static (row, actual) => !string.Equals(row.Key, actual, StringComparison.OrdinalIgnoreCase)) == true;
 
         public bool AllowsHeader(string file, string path, string? matched, string? key)
         {
@@ -166,7 +167,7 @@ internal static class FolderDetails
         public bool IsCurrent(int batch)
         {
             if (_documents != Documents(Collection, Sources) || (Collection.LocalLengths && Lengths is null)
-                || (Collection.StilPath is not null && Stil is null))
+                || (Collection.RelativePath is not null && Collection.StilPath is not null && Stil is null))
                 return false;
             foreach (var missing in Absent)
                 if (missing.Present(batch))
@@ -220,10 +221,12 @@ internal static class FolderDetails
             {
                 groups ??= batch.ToLookup(file => DirectoryOf(file, directory), StringComparer.Ordinal);
                 var selection = groups[directory];
-                // Only a directory listing guarantees that the later items
-                // belong to this folder. Playlist size alone says nothing.
+                // A few extra catalogue entries should not cost a new scan
+                // per page. For a mixed playlist the total alone says nothing
+                // about this directory, so bound speculative reads there.
                 if (selection.Count() >= folderCount ||
-                    (wholeFolder && revisiting && selection.Count() == BatchSize && files.Count >= folderCount))
+                    (revisiting && selection.Count() == BatchSize && files.Count >= folderCount - BatchSize
+                        && (wholeFolder || folderCount <= 1024)))
                     return null;
                 return new(selection.Select(file => Path.GetFileName(file)), StringComparer.OrdinalIgnoreCase);
             }
@@ -287,7 +290,7 @@ internal static class FolderDetails
 
         TimeSpan? length = null;
         bool stil = false;
-        if (data is not null && songs > 0)
+        if (data is not null && songs > 0 && (current || data.Collection.RelativePath is not null))
         {
             string path = data.Folder + Path.GetFileName(file);
             Row? listed = null;
@@ -325,7 +328,16 @@ internal static class FolderDetails
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
             }
 
-            if (data.Stil is { } entries)
+            // A loose file has no catalogue path. Only the active one
+            // needs a STIL lookup, using the identity just found above.
+            var entries = data.Stil;
+            if (source.RelativePath is null && key is not null && source.StilPath is string text
+                && source.StilLengthsPath is string catalogue && (original is not null || catalogue != source.SongLengthsPath))
+            {
+                try { entries = HvscDatabaseIndex.GetStilHeaders(text, cancel); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            }
+            if (entries is not null)
             {
                 // A missing or malformed local declaration cannot identify
                 // a foreign STIL entry. Only these exceptions need file I/O.
@@ -405,8 +417,11 @@ internal static class FolderDetails
                     }
                     if (entries.TryGetValue(path, out var first))
                     {
-                        if (!first.Key.Equals(key, StringComparison.OrdinalIgnoreCase))
+                        if (first.Key is not null && !first.Key.Equals(key, StringComparison.OrdinalIgnoreCase))
+                        {
                             (verify ??= new(StringComparer.OrdinalIgnoreCase)).Add(path);
+                            entries[path] = first with { Key = null };
+                        }
                         continue;
                     }
                     entries.Add(path, new Row(key, [.. SongLengthDatabase.ParseLengthList(line[(separator + 1)..].Trim())]));
@@ -419,7 +434,7 @@ internal static class FolderDetails
             }
         }
 
-        if (collection.StilPath is string stilPath)
+        if (collection.RelativePath is not null && collection.StilPath is string stilPath)
         {
             try
             {

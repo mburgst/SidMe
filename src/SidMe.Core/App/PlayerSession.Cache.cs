@@ -327,6 +327,11 @@ internal sealed partial class PlayerSession
 
         bool held = Player.CancelAndCheckForPause();
         AudioCacheInfo cache = Player.CacheInfo;
+        // A cancelled A cannot catch up with B. Withdraw the pending
+        // return (including a deferred end or draft) before the next poll.
+        // A late cancellation of just the WAV leaves a complete A usable.
+        if (IsReturnPending && cache is { Complete: false, LastResult: > 0 })
+            CancelPendingSwitch();
         bool finished = before.WavPath.Length > 0 && cache.LastResult <= 0;
         if (finished)
             _replacedRender = (RenderGeneration, cache, null);

@@ -671,6 +671,39 @@ internal static class PlaybackTransitionChecks
             return true;
         }, "live remains paused when A catches up, the previous B stays available and the cancellation hint names A");
 
+        r.Check("cancelling A's render withdraws a queued return, end or draft replacement", () =>
+        {
+            var (root, files) = Fixtures.ShortTuneCollection(env.Scratch, "cancel-return", ["A.sid"], 1, "0:10");
+            using var session = new PlayerSession(new SidPlayer(env.Roms),
+                new AppConfiguration { Volume = 0, AutoAdvance = false, HvscRootFolder = root }, env.Roms);
+            var p = session.Player;
+            session.Reopen(files[0], 1);
+            session.ToggleCompare();
+            session.CancelCacheRender();
+            if (!WaitFor(() => { session.Poll(); return p.CompareInfo is { HeardOther: true, Complete: true }; }))
+                return false;
+            var original = session.Compared;
+            var position = TimeSpan.FromSeconds(8);
+            session.Seek(position);
+            foreach (Func<string> request in new Func<string>[]
+                { session.ToggleCompare, session.EndCompare, () => session.CompareWith(p.Settings with { Filter6581Curve = 0.9 }) })
+            {
+                request();
+                if (!session.IsReturnPending || !session.CancelCacheRender().Contains("B stays selected"))
+                    return false;
+                if (session.IsReturnPending || session.Poll() is not null || session.Compared != original
+                    || !p.CompareInfo.HeardOther || p.IsPlaying || p.CurrentTime != position)
+                    return false;
+            }
+            // Cancelling too late must leave an already rendered A available.
+            session.EndCompare();
+            if (!WaitFor(() => p.CacheInfo.Complete && !p.CacheInfo.Rendering))
+                return false;
+            session.CancelCacheRender();
+            session.Poll();
+            return session.Compared is null && !p.CompareInfo.HeardOther && !p.IsPlaying && p.CurrentTime == position;
+        });
+
         r.Check("the direct API refuses to replace an audible B without losing the paused position", () =>
         {
             using var session = Open();

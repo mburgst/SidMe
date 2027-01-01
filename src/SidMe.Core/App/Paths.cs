@@ -187,21 +187,58 @@ internal static class Paths
     }
 
     /// <summary>Share directory scans only within one read of a list.</summary>
-    internal static IEqualityComparer<string> ScannedFileNames(IEnumerable<string>? candidates = null)
+    internal static IEqualityComparer<string> ScannedFileNames(IEnumerable<string> candidates)
     {
         NameScan? scan = null;
         return EqualityComparer<string>.Create(
             (a, b) => a == b || (a is not null && b is not null &&
-                SameFile(a, b, scan ??= candidates is null ? new() : new(candidates))),
+                SameFile(a, b, scan ??= new(candidates))),
             StringComparer.OrdinalIgnoreCase.GetHashCode);
     }
 
     /// <summary>One full path per file, preserving the input order.</summary>
-    public static IEnumerable<string> UniqueFiles(IEnumerable<string> files)
+    public static IEnumerable<string> UniqueFiles(IEnumerable<string> files, int limit = int.MaxValue)
     {
-        var seen = new HashSet<string>(ScannedFileNames());
-        foreach (string file in files)
-            if (FullPath(file) is string path && seen.Add(path))
-                yield return path;
+        // Keep ordinary lists streaming. After a case collision a batch
+        // contains every name we may need to compare, including against
+        // earlier batches, since the two full paths agree apart from case.
+        var batch = new List<string>();
+        NameScan? scan = null;
+        bool compared = false;
+        bool Equal(string? a, string? b)
+        {
+            if (a == b) return true;
+            if (a is null || b is null || !a.Equals(b, StringComparison.OrdinalIgnoreCase)) return false;
+            // A lone pair needs neither a table nor the neighbouring names.
+            if (compared) scan ??= new NameScan(batch);
+            compared = true;
+            return SameFile(a, b, scan);
+        }
+
+        var seen = new HashSet<string>(EqualityComparer<string>.Create(Equal, StringComparer.OrdinalIgnoreCase.GetHashCode));
+        using var input = files.GetEnumerator();
+        while (seen.Count < limit)
+        {
+            if (!compared)
+            {
+                if (!input.MoveNext())
+                    yield break;
+                if (FullPath(input.Current) is string first && seen.Add(first))
+                    yield return first;
+                continue;
+            }
+            // Never read past a full drop, even inside a recursive listing.
+            batch.Clear();
+            int capacity = Math.Min(4096, limit - seen.Count);
+            while (batch.Count < capacity && input.MoveNext())
+                if (FullPath(input.Current) is string path)
+                    batch.Add(path);
+            scan = null;
+            foreach (string path in batch)
+                if (seen.Add(path))
+                    yield return path;
+            if (batch.Count < capacity)
+                yield break;
+        }
     }
 }

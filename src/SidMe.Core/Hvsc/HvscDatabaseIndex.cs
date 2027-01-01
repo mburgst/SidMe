@@ -219,6 +219,7 @@ internal static class HvscDatabaseIndex
     private struct PreferredCopy(string path)
     {
         private int? _alias;
+        private string? _spelling;
         private bool _ambiguous;
         public readonly int? Choice => _ambiguous ? null : _alias;
 
@@ -226,10 +227,22 @@ internal static class HvscDatabaseIndex
         {
             if (!candidate.Equals(path, StringComparison.OrdinalIgnoreCase))
                 return false;
-            bool exact = candidate == path;
-            _ambiguous = !exact && _alias is not null;
-            _alias = position;
-            return exact;
+            if (candidate == path)
+            {
+                _alias = position;
+                _ambiguous = false;
+                return true;
+            }
+            // Repeating a line does not introduce another spelling. Keep
+            // the first duration for this copy, just as for an exact match.
+            if (_spelling is null)
+            {
+                _spelling = candidate;
+                _alias = position;
+            }
+            else if (_spelling != candidate)
+                _ambiguous = true;
+            return false;
         }
     }
 
@@ -340,7 +353,7 @@ internal static class HvscDatabaseIndex
     {
         string folder = path[..(path.LastIndexOf('/') + 1)];
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { path[folder.Length..] };
-        bool conflict = false;
+        bool exact = false, conflict = false;
         foreach (var row in SongLengthsIn(database, folder, selectNames: _ => names))
         {
             int at = row.Line.IndexOf('=');
@@ -351,10 +364,14 @@ internal static class HvscDatabaseIndex
                 continue;
             bool different = !key.Equals(exceptKey, StringComparison.OrdinalIgnoreCase);
             if (row.Path == path)
-                return different;
+            {
+                if (different)
+                    return true;
+                exact = true;
+            }
             conflict |= different;
         }
-        return conflict;
+        return !exact && conflict;
     }
 
     // Reuse the indexed comments and hashes for STIL joins. Walk in document
@@ -448,7 +465,7 @@ internal static class HvscDatabaseIndex
         if (repeated is not null)
         {
             var declared = keys ?? NamedKeys(bytes, paths.Count, cancel);
-            var keyed = new Dictionary<string, UInt128>(StringComparer.Ordinal);
+            var keyed = new Dictionary<string, UInt128?>(StringComparer.Ordinal);
             var exact = new HashSet<string>(StringComparer.Ordinal);
             List<int> extra = [];
             for (int i = 0; i < paths.Count; i++)
@@ -457,8 +474,9 @@ internal static class HvscDatabaseIndex
                     continue;
                 if (!exact.Add(paths[i]))
                     extra.Add(i);
-                if (Array.BinarySearch(missing, i) < 0)
-                    keyed.TryAdd(paths[i], declared[i]);
+                if (Array.BinarySearch(missing, i) < 0 && !keyed.TryAdd(paths[i], declared[i])
+                    && keyed[paths[i]] != declared[i])
+                    keyed[paths[i]] = null; // No one key can confirm a differently spelled STIL header.
             }
             names = new(keyed);
             foreach (int i in extra)

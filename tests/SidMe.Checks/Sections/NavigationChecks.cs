@@ -8,7 +8,7 @@ using SidMe.Tui;
 
 namespace SidMe.Checks.Sections;
 
-internal static class NavigationChecks
+internal static partial class NavigationChecks
 {
     private sealed class LastIndex : Random
     {
@@ -33,6 +33,8 @@ internal static class NavigationChecks
     {
         if (!r.Section("Playlist navigation", Needs.Player))
             return;
+
+        RejectedSelections(r, env);
 
         r.Check("turning off automatic advance keeps a pending media Stop or Pause", () =>
         {

@@ -31,6 +31,7 @@ internal sealed partial class PlayerSession : IDisposable
     /// <summary>Whether the tune was playing when the loop last looked.</summary>
     private bool _wasPlaying;
     private bool _recordOnPlay;
+    private bool _noteSubtuneOnPlay;
 
     /// <summary>
     /// The song has reached its end while a WAV export was running. Moving on would
@@ -261,7 +262,7 @@ internal sealed partial class PlayerSession : IDisposable
             if (hadTune && !Player.HasTune)
             {
                 AbandonedExportNote(deferCancellation: true);
-                ResetTransport();
+                ResetTransport(rejectedLoad: true);
                 DropSheet();
                 CurrentFile = null;
                 Hvsc = HvscTuneMetadata.Empty;
@@ -279,6 +280,7 @@ internal sealed partial class PlayerSession : IDisposable
         ResetTransport();
 
         CurrentFile = path;
+        _noteSubtuneOnPlay = false;
         DropSheet();
         Header = null;   // until it is read below: never the last tune's
         Routine = null;
@@ -326,10 +328,16 @@ internal sealed partial class PlayerSession : IDisposable
     private static string? SaveNote(string? saveWarning) =>
         saveWarning is null ? null : $"Settings not saved: {saveWarning}";
 
-    private void ResetTransport(bool keepComparison = false)
+    private void ResetTransport(bool keepComparison = false, bool rejectedLoad = false)
     {
         SongGeneration++;
-        CancelPendingFiles();
+        // Losing the loaded tune invalidates its automatic advance. A
+        // rejected replacement does not supersede a manual selection,
+        // including one displaced while trying the next batch of a drop.
+        if (rejectedLoad && _pendingFiles?.Ended is null)
+            ClearPendingEnd();
+        else
+            CancelPendingFiles();
         CancelPendingSwitch();
         if (!keepComparison)
             _compared = null;
@@ -345,6 +353,8 @@ internal sealed partial class PlayerSession : IDisposable
         Player.Play(out prefillFailed);
         _wasPlaying = true;
         _endHandled = false;
+        if (_noteSubtuneOnPlay)
+            NoteSubtune();
         if (_queue.HistoryPending && CurrentFile is string file)
             _queue.Heard(file);
         if (!automatic)
@@ -444,6 +454,7 @@ internal sealed partial class PlayerSession : IDisposable
         _failedFiles = null;
         // The next explicit start is a new choice. Pause leaves this alone.
         _recordOnPlay = true;
+        _noteSubtuneOnPlay = false;
         // Stop rewinds both caches to A. A pending switch must not undo
         // that choice at the next poll, even if B finishes in the meantime.
         ResetTransport(keepComparison: true);
@@ -921,15 +932,20 @@ internal sealed partial class PlayerSession : IDisposable
         int next = info.CurrentSong % Math.Max(1, info.Songs) + 1;
         if (info.Songs > 1 && next != _firstSubtune)
         {
+            // A live failure can move on while a WAV is still running.
+            // Preserve its final result for the driver just as a file change does.
+            RememberExport();
             Player.SetSubtune(next);
+            AbandonedExportNote(deferCancellation: true);
             ResetTransport();
             RenderChanged();
             Hvsc = Hvsc.WithSubtune(Player.CurrentInfo.CurrentSong);
+            // Confirm an automatic change only once this subtune starts,
+            // even if playback has to wait for a complete PCM render.
+            _noteSubtuneOnPlay = !_recordOnPlay;
             string? playFailure = TryPlay(automatic: true);
             string? saveWarning = null;
-            if (!_recordOnPlay)
-                NoteSubtune();
-            else if (!_awaitingShortTrack && CurrentFile is string file)
+            if (_recordOnPlay && playFailure is null && CurrentFile is string file)
                 saveWarning = RecordSelection(file);
             string? prerenderFailure = TryStartPrerender().Failure;
             return Compose(
@@ -1049,6 +1065,7 @@ internal sealed partial class PlayerSession : IDisposable
     /// <summary>Keeps the subtune now playing for the next start, written once the keys have rested.</summary>
     private void NoteSubtune()
     {
+        _noteSubtuneOnPlay = false;
         Config.LastSidFile = CurrentFile;
         Config.LastDirectory = _lastDirectory;
         Config.LastSubtune = Player.CurrentInfo.CurrentSong;

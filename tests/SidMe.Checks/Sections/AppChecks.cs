@@ -85,6 +85,56 @@ internal static class AppChecks
                 && Paths.IndexOf([a, lower], Path.Combine(root, "a.SID")) == -1;
         }, "A, ./A and B advance to B, with a second casing kept only when it is a separate file");
 
+        r.Check("drop and shuffle comparisons ignore unrelated directory entries", () =>
+        {
+            string dir = Directory.CreateDirectory(Path.Combine(env.Scratch, "sparse-drop")).FullName;
+            string[] names = [.. Enumerable.Range(1, 8).Select(i => Path.Combine(dir, $"A{i}.sid"))];
+            string[] variants = [.. names.Select(n => Path.ChangeExtension(n, ".SID"))];
+            foreach (string file in names) File.WriteAllBytes(file, []);
+            bool separate = !File.Exists(variants[0]);
+            if (separate)
+                foreach (string file in variants) File.WriteAllBytes(file, []);
+            for (int i = 0; i < 1024; i++)
+                File.WriteAllBytes(Path.Combine(dir, $"neighbour-{i}.txt"), []);
+
+            foreach (int pairs in new[] { 1, 8 })
+            {
+                string[] files = [.. names, .. variants.Take(pairs)];
+                string[] wanted = separate ? files : names;
+                var queue = new PlayQueue(new AppConfiguration { PlayOrder = PlayOrders.ShuffleFolder });
+                queue.SetPlaylist(files);
+                _ = PlayQueue.Collect(files);
+                long before = GC.GetAllocatedBytesForCurrentThread();
+                var collected = PlayQueue.Collect(files);
+                queue.SetPlaylist(collected);
+                long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+                Console.WriteLine($"          {pairs} aliases and 1024 neighbours, drop and selection: {bytes:N0} bytes");
+                if (bytes >= 128 * 1024 || !collected.SequenceEqual(wanted) || !queue.Playlist.SequenceEqual(wanted))
+                    return false;
+            }
+            return true;
+        });
+
+        r.Check("a bounded drop stops at its last distinct path even across duplicate batches", () =>
+        {
+            string dir = Directory.CreateDirectory(Path.Combine(env.Scratch, "bounded-drop")).FullName;
+            // Both spellings are offline, so neither can be discarded.
+            // The first comparison switches to batched reads with one
+            // playlist slot left. Repeating b must not consume that slot.
+            string a = Path.Combine(dir, "A.sid"), b = Path.Combine(dir, "A.SID"), c = Path.Combine(dir, "C.sid");
+            IEnumerable<string> Stream()
+            {
+                yield return a;
+                yield return Path.Combine(dir, ".", "A.sid");
+                yield return a;
+                yield return b;
+                yield return b;
+                yield return c;
+                throw new InvalidOperationException("Read beyond the third distinct path.");
+            }
+            return Paths.UniqueFiles(Stream(), 3).SequenceEqual([a, b, c]);
+        });
+
         r.Check("a folder drop avoids directory links and still finds ordinary subfolders", () =>
         {
             string root = Directory.CreateDirectory(Path.Combine(env.Scratch, "playlist-tree")).FullName;

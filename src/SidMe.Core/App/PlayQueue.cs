@@ -65,7 +65,7 @@ internal sealed class PlayQueue(AppConfiguration config)
             files.Count > 0 && files.Count < _playlist.Count)
         {
             string[] distinct = [.. Paths.UniqueFiles(_playlist)];
-            if (distinct.SequenceEqual(files, Paths.ScannedFileNames()))
+            if (distinct.SequenceEqual(files, Paths.ScannedFileNames(distinct)))
             {
                 RetainPlaylist(distinct);
                 return;
@@ -97,7 +97,7 @@ internal sealed class PlayQueue(AppConfiguration config)
             var remaining = kept.ToHashSet(StringComparer.Ordinal);
             if (_missed is { Count: > 0 })
             {
-                var retained = new HashSet<string>(_missed.Where(remaining.Contains), Paths.ScannedFileNames());
+                var retained = new HashSet<string>(_missed.Where(remaining.Contains), Paths.ScannedFileNames(_missed));
                 for (int i = 0; i < _round.Count; i++)
                 {
                     if (!remaining.Contains(_round[i]) && retained.TryGetValue(_round[i], out string? first))
@@ -140,7 +140,7 @@ internal sealed class PlayQueue(AppConfiguration config)
     {
         int first = -1;
         // A single pair needs only the streaming directory comparison.
-        var scan = group.Count > 2 ? new Paths.NameScan() : null;
+        var scan = group.Count > 2 ? new Paths.NameScan([file]) : null;
         foreach (int index in group)
         {
             if (_redundant?.Contains(index) == true || !Paths.SameFile(Path.GetFullPath(_playlist[index]), file, scan))
@@ -166,9 +166,17 @@ internal sealed class PlayQueue(AppConfiguration config)
         if (_playlist.Count != files.Count)
             return false;
         Paths.NameScan? scan = null;
+        bool compared = false;
         for (int i = 0; i < files.Count; i++)
-            if (_playlist[i] != files[i] && !Paths.SameFile(Path.GetFullPath(_playlist[i]), Path.GetFullPath(files[i]), scan ??= new()))
+        {
+            if (_playlist[i] == files[i])
+                continue;
+            if (compared)
+                scan ??= new Paths.NameScan(_playlist.Where((path, j) => path != files[j]).Select(Path.GetFullPath));
+            if (!Paths.SameFile(Path.GetFullPath(_playlist[i]), Path.GetFullPath(files[i]), scan))
                 return false;
+            compared = true;
+        }
         return true;
     }
 
@@ -245,8 +253,11 @@ internal sealed class PlayQueue(AppConfiguration config)
     /// </summary>
     public IEnumerable<string?> Previous(string? current)
     {
-        // A failed automatic start has not displaced the last heard tune.
-        // In that case the newest entry is already the first candidate.
+        // A failed live start or an engine rejection after unloading the
+        // old file leaves the newest heard tune available. Decide once
+        // for the whole walk, including its eventual commit in Heard.
+        if (current is null)
+            HistoryPending = true;
         int fromEnd = HistoryPending ? 1 : 2;
         while (_history.Count >= fromEnd)
         {
@@ -333,7 +344,7 @@ internal sealed class PlayQueue(AppConfiguration config)
                 // any previously heard neighbours then, but no file twice.
                 // A new scan for each draw, never retained across folder
                 // edits. One manual selection cannot cause repeated scans.
-                var manual = _manual.Count > 1 ? new HashSet<string>(_manual, Paths.ScannedFileNames()) : _manual;
+                var manual = _manual.Count > 1 ? new HashSet<string>(_manual, Paths.ScannedFileNames(_manual)) : _manual;
                 fullRound = manual.Count == 0 || _round.RemoveAll(manual.Contains) == 0;
                 _manual.Clear();
                 if (attempted is not null)
@@ -468,7 +479,7 @@ internal sealed class PlayQueue(AppConfiguration config)
     {
         var files = paths.SelectMany(path => Directory.Exists(path) ? TunesBelow(path) : [path])
             .Where(file => file.EndsWith(".sid", StringComparison.OrdinalIgnoreCase));
-        return [.. Paths.UniqueFiles(files).Take(PlaylistLimit)];
+        return [.. Paths.UniqueFiles(files, PlaylistLimit)];
     }
 
     private static IEnumerable<string> TunesBelow(string folder)

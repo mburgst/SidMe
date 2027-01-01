@@ -302,7 +302,7 @@ every tune in the background, which can take some minutes. Until then file and
 folder names are searched. After a download there is nothing left to read.
 The first search with an index from before 1.5.9 checks it against the
 song length catalogue and can take as long as a new scan. SidMe reuses
-indexes from 1.5.9 through 1.5.15. If only a timestamp changes, SidMe checks
+indexes from 1.5.9 through 1.5.16. If only a timestamp changes, SidMe checks
 the contents before rebuilding catalogue or STIL data. A timestamp change
 alone preserves the indexed titles of temporarily offline files.
 The search counts a repeated path only once, including when its file is
@@ -312,7 +312,10 @@ To retry a larger set or rescan local edits, choose the current collection folde
 again with `H` or the folder picker. The next search rebuilds its index.
 Checking for updates with `D` keeps that request if the collection is current.
 If another player has completed a rescan of this catalogue, the next search
-after `D` can pick it up. When two rescans overlap, the later successful
+after `D` can pick it up, including files recovered after that scan.
+If a file is temporarily offline, the window keeps its last known title
+for the same catalogue and path, marking the file unavailable until it can
+be checked again. When two rescans overlap, the later successful
 one takes precedence. A cancelled scan or a retry of a missing tune cannot
 replace a complete index for that catalogue.
 
@@ -387,6 +390,8 @@ moving on. Turning off auto-advance with `A` cancels a waiting change and
 lets the export finish. Turning it back on leaves a stopped tune stopped.
 The player reports the result once, even if you change tunes before the
 next status update or the catalogue changes the song length during export.
+If playback fails during export and advances to another subtune, the player
+also reports whether the WAV was written, cancelled or could not be saved.
 
 `Z` changes what comes after the last subtune, for auto-advance and `PgDn` alike:
 the next file in the folder (stopping after the last), the folder in a loop, the
@@ -400,12 +405,15 @@ If a tune fails to start, shuffle tries the remaining candidates before stopping
 During that search, `PgUp` can still return to the last tune you heard.
 An automatic selection that fails to start live enters the history only
 if playback subsequently starts, for instance from its finished PCM cache.
+An automatic subtune change updates the resume point only once the new
+subtune starts playing.
 If all other playable tunes in a small HVSC are in the recent history,
 shuffle can play the least recently heard one again. Removing the collection
 while shuffling HVSC switches to folder order.
 A failed manual selection leaves the current playlist and navigation intact.
 Both players skip missing files in a multi-file drop. A pending drop
-survives a change of playback order or collection folder.
+survives a change of playback order or collection folder, as well as a
+replacement selection in which every file fails to load.
 When a drop, shuffle (including `PgUp`) or automatic advance encounters many damaged files,
 the player checks up to 20 candidates per pass and continues where it left
 off. Press `X` to cancel the selection. Picking a title in a filtered playlist
@@ -503,7 +511,7 @@ Do not redistribute Commodore ROMs unless you have the rights to do so.
 
 ## Building
 
-SidMe 1.5.16 uses bridge ABI 18. Rebuild the native bridge before the
+SidMe 1.5.17 uses bridge ABI 18. Rebuild the native bridge before the
 .NET projects. The audio diagnostics count live underruns, PCM underruns,
 callbacks waiting for a seek and normal PCM endings separately.
 The native build scripts run the PCM, live buffer and WAV checks via CTest.

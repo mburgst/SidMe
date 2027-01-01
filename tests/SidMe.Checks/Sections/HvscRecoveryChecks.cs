@@ -78,6 +78,51 @@ internal static class HvscRecoveryChecks
             return true;
         });
 
+        foreach (bool reopen in new[] { false, true })
+        r.Check($"a repaired publication remains visible to a different player ({(reopen ? "reopen" : "retry")})", () =>
+        {
+            var (root, files) = Fixtures.ShortTuneCollection(fixture, "publish-repaired-" + reopen,
+                ["A.sid", "B.sid"], 1, "0:11", i => Tune(i == 0 ? "Original" : "Second"));
+            string db = Lengths(root), cache = Path.Combine(root, "shared.bin");
+            TuneIndex Read(bool rebuild = false) => TuneIndex.Load(root, db, null, null, default, cache, rebuild);
+            var first = Read(true);
+            File.WriteAllBytes(files[0], Tune("Repaired"));
+            File.Move(files[1], files[1] + ".away");
+            var rescan = Read(true);
+            File.Move(files[1] + ".away", files[1]);
+            var repaired = reopen ? Read() : rescan.RetryTitles(root, db, null, false, default);
+            var latest = first.RefreshPublished(root, db, null, default);
+            return first.Find("title:original", 2).Total == 1 && rescan.Unavailable == 1
+                && repaired.Unavailable == 0 && latest.Unavailable == 0
+                && latest.Find("title:repaired", 2).Total == 1 && latest.Find("title:second", 2).Total == 1
+                && ReferenceEquals(latest, latest.RefreshPublished(root, db, null, default));
+        });
+
+        r.Check("a refresh retains a known offline title without borrowing its STIL or technical facts", () =>
+        {
+            var (root, files) = Fixtures.ShortTuneCollection(fixture, "publish-offline",
+                ["A.sid", "B.sid"], 1, "0:11", i => Tune(i == 0 ? "Original" : "Second"));
+            string db = Lengths(root), stil = Stil(root), cache = Path.Combine(root, "shared.bin");
+            File.WriteAllText(stil, "/MUSICIANS/T/A.sid\nCOMMENT: Apricot\n");
+            TuneIndex Scan() => TuneIndex.Load(root, db, stil, null, default, cache, rebuild: true);
+            var before = Scan();
+            if (before.Find("stil:apricot", 2).Total != 1) return false;
+            File.Move(files[0], files[0] + ".away");
+            File.WriteAllBytes(files[1], Tune("Changed"));
+            _ = Scan();
+            var refreshed = before.RefreshPublished(root, db, stil, default);
+            if (refreshed.Unavailable != 1 || refreshed.Find("title:original", 2).Shown.SingleOrDefault()
+                    is not { ReadFailed: true, Facts: null }
+                || refreshed.Find("stil:apricot", 2).Total != 0 || refreshed.Find("title:changed", 2).Total != 1)
+                return false;
+            File.Move(files[0] + ".away", files[0]);
+            var back = refreshed.RetryTitles(root, db, stil, false, default);
+            if (back.Unavailable != 0 || back.Find("stil:apricot", 2).Total != 1) return false;
+            File.WriteAllBytes(files[0], [1, 2, 3]);
+            _ = Scan();
+            return back.RefreshPublished(root, db, stil, default).Find("title:original", 2).Total == 0;
+        });
+
         r.Check("a later cancelled or unreadable scan leaves the completed rescan publishable", () =>
         {
             foreach (string kind in new[] { "cancel", "other", "failed" })
@@ -184,16 +229,18 @@ internal static class HvscRecoveryChecks
             return true;
         });
 
-        foreach (string change in new[] { "catalogue", "collection", "install", "external" })
+        foreach (string change in new[] { "catalogue", "collection", "install", "external", "retry", "reopen" })
         r.Check($"a later {change} survives an earlier publication between reading and saving", () =>
         {
+            bool repair = change is "retry" or "reopen";
             var (root, files) = Fixtures.ShortTuneCollection(fixture, "write-order-" + change,
-                ["A.sid"], 1, "0:11", _ => Tune("Alpha"));
+                repair ? ["A.sid", "B.sid"] : ["A.sid"], 1, "0:11", _ => Tune("Alpha"));
             string cache = Path.Combine(root, "overlap.bin");
             string db = Lengths(root);
             _ = TuneIndex.Load(root, db, null, null, default, cache);
             byte[] baseline = File.ReadAllBytes(cache);
             File.WriteAllBytes(files[0], Tune("Bravo"));
+            if (repair) File.Move(files[1], files[1] + ".away");
             using var ready = new ManualResetEventSlim();
             using var finish = new ManualResetEventSlim();
             var older = Task.Run(() => TuneIndex.Load(root, db, null, done =>
@@ -207,6 +254,15 @@ internal static class HvscRecoveryChecks
             {
                 finish.Set();
                 older.GetAwaiter().GetResult();
+                if (repair)
+                {
+                    File.Move(files[1] + ".away", files[1]);
+                    var completed = change == "retry"
+                        ? older.Result.RetryTitles(root, db, null, false, default)
+                        : TuneIndex.Load(root, db, null, null, default, cache);
+                    if (older.Result.Unavailable != 1 || completed.Unavailable != 0)
+                        throw new InvalidOperationException("The intervening repair did not complete.");
+                }
                 // Simulate an unrelated replacement after the earlier
                 // writer has released the lock. Its receipt no longer fits.
                 if (change == "external")
@@ -220,8 +276,8 @@ internal static class HvscRecoveryChecks
             {
                 if (!ready.Wait(TimeSpan.FromSeconds(30)))
                     return false;
-                var (target, tunes) = change == "collection"
-                    ? Fixtures.ShortTuneCollection(fixture, "write-other", ["A.sid"], 1, "0:33")
+                var (target, tunes) = change == "collection" || repair
+                    ? Fixtures.ShortTuneCollection(fixture, "write-other-" + change, ["A.sid"], 1, "0:33")
                     : (root, files);
                 string lengths = Lengths(target);
                 File.WriteAllBytes(tunes[0], Tune("Chico"));
