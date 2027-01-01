@@ -48,8 +48,9 @@ internal static class AbiChecks
                 Marshal.Prelink(import);
 
             Console.WriteLine($"          {imports.Length} imports bound");
-            return imports.Length == 37;
-        }, "all 37 imports, one per SIDFP_API export in sidfp_bridge.h, resolve without being called");
+            // ABI 18 adds sidfp_cache_get_last_export for a displaced WAV job.
+            return imports.Length == 38;
+        }, "all imports, one per SIDFP_API export in sidfp_bridge.h, resolve without being called");
 
         r.Check("the tune-info struct still agrees field for field", () =>
         {
