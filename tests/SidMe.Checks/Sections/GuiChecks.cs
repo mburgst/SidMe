@@ -148,6 +148,36 @@ internal static class GuiChecks
             finally { window.Close(); }
         }, "S, Space and drops supersede older keys. A later Next still works, including across volume changes");
 
+        Check("the play order control preserves Stop and a local toggle cancels a pending drop", () =>
+        {
+            (PlayerViewModel player, MainWindow window) = Open(new StartRequest.PlayFile(tunes[0], 1));
+            using PlayerSession session = player.Session;
+            try
+            {
+                Action<MediaCommand>? send = null;
+                player.UseMediaKeys(press => { send = press; return null; });
+                foreach (bool cycle in new[] { true, false })
+                {
+                    player.Play(tunes[0]);
+                    send!(MediaCommand.Stop);
+                    if (cycle)
+                        player.CyclePlayOrder();
+                    else
+                        player.PlayOrder = PlayerViewModel.PlayOrderChoices[0];
+                    player.Tick();
+                    if (session.CurrentFile != tunes[0] || session.Player.IsPlaying || player.IsPlaying)
+                        return false;
+                }
+                window.OpenDropped([.. Enumerable.Range(1, 20).Select(i => Path.Combine(root, $"gone{i}.sid")), tunes[1]]);
+                if (!session.HasPendingFiles)
+                    return false;
+                player.TogglePlay();
+                player.Tick();
+                return !session.HasPendingFiles && !player.IsPlaying && !session.Player.IsPlaying && session.CurrentFile == tunes[0];
+            }
+            finally { window.Close(); }
+        }, "changing order does not lose Stop, and Play/Pause does not replay A while a drop is pending");
+
         Check("a file change closes the old subtune list and ignores its late selection", () =>
         {
             (PlayerViewModel player, MainWindow window) = Open(new StartRequest.PlayFile(tunes[0], 0));

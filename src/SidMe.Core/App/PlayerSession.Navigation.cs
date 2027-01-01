@@ -13,9 +13,11 @@ internal sealed partial class PlayerSession
     // spans several batches. Never retain a chain of large playlists.
     private PendingFiles? _displaced;
     private bool _recheckEnd;
-    private (int Attempt, long Due)? _shuffleRetry;
+    private (int Attempt, long Due, string? LiveFailure)? _shuffleRetry;
     private bool RecheckingEnd => _recheckEnd && AutoAdvance && CurrentSongLength is not null;
     internal bool HasPendingFiles => _pendingFiles is not null || RecheckingEnd;
+    // Only a new transport request supersedes older media callbacks.
+    // Refreshing a collection or changing the order just invalidates a draw.
     internal long SelectionGeneration { get; private set; }
     public long DropGeneration { get; private set; }
 
@@ -48,7 +50,6 @@ internal sealed partial class PlayerSession
             draw.Dispose();
             _pendingFiles = _displaced;
             _displaced = null;
-            SelectionGeneration++;
         }
         else if (_pendingFiles?.Playlist is null)
             CancelPendingFiles(reconsiderEnd: true);
@@ -64,8 +65,10 @@ internal sealed partial class PlayerSession
         // A new order or catalogue invalidates the draw, not the fact that
         // the tune ended. Poll checks the current length before trying again.
         // Explicit cancellation, pause, stop and a successful load clear it.
-        SelectionGeneration++;
-        _shuffleRetry = null;
+        if (!reconsiderEnd)
+            SelectionGeneration++;
+        if (!reconsiderEnd || _shuffleRetry?.LiveFailure is null)
+            _shuffleRetry = null;
         _recheckEnd = reconsiderEnd && (_recheckEnd || _pendingFiles?.Ended is not null);
         _pendingFiles?.Dispose();
         _pendingFiles = null;

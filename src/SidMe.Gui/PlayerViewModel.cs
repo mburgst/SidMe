@@ -72,8 +72,19 @@ internal sealed class PlayerViewModel : ViewModel
         return accepted;
     }
     public void PlayFromList(IReadOnlyList<string> files, string file) => Run(() => Session.PlayFromList(files, file));
-    public void ToggleFavourite() => Run(Session.ToggleFavourite, needsTune: true);
-    public void TogglePlay() => Run(Session.TogglePlay, needsTune: true);
+    public void ToggleFavourite()
+    {
+        // A context menu or another player may have refreshed the library
+        // since this star was painted. Apply the action the user saw.
+        if (_starFile is string file)
+        {
+            bool desired = !IsFavourite;
+            Run(() => Session.SetFavourite(file, desired));
+        }
+        else
+            Run(() => "Load a SID first.");
+    }
+    public void TogglePlay() => Run(Session.TogglePlay);
     public void Stop() => Run(Session.Stop);
     public void NextSubtune() => Run(() => Session.StepSubtune(+1), needsTune: true);
     public void PreviousSubtune() => Run(() => Session.StepSubtune(-1), needsTune: true);
@@ -205,6 +216,7 @@ internal sealed class PlayerViewModel : ViewModel
     public bool IsComparing { get => _isComparing; private set => Set(ref _isComparing, value); }
 
     private bool _isFavourite;
+    private string? _starFile;
     public bool IsFavourite { get => _isFavourite; private set => Set(ref _isFavourite, value); }
     private string _memoryTip = "";
 
@@ -378,7 +390,8 @@ internal sealed class PlayerViewModel : ViewModel
 
         ShowTune(info);
 
-        IsFavourite = Library.RefreshLists(HasTune ? Session.CurrentFile : null);
+        _starFile = HasTune ? Session.CurrentFile : null;
+        IsFavourite = Library.RefreshLists(_starFile);
         Library.MarkPlaying(HasTune ? Session.CurrentFile : null);
         Settings.SessionChanged();
     }

@@ -68,8 +68,27 @@ internal static class FolderDetails
     // offsets. Larger lists share the full folder and identity maps.
     private const int DirectLookupLimit = 8;
     private sealed record Row(string Key, TimeSpan?[] Lengths);
+    private readonly record struct Stamp(long Length, DateTime Written)
+    {
+        public static Stamp Of(string? path)
+        {
+            if (path is null)
+                return default;
+            var file = new FileInfo(path);
+            return file.Exists ? new Stamp(file.Length, file.LastWriteTimeUtc) : default;
+        }
+    }
+
     private sealed record Metadata(string Folder, HvscCollection Collection, HvscPathMap<Row>? Lengths,
-        HvscPathMap<long>? Stil, Func<UInt128, bool>? ForeignStil, HashSet<string>? Selected);
+        HvscPathMap<long>? Stil, Func<UInt128, bool>? ForeignStil, HashSet<string>? Selected)
+    {
+        private readonly (Stamp, Stamp, Stamp) _documents = Documents(Collection);
+        public int Batch { get; set; }
+        public bool IsCurrent() => _documents == Documents(Collection);
+        private static (Stamp, Stamp, Stamp) Documents(HvscCollection collection) =>
+            (Stamp.Of(collection.SongLengthsPath), Stamp.Of(collection.StilPath),
+             collection.StilLengthsPath == collection.SongLengthsPath ? default : Stamp.Of(collection.StilLengthsPath));
+    }
 
     // Most rows are siblings. Reuse an exact directory spelling without
     // allocating a substring on both the grouping and the reading pass.
@@ -80,16 +99,22 @@ internal static class FolderDetails
 
     /// <summary>Resolve each directory once and deliver results in the caller's order.</summary>
     public static IEnumerable<IReadOnlyList<TuneDetails>> Read(IReadOnlyList<string> files, string? hvscRoot, CancellationToken cancel,
-        string? currentFile = null)
+        string? currentFile = null, bool wholeFolder = false)
     {
         cancel.ThrowIfCancellationRequested();
         var folders = new Dictionary<string, Metadata?>(StringComparer.Ordinal);
         var headers = new Dictionary<string, HvscPathMap<long>>(StringComparer.Ordinal);
         var matches = new Dictionary<(string Lengths, string Stil), Func<UInt128, bool>>();
         string directory = string.Empty;
+        int batchNumber = 0;
         var options = new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = cancel };
         foreach (string[] batch in files.Chunk(BatchSize))
         {
+            // The caller can hold the iterator while the collection is
+            // updated. Never join fresh lengths with the previous STIL map.
+            batchNumber++;
+            headers.Clear();
+            matches.Clear();
             // Group only the visible batch. A playlist may be abandoned
             // here, before any of the later directories are requested.
             ILookup<string, string>? groups = null;
@@ -97,10 +122,10 @@ internal static class FolderDetails
             {
                 groups ??= batch.ToLookup(file => DirectoryOf(file, directory), StringComparer.Ordinal);
                 var selection = groups[directory];
-                // A long listing of one complete directory should not
-                // reread the same run for every subsequent block.
+                // Only a directory listing guarantees that the later items
+                // belong to this folder. Playlist size alone says nothing.
                 if (selection.Count() >= folderCount ||
-                    (revisiting && selection.Count() == BatchSize && files.Count >= folderCount))
+                    (wholeFolder && revisiting && selection.Count() == BatchSize && files.Count >= folderCount))
                     return null;
                 return new(selection.Select(file => Path.GetFileName(file)), StringComparer.OrdinalIgnoreCase);
             }
@@ -114,13 +139,28 @@ internal static class FolderDetails
                 {
                     directory = DirectoryOf(file, directory);
                     bool known = folders.TryGetValue(directory, out var previous);
+                    if (previous is not null && previous.Batch != batchNumber)
+                    {
+                        if (!previous.IsCurrent())
+                        {
+                            previous = null;
+                            known = false;
+                            folders.Remove(directory);
+                        }
+                        else
+                            previous.Batch = batchNumber;
+                    }
                     data[i] = previous;
                     if (known && (previous?.Selected is not { } names ||
                         names.GetAlternateLookup<ReadOnlySpan<char>>().Contains(Path.GetFileName(file.AsSpan()))))
                         continue;
                     if (previous is not null || File.Exists(file))
+                    {
                         data[i] = folders[directory] = Collection(file, hvscRoot, headers, matches,
                             previous, SelectNames, files.Count <= DirectLookupLimit, cancel);
+                        if (data[i] is { } current)
+                            current.Batch = batchNumber;
+                    }
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
                 {
@@ -175,8 +215,9 @@ internal static class FolderDetails
                     {
                         key = actual;
                         original = identity?.HvscPath;
-                        conflict = listed is not null && SongLengthDatabase.IsMd5(listed.Key)
-                            && !listed.Key.Equals(actual, StringComparison.OrdinalIgnoreCase);
+                        conflict = (listed is not null && SongLengthDatabase.IsMd5(listed.Key)
+                            && !listed.Key.Equals(actual, StringComparison.OrdinalIgnoreCase))
+                            || (source.LocalLengths && original is not null && !original.Equals(path, StringComparison.OrdinalIgnoreCase));
                         if (identity is not null || conflict)
                             length = identity?.GetLengthForSubtune(start);
                     }

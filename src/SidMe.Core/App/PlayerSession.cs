@@ -354,26 +354,32 @@ internal sealed partial class PlayerSession : IDisposable
         }
     }
 
-    // The device can already be quiet after the final PCM block while Poll
-    // still owes the automatic advance. A media Pause must win that race.
+    // A final PCM block or an early live failure can leave the device
+    // quiet before Poll advances. A media Pause must win that race.
     internal bool HasPendingPlayback => _pendingFiles is not null || _recheckEnd || _advancePending
-        || (_wasPlaying && Player.CacheInfo.PlayingFromCache);
+        || (_wasPlaying && (Player.CacheInfo.PlayingFromCache ||
+            (AutoAdvance && CurrentSongLength is not null && !_endHandled)));
 
     internal string Pause()
     {
         bool cancelling = _pendingFiles is not null || _recheckEnd;
+        string? failure = _shuffleRetry?.LiveFailure;
         CancelPendingFiles();
         if (Player.IsPlaying)
             Player.Pause();
+        else if (_wasPlaying && !Player.CacheInfo.PlayingFromCache && Player.AudioDebug.LastError is { Length: > 0 } reason)
+            failure = $"Playback stopped: {reason.TrimEnd('.')}.";
         _wasPlaying = false;
         _advancePending = false;
-        return cancelling ? "File selection cancelled." : "Paused.";
+        return Compose(failure, cancelling ? "File selection cancelled." : "Paused.");
     }
 
     public string TogglePlay()
     {
-        if (PlaybackRequested)
+        if (HasPendingFiles || PlaybackRequested)
             return Pause();
+        if (!HasTune)
+            return "Load a SID first.";
         CancelPendingFiles();
 
         if (AtExtensionBoundary)
@@ -469,10 +475,8 @@ internal sealed partial class PlayerSession : IDisposable
         _firstSubtune = target;
         NoteSubtune();
         Hvsc = Hvsc.WithSubtune(Player.CurrentInfo.CurrentSong);
-        if (wasPlaying)
-            StartPlayback();
-
-        return WithPrerenderNote(Compose(abandoned, $"Selected subtune {target}."), TryStartPrerender().Failure);
+        string? saveWarning = wasPlaying ? StartRequestedPlayback() : null;
+        return WithPrerenderNote(Compose(abandoned, $"Selected subtune {target}.", SaveNote(saveWarning)), TryStartPrerender().Failure);
     }
 
     /// <summary>
@@ -556,7 +560,8 @@ internal sealed partial class PlayerSession : IDisposable
     public string ToggleFavourite(string file) => ToggleFavourite(LibraryEntryFor(file));
 
     public string SetFavourite(string file, bool desired) =>
-        FavouriteStatus(file, Library.SetFavourite(LibraryEntryFor(file), desired));
+        FavouriteStatus(file, Library.SetFavourite(file == CurrentFile && Player.HasTune
+            ? CurrentTune(file) : LibraryEntryFor(file), desired));
 
     private static LibraryTune LibraryEntryFor(string file)
     {
@@ -647,6 +652,10 @@ internal sealed partial class PlayerSession : IDisposable
         else if (_pendingFiles?.Ended is not null)
             CancelPendingFiles(reconsiderEnd: true);
         Config.AutoAdvance = !Config.AutoAdvance;
+        // A WAV can outlive the request to move on. Enabling the option
+        // again must not start another tune for that old end.
+        if (!Config.AutoAdvance)
+            _advancePending = false;
         string? saveWarning = TrySaveConfig();
         return WithSaveWarning(Config.AutoAdvance
             ? "Auto-advance on: at its HVSC length a song moves on to the next subtune, then the next file."
@@ -697,7 +706,10 @@ internal sealed partial class PlayerSession : IDisposable
         TimeSpan? length = CurrentSongLength;
         if (length is TimeSpan songLength)
         {
-            if (Player.CurrentTime < songLength)
+            // After a JAM there is no way to reach the nominal end. Keep
+            // the failure and the outstanding draw until it runs or is cancelled.
+            string? liveFailure = _shuffleRetry?.LiveFailure;
+            if (liveFailure is null && Player.CurrentTime < songLength)
             {
                 _endHandled = false;
                 _advancePending = false;
@@ -721,8 +733,8 @@ internal sealed partial class PlayerSession : IDisposable
 
                 // The export it waited for has finished. Say how: the advance
                 // replaces the cache, and nothing else would ever report it.
-                string ended = $"End of song ({TimeFormat.Duration(songLength)}).";
-                return Advance(_advancePending ? Compose(ExportOutcome(cache), ended) : ended);
+                string ended = liveFailure ?? $"End of song ({TimeFormat.Duration(songLength)}).";
+                return Advance(_advancePending ? Compose(ExportOutcome(cache), ended) : ended, liveFailure is not null);
             }
         }
 
@@ -742,13 +754,13 @@ internal sealed partial class PlayerSession : IDisposable
         // auto-advance runs, and one broken tune must not end it, any more than a
         // file that would not load does.
         if (AutoAdvance && length is not null && !_endHandled)
-            return Advance($"{stopped.TrimEnd('.')}.");
+            return Advance($"{stopped.TrimEnd('.')}.", liveFailure: true);
 
         throw new InvalidOperationException(stopped);
     }
 
     /// <summary>Moves on once per song, with <paramref name="lead"/> saying why.</summary>
-    private string Advance(string lead)
+    private string Advance(string lead, bool liveFailure = false)
     {
         int retries = _shuffleRetry?.Attempt ?? 0;
         _shuffleRetry = null;
@@ -761,14 +773,13 @@ internal sealed partial class PlayerSession : IDisposable
         {
             return AdvanceAfter(lead);
         }
-        catch (PlayQueue.CatalogueReadException) when (retries < 3
-            && CurrentSongLength is TimeSpan end && Player.CurrentTime >= end)
+        catch (PlayQueue.CatalogueReadException) when (retries < 3)
         {
             // A catalogue update can briefly deny reads. Retry the current
             // index on a later UI pass, never play from unverified old paths.
-            _shuffleRetry = (retries + 1, Environment.TickCount64 + (100L << retries));
+            _shuffleRetry = (retries + 1, Environment.TickCount64 + (100L << retries), liveFailure ? lead : null);
             _recheckEnd = true;
-            return "HVSC catalogue busy. Retrying shuffle. X cancels.";
+            return Compose(_shuffleRetry.Value.LiveFailure, "HVSC catalogue busy. Retrying shuffle. X cancels.");
         }
         catch
         {
@@ -820,6 +831,7 @@ internal sealed partial class PlayerSession : IDisposable
         InvalidateDraw();
         Config.PlayOrder = order;
         Config.PlayOrderSelected = true;
+        Config.PlayOrderFellBack = false;
         string? warning = TrySaveConfig();
         string status = PlayOrders.Describe(order);
         if (order == PlayOrders.ShuffleHvsc && warning is null && Config.CollectionDiffersOnDisk)
@@ -992,7 +1004,12 @@ internal sealed partial class PlayerSession : IDisposable
         // playback inside the apply, so a failed restart read as failed settings
         // and skipped both.
         string? saveWarning = TrySaveConfig();
-        string? playFailure = wasPlaying && Player.HasTune ? TryPlay() : null;
+        bool restart = wasPlaying && Player.HasTune;
+        string? playFailure = restart ? TryPlay() : null;
+        // Applying settings can fulfil the first Play waiting for a longer
+        // cache. A routine restart of an audible song keeps its old entry.
+        if (restart && playFailure is null && _recordOnPlay && CurrentFile is string file)
+            saveWarning = RecordSelection(file);
         string? prerenderFailure = Player.HasTune ? TryStartPrerender().Failure : null;
 
         string status = (wasPlaying && playFailure is null, saveWarning is null) switch
@@ -1024,6 +1041,8 @@ internal sealed partial class PlayerSession : IDisposable
         string? saveWarning = UseHvscRoot(selected, rebuild);
         string switched = shuffling && Config.PlayOrder == PlayOrders.Folder ? " Switched to folder order." : string.Empty;
         string? activeRoot = HvscDatabaseLocator.NormalizeExistingDirectory(Config.HvscRootFolder);
+        if (saveWarning is null && Config.PlayOrderDiffersOnDisk)
+            switched += " The saved play order differs.";
         if (Config.HvscRootFolder is null)
             return WithSaveWarning("HVSC root cleared; local database fallback remains active." + switched, saveWarning);
         if (activeRoot is null)
@@ -1032,8 +1051,6 @@ internal sealed partial class PlayerSession : IDisposable
         // Never "saved" next to "not saved" in the same line.
         if (saveWarning is not null)
             return WithSaveWarning($"HVSC root set: {activeRoot}.{switched}", saveWarning);
-        if (Config.PlayOrderDiffersOnDisk)
-            switched += " The saved play order differs.";
         if (Config.CollectionDiffersOnDisk)
             return $"Refreshed HVSC for this session. The saved collection is unchanged.{switched}";
         return $"HVSC root saved: {activeRoot}{switched}";
@@ -1044,6 +1061,8 @@ internal sealed partial class PlayerSession : IDisposable
         if (Config.PlayOrder != PlayOrders.ShuffleHvsc || HvscSongLengthsPath is not null)
             return false;
         Config.PlayOrder = PlayOrders.Folder;
+        Config.PlayOrderSelected = false;
+        Config.PlayOrderFellBack = true;
         return true;
     }
 

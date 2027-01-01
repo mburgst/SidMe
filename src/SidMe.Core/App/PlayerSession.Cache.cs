@@ -124,7 +124,9 @@ internal sealed partial class PlayerSession
     private string? RestartMix(bool held, out string? warning)
     {
         warning = null;
-        AudioCacheInfo? old = _resizeAfterExport && _wasPlaying ? Player.CacheInfo : null;
+        // A length change may also arrive after the final PCM block but
+        // before Poll, without an export or just after it finished.
+        AudioCacheInfo? old = _wasPlaying ? Player.CacheInfo : null;
         string? failure = TryStartPrerender().Failure;
         RestartComparison();
         // Check the cursor after the switch, so reaching the old boundary
@@ -343,13 +345,15 @@ internal sealed partial class PlayerSession
             string retry = b is null
                 ? cache.LastResult < 0 ? "Seek back to play the rendered part." : "Seek past it to render again."
                 : cache is { Rendering: false, Complete: false, LastResult: < 0 } && cache.Rendered < position
-                    ? "Seek back to the shared part or press S, then X to end the comparison."
+                    ? ReturnToAHelp
                     : "X returns to A.";
             return $"Reached the end of the rendered part at {TimeFormat.Duration(position)}. Space replays this part. {retry}";
         }
         if (position < cache.Total && (!complete || position < rendered))
             return $"Paused at {TimeFormat.Position(position, cache.Total)}. Space continues from here.";
-        return $"Reached the end of the PCM cache at {TimeFormat.Duration(position)}. Space plays it again.";
+        string end = $"Reached the end of the PCM cache at {TimeFormat.Duration(position)}. Space plays it again.";
+        return b is not null && cache is { Rendering: false, Complete: false, LastResult: < 0 }
+            ? $"{end} {ReturnToAHelp}" : end;
     }
 
     /// <summary>Seeks <paramref name="steps"/> times 5 s, ←/→.</summary>

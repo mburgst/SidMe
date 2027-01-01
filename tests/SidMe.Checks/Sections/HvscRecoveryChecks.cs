@@ -388,6 +388,65 @@ internal static class HvscRecoveryChecks
             return true;
         });
 
+        r.Check("an unkeyed local copy uses its confirmed original for STIL in the search, player and active row", () =>
+        {
+            var (root, files) = Fixtures.ShortTuneCollection(fixture, "unkeyed-local", ["A.sid", "B.sid"], 1, "0:11",
+                i => Tune(i == 0 ? "Alpha" : "Bravo"));
+            string db = Lengths(root), stil = Stil(root), cache = Path.Combine(root, "checkpoint.bin");
+            string first = Row(files[0], "A"), second = Row(files[1], "B", "0:22");
+            File.Copy(files[1], files[0], overwrite: true);
+            foreach (string a in new[] { "; /MUSICIANS/T/A.sid\n", "; /MUSICIANS/T/A.sid\nbad=0:11\n", first, Row(files[0], "A") })
+            {
+                bool own = a == Row(files[1], "A");
+                File.WriteAllText(db, a + second);
+                File.WriteAllText(stil, "/MUSICIANS/T/A.sid\nCOMMENT: Apple\n/MUSICIANS/T/B.sid\nCOMMENT: Berry\n");
+                var meta = HvscTuneMetadata.Load(files[0], SidTuneInfo.Empty, root);
+                if (meta.GetCurrentSongLength(1) != TimeSpan.FromSeconds(own ? 11 : 22)
+                    || meta.Stil?.EntryLines.Last() != (own ? "COMMENT: Apple" : "COMMENT: Berry"))
+                    return false;
+                foreach (bool rebuild in new[] { true, false })
+                {
+                    var index = TuneIndex.Load(root, db, stil, null, default, cache, rebuild);
+                    if (index.Find("title:bravo stil:apple", 2).Total != (own ? 1 : 0)
+                        || index.Find("title:bravo stil:berry", 2).Total != (own ? 1 : 2))
+                        return false;
+                }
+                File.WriteAllText(stil, "/MUSICIANS/T/A.sid\nCOMMENT: Apple\n");
+                if (FolderDetails.Read(files, root, default, files[0]).Single()[0].HasStil != own)
+                    return false;
+            }
+            return true;
+        });
+
+        r.Check("a warm unkeyed row retries a temporary outage when joining a second STIL catalogue", () =>
+        {
+            var (root, files) = Fixtures.ShortTuneCollection(fixture, "unkeyed-retry", ["A.sid"], 1, "0:11", _ => Tune("Alpha"));
+            var (other, _) = Fixtures.ShortTuneCollection(fixture, "unkeyed-text", ["Copy.sid"], 1, "0:11", _ => Tune("Alpha"));
+            File.WriteAllText(Stil(other), "/MUSICIANS/T/Copy.sid\nCOMMENT: Apple\n");
+            foreach (string key in new[] { "", "bad=0:11\n" })
+            {
+                File.WriteAllText(Lengths(root), "; /MUSICIANS/T/A.sid\n" + key);
+                using (var cold = new HvscSearch(root, Lengths(root), Stil(other), rebuild: true))
+                {
+                    cold.Prepare().GetAwaiter().GetResult();
+                    if (cold.Find("title:alpha stil:apple", 1).Total != 1)
+                        return false;
+                }
+                using var warm = new HvscSearch(root, Lengths(root), Stil(other));
+                File.Move(files[0], files[0] + ".offline");
+                warm.Prepare().GetAwaiter().GetResult();
+                var offline = warm.Find("title:alpha", 1);
+                if (offline.Total != 1 || !offline.Shown[0].ReadFailed || offline.Note.Length == 0
+                    || warm.Find("stil:apple", 1).Total != 0)
+                    return false;
+                File.Move(files[0] + ".offline", files[0]);
+                warm.Prepare().GetAwaiter().GetResult();
+                if (warm.Find("title:alpha stil:apple", 1) is not { Total: 1, Note.Length: 0 })
+                    return false;
+            }
+            return true;
+        });
+
         r.Check("a warm unkeyed row never combines an old title with another SID's foreign STIL", () =>
         {
             var (root, files) = Fixtures.ShortTuneCollection(fixture, "changed-unkeyed", ["A.sid"], 1, "0:11");
@@ -403,6 +462,8 @@ internal static class HvscRecoveryChecks
                 var warm = TuneIndex.Load(root, db, null, null, default, cache);
                 File.Copy(source[1], files[0], overwrite: true);
                 var late = warm.RetryStil(root, db, stil, default);
+                if (TuneIndex.Load(root, db, null, null, default, cache).Find("title:bravo", 1).Total != 1)
+                    return false; // also persisted when the second STIL database goes away
                 var reopened = TuneIndex.Load(root, db, stil, null, default, cache);
                 bool Bravo(TuneIndex index) => index.Find("title:bravo stil:berry", 1).Total == 1
                     && index.Find("title:alpha", 1).Total == 0 && index.Find("stil:apple", 1).Total == 0;
@@ -413,6 +474,9 @@ internal static class HvscRecoveryChecks
                     return false;
                 File.Delete(files[0]);
                 if (!Bravo(late.RetryStil(root, db, stil, default)))
+                    return false;
+                var offline = TuneIndex.Load(root, db, stil, null, default, cache);
+                if (offline.Unavailable != 1 || offline.Find("title:bravo", 1).Total != 1 || offline.Find("stil:berry", 1).Total != 0)
                     return false;
             }
             return true;
@@ -494,6 +558,128 @@ internal static class HvscRecoveryChecks
             long lower = Cost(128), higher = Cost(129);
             Console.WriteLine($"          folder listing (calling thread), 128 files: {lower:N0} bytes, 129: {higher:N0}");
             return lower > 0 && higher > 0 && higher < 512 * 1024;
+        });
+
+        r.Check("the second playlist block stays bounded when unrelated paths bring it up to catalogue size", () =>
+        {
+            var (root, files) = Fixtures.ShortTuneCollection(fixture, "second-page",
+                [.. Enumerable.Range(0, 200).Select(i => $"Tune{i}.sid")], 1, "0:11");
+            const int count = 4096;
+            using (var file = new StreamWriter(Lengths(root), append: true))
+                for (int i = files.Length; i < count; i++)
+                    file.WriteLine($"; /MUSICIANS/T/Neighbour{i}.sid\n{i:x32}=0:22");
+            long Cost(int size)
+            {
+                var selection = new CountedFiles([.. files, .. Enumerable.Repeat(Path.Combine(root, "Elsewhere.sid"), size - files.Length)]);
+                using var reader = FolderDetails.Read(selection, root, default).GetEnumerator();
+                if (!reader.MoveNext() || selection.Visits != 100)
+                    return -1;
+                long before = GC.GetAllocatedBytesForCurrentThread();
+                if (!reader.MoveNext() || selection.Visits != 200 || reader.Current.Count != 100
+                    || reader.Current.Any(t => t.Length != TimeSpan.FromSeconds(11)))
+                    return -1;
+                return GC.GetAllocatedBytesForCurrentThread() - before;
+            }
+            _ = Cost(count);
+            long lower = Cost(count - 1), higher = Cost(count);
+            Console.WriteLine($"          playlist block 2 (calling thread), {count - 1}: {lower:N0} bytes, {count}: {higher:N0}");
+            return lower > 0 && higher > 0 && higher < 512 * 1024;
+        });
+
+        r.Check("interleaved folder runs keep their order and share reads without allocating per run", () =>
+        {
+            string path = Path.Combine(fixture, "interleaved.md5");
+            var text = new StringBuilder();
+            for (int i = 0; i < 2048; i++)
+            {
+                text.Append($"; /T/Tune{i}.sid\n{i + 1:x32}=0:11\r\n; /U/Other{i}.sid\r{i + 2049:x32}=0:22\n");
+                if (i == 1023)
+                    text.Append("; ").Append('x', 8192).Append('\n');
+            }
+            File.WriteAllText(path, text.ToString(), Encoding.Latin1);
+            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "Tune0.sid", "Tune1024.sid", "Tune2047.SID" };
+            bool Read()
+            {
+                var rows = HvscDatabaseIndex.SongLengthsIn(path, "/T/", selectNames: _ => names);
+                return rows.Select(row => row.Path).SequenceEqual(["/T/Tune0.sid", "/T/Tune1024.sid", "/T/Tune2047.sid"])
+                    && rows.All(row => row.Line.EndsWith("=0:11", StringComparison.Ordinal));
+            }
+            if (!Read())
+                return false;
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 3; i++)
+                if (!Read())
+                    return false;
+            long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+            Console.WriteLine($"          three filtered reads of 2,048 runs (calling thread): {bytes:N0} bytes");
+            return bytes < 192 * 1024;
+        });
+
+        r.Check("both the directory and the playlist refresh lengths and STIL between blocks", () =>
+        {
+            var (root, files) = Fixtures.ShortTuneCollection(fixture, "updated-blocks",
+                [.. Enumerable.Range(0, 201).Select(i => $"Tune{i}.sid")], 1, "0:11");
+            string db = Lengths(root), stil = Stil(root), old = File.ReadAllText(db);
+            foreach (bool folder in new[] { true, false })
+            {
+                File.WriteAllText(db, old);
+                File.WriteAllText(stil, "/MUSICIANS/T/Tune0.sid\nCOMMENT: Old\n");
+                using var pages = FolderDetails.Read(files, root, default, wholeFolder: folder).GetEnumerator();
+                if (!pages.MoveNext() || !pages.Current[0].HasStil || pages.Current[0].Length != TimeSpan.FromSeconds(11))
+                    return false;
+                File.WriteAllText(db, old.Replace("0:11", "0:22", StringComparison.Ordinal) + "; updated\n");
+                File.WriteAllText(stil, "/MUSICIANS/T/Tune100.sid\nCOMMENT: Updated\n");
+                if (!pages.MoveNext() || !pages.Current[0].HasStil || pages.Current[0].Length != TimeSpan.FromSeconds(22)
+                    || !pages.MoveNext() || pages.Current.Single().Length != TimeSpan.FromSeconds(22))
+                    return false;
+            }
+            return true;
+        });
+
+        r.Check("a loose copy sees a newly earlier occurrence even with unchanged size and time", () =>
+        {
+            var (root, files) = Fixtures.ShortTuneCollection(fixture, "loose-earlier", ["A.sid", "B.sid"], 1, "0:11",
+                i => Tune(i == 0 ? "Alpha" : "Bravo"));
+            string db = Lengths(root), loose = Path.Combine(fixture, "loose-earlier.sid");
+            File.Copy(files[1], loose);
+            string b = Row(files[1], "B", "0:22");
+            File.WriteAllText(db, Row(files[0], "A") + b);
+            File.WriteAllText(Stil(root), "/MUSICIANS/T/A.sid\nCOMMENT: Apple\n/MUSICIANS/T/B.sid\nCOMMENT: Berry\n");
+            DateTime stamp = File.GetLastWriteTimeUtc(db);
+            bool Sees(int seconds, string comment)
+            {
+                var meta = HvscTuneMetadata.Load(loose, SidTuneInfo.Empty, root);
+                return meta.GetCurrentSongLength(1) == TimeSpan.FromSeconds(seconds)
+                    && meta.Stil?.EntryLines.Last() == "COMMENT: " + comment;
+            }
+            if (!Sees(22, "Berry"))
+                return false;
+            File.Copy(files[1], files[0], overwrite: true);
+            File.WriteAllText(db, Row(files[0], "A") + b);
+            File.SetLastWriteTimeUtc(db, stamp);
+            return Sees(11, "Apple") && Sees(11, "Apple")
+                && HvscTuneMetadata.Load(files[1], SidTuneInfo.Empty, root).GetCurrentSongLength(1) == TimeSpan.FromSeconds(22);
+        });
+
+        r.Check("a STIL touch retains identical text but a change in the middle refreshes the search", () =>
+        {
+            var (root, _) = Fixtures.ShortTuneCollection(fixture, "stil-digest", ["A.sid"], 1, "0:11", _ => Tune("Alpha"));
+            string db = Lengths(root), stil = Stil(root), pad = new(' ', 3000);
+            string Text(string comment) => $"{pad}\n/MUSICIANS/T/A.sid\nCOMMENT: {comment}\n#{pad}\n";
+            File.WriteAllText(stil, Text("Apple"));
+            DateTime stamp = File.GetLastWriteTimeUtc(stil);
+            var index = TuneIndex.Load(root, db, stil, null, default, Path.Combine(root, "checkpoint.bin"));
+            using var search = new HvscSearch(root, db, stil);
+            search.Prepare().GetAwaiter().GetResult();
+            File.SetLastWriteTimeUtc(stil, stamp.AddMinutes(-2));
+            search.Prepare().GetAwaiter().GetResult();
+            if (!index.MatchesStil(stil) || search.Find("title:alpha stil:apple", 1).Total != 1)
+                return false;
+            File.WriteAllText(stil, Text("Berry"));
+            File.SetLastWriteTimeUtc(stil, stamp.AddMinutes(-4));
+            search.Prepare().GetAwaiter().GetResult();
+            return !index.MatchesStil(stil) && search.Find("title:alpha stil:apple", 1).Total == 0
+                && search.Find("title:alpha stil:berry", 1).Total == 1;
         });
 
         r.Check("a reopened search validates both the shared paths and a cache surviving a process restart", () =>

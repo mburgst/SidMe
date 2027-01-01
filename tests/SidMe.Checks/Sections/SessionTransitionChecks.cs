@@ -54,6 +54,114 @@ internal static class SessionTransitionChecks
             return bytes < 1_000_000 && result.SequenceEqual(revised);
         }, "keep distinct names on sensitive volumes and detect new files without rescanning a folder for every alias");
 
+        r.Check("a playlist rechecks alternate spellings when a drive returns", () =>
+        {
+            var (root, tunes) = Fixtures.ShortTuneCollection(env.Scratch, "playlist-return", ["A.sid", "C.sid"], 1, "0:05");
+            string b = Path.Combine(root, "B.sid"), alias = Path.Combine(root, "b.sid");
+            string[] drop = [tunes[0], b, alias, tunes[1]];
+            using var session = Open(root);
+            session.PlayDropped(drop);
+            if (!session.Playlist.SequenceEqual(drop))
+                return false;
+            var shuffle = new PlayQueue(new AppConfiguration { PlayOrder = PlayOrders.ShuffleFolder }) { Dice = new LastIndex() };
+            shuffle.SetPlaylist(drop);
+            shuffle.Loaded(tunes[0]);
+            string second = shuffle.After(tunes[0]).First();
+            if (second != tunes[1])
+                return false;
+            shuffle.Loaded(second);
+
+            File.WriteAllBytes(b, Fixtures.SilentPsid());
+            bool separate = !File.Exists(alias);
+            if (separate)
+                File.WriteAllBytes(alias, Fixtures.SilentPsid());
+            string[] expected = separate ? drop : [tunes[0], b, tunes[1]];
+            foreach (string next in expected.Skip(1))
+            {
+                session.StepFile(1);
+                if (session.CurrentFile != next)
+                    return false;
+            }
+            session.StepFile(-1);
+            if (session.CurrentFile != expected[^2] || !session.Playlist.SequenceEqual(expected))
+                return false;
+            var loop = new PlayQueue(new AppConfiguration { PlayOrder = PlayOrders.FolderLoop });
+            loop.SetPlaylist(drop);
+            return loop.After(tunes[1]).SequenceEqual(expected) &&
+                shuffle.After(second).First() == expected[^2] && shuffle.Playlist.SequenceEqual(expected);
+        }, "one entry per reconnected file in either direction, the loop and the existing shuffle round");
+
+        r.Check("the first shuffle shares name scans across manual selections", () =>
+        {
+            string folder = Directory.CreateDirectory(Path.Combine(env.Scratch, "shuffle-alias")).FullName;
+            string[] files = [.. Enumerable.Range(1, 200).Select(i => Path.Combine(folder, $"Tune{i}.sid"))];
+            foreach (string file in files)
+                File.WriteAllBytes(file, []);
+            string[] heard = [.. files.Take(100).Select(file => Path.ChangeExtension(file, ".SID"))];
+            bool separate = !File.Exists(heard[0]);
+            if (separate)
+                foreach (string file in heard)
+                    File.WriteAllBytes(file, []);
+            var queue = new PlayQueue(new AppConfiguration { PlayOrder = PlayOrders.ShuffleFolder }) { Dice = new Random(13) };
+            foreach (string file in heard)
+                queue.Loaded(file);
+            long start = GC.GetAllocatedBytesForCurrentThread();
+            string next = queue.After(heard[^1]).First();
+            long bytes = GC.GetAllocatedBytesForCurrentThread() - start;
+            Console.WriteLine($"          first shuffle after 100 manual selections: {bytes:N0} bytes");
+            return bytes < 1_000_000 && files.Skip(separate ? 0 : heard.Length).Contains(next);
+        }, "less than one MB allocated for a round with 100 manual selections in another spelling");
+
+        r.Check("Space cancels a delayed drop without starting the old tune", () =>
+        {
+            var (root, tunes) = Fixtures.ShortTuneCollection(env.Scratch, "drop-toggle", ["A.sid", "B.sid"], 1, "0:05");
+            string[] missing = [.. Enumerable.Range(1, 21).Select(i => Path.Combine(root, $"gone{i}.sid"))];
+            foreach (bool empty in new[] { true, false })
+            foreach (int count in new[] { 19, 20, 21 })
+            {
+                using var session = Open(root);
+                if (!empty)
+                    session.Reopen(tunes[0], 1);
+                session.PlayDropped([.. missing.Take(count), tunes[1]]);
+                var app = new PlayerApp(session, null, null);
+                app.Dispatch(ConsoleKey.Spacebar);
+                app.InputReady(() => false);
+                string? expected = count == 19 ? tunes[1] : empty ? null : tunes[0];
+                if (session.CurrentFile != expected || session.HasPendingFiles || session.Player.IsPlaying)
+                    return false;
+            }
+            return true;
+        }, "pause a started drop or cancel a pending one before the first tune or after a passive reopen");
+
+        r.Check("a live failure retries a locked shuffle even before the expected song end", () =>
+        {
+            foreach (string action in new[] { "resume", "pause", "cancel" })
+            {
+                var (root, tunes) = Fixtures.ShortTuneCollection(env.Scratch, $"shuffle-live-{action}", ["A.sid", "B.sid"], 1, "0:10",
+                    i => i == 0 ? Fixtures.JamPsid() : null);
+                using var session = Open(root, advance: true, order: PlayOrders.ShuffleHvsc);
+                session.LoadTune(tunes[0]);
+                if (!SpinWait.SpinUntil(() => !session.Player.IsPlaying, TimeSpan.FromSeconds(10)) ||
+                    session.Player.CurrentTime >= TimeSpan.FromSeconds(10))
+                    return false;
+                string database = Path.Combine(root, "DOCUMENTS", "Songlengths.md5");
+                using (File.Open(database, FileMode.Open, FileAccess.Read, FileShare.None))
+                {
+                    if (session.Poll()?.Contains("Retrying shuffle", StringComparison.Ordinal) != true || !session.HasPendingFiles)
+                        return false;
+                    if (action == "pause") session.Pause();
+                    if (action == "cancel") session.CancelRender();
+                }
+                Thread.Sleep(125);
+                string? message = session.Poll();
+                if (session.HasPendingFiles || session.Player.IsPlaying != (action == "resume") ||
+                    session.CurrentFile != tunes[action == "resume" ? 1 : 0] ||
+                    (action == "resume" && message?.Contains("Illegal instruction", StringComparison.Ordinal) != true))
+                    return false;
+            }
+            return true;
+        }, "report the failed emulation and continue to B after release unless Pause or X cancels");
+
         r.Check("terminal browser facts follow media Next while the dialog stays open", () =>
         {
             var (root, tunes) = Fixtures.ShortTuneCollection(env.Scratch, "tui-identity", ["Alpha.sid", "Beta.sid"], 2, "0:11");

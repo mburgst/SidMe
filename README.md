@@ -202,7 +202,9 @@ alone, even if SidMe has to pick a valid subtune. Pressing Play after
 opening, stopping or reaching the end of a PCM track updates the history
 and resume point. Resuming after a pause keeps the previous entry.
 Refreshing the current HVSC folder leaves a newer choice by the other
-player in place, even if the same folder was spelled differently. The
+player in place, even if the same folder was spelled differently. If a
+collection goes offline, falling back to folder order in one player leaves
+the other player's valid order and remembered HVSC location alone. The
 status line tells you when the saved collection or play order differs
 from yours. Clearing the folder explicitly clears the saved choice.
 If a temporary error prevents saving on exit, you can retry, keep the player
@@ -299,8 +301,9 @@ every tune in the background, which can take some minutes. Until then file and
 folder names are searched. After a download there is nothing left to read.
 The first search with an index from before 1.5.9 checks it against the
 song length catalogue and can take as long as a new scan. SidMe reuses
-indexes from 1.5.9 and 1.5.10. If only the catalogue timestamp changes, SidMe checks
-the fingerprint and keeps the indexed titles of temporarily offline files.
+indexes from 1.5.9 through 1.5.11. If only a timestamp changes, SidMe checks
+the contents before rebuilding catalogue or STIL data. A timestamp change
+alone preserves the indexed titles of temporarily offline files.
 The search reports unavailable files. For up to 32 missing or unreadable
 files it retries when you reopen the search, at most once every 30 seconds.
 To retry a larger set or rescan local edits, choose the current collection folder
@@ -369,7 +372,8 @@ or the one picked with N or P), then to the next file in its folder that loads,
 and playback stops after the last one.
 Songs without a known length play until they are stopped, and the State row
 says so. A WAV export still being written when its song ends is finished before
-moving on. `A` turns it off, and the choice is saved.
+moving on. Turning off auto-advance with `A` cancels a waiting change and
+lets the export finish. Turning it back on leaves a stopped tune stopped.
 
 `Z` changes what comes after the last subtune, for auto-advance and `PgDn` alike:
 the next file in the folder (stopping after the last), the folder in a loop, the
@@ -391,10 +395,13 @@ restores the whole playlist in its original order. Unfinished subtune
 numbers and slider gestures expire when the song changes.
 The window and terminal pick up favourites saved by the other player.
 Add and Remove in the context menu keep their meaning if another player
-changes the favourite while the menu is open.
+changes the favourite while the menu is open. The window's star button
+and `V` apply the change shown by the star, even across a library refresh.
 Stop (`S`) cancels a pending selection even before the first tune loads.
-Older media keys cannot restart playback after a local stop. Play during
-a pending selection waits for that selection to finish.
+Older media keys cannot restart playback after a local stop. Changing
+play order or refreshing the collection keeps a pending media Stop or Pause.
+While a selection is pending, a media Play request waits for the selection.
+Space and the play/pause button cancel it and leave playback paused.
 Repeated media keys in the same direction share a pending search. Once
 a step succeeds, the next key takes effect on the next pass.
 Shuffle checks a sparse collection in batches so missing files do not
@@ -469,7 +476,7 @@ Do not redistribute Commodore ROMs unless you have the rights to do so.
 
 ## Building
 
-SidMe 1.5.11 uses bridge ABI 17. Rebuild the native bridge before the
+SidMe 1.5.12 uses bridge ABI 17. Rebuild the native bridge before the
 .NET projects. The audio diagnostics count live underruns, PCM underruns,
 callbacks waiting for a seek and normal PCM endings separately.
 The native build scripts run the PCM, live buffer and WAV checks via CTest.

@@ -343,10 +343,100 @@ internal static class PlaybackTransitionChecks
                 && Check("pause-before", false, true);
         }, "finish or cancel the old WAV, continue at 6 s unless paused or stopped, and announce an actual advance");
 
+        r.Check("a longer catalogue entry continues the last PCM block without an active WAV", () =>
+        {
+            var (shortRoot, files) = Fixtures.ShortTuneCollection(env.Scratch, "direct-before", ["A.sid"], 1, "0:03");
+            var (longRoot, _) = Fixtures.ShortTuneCollection(env.Scratch, "direct-after", ["A.sid"], 1, "0:09");
+            string external = Path.Combine(env.Scratch, "direct.sid");
+            File.Copy(files[0], external);
+            var oldEnd = TimeSpan.FromSeconds(3);
+            foreach (string action in new[] { "end", "finished", "pause", "during" })
+            {
+                using var session = new PlayerSession(new SidPlayer(env.Roms),
+                    new AppConfiguration { AutoAdvance = true, Volume = 0, HvscRootFolder = shortRoot }, env.Roms);
+                var player = session.Player;
+                session.Reopen(external, 1);
+                if (!WaitFor(() => player.CacheInfo.Complete) || player.CacheInfo.Total != oldEnd)
+                    return false;
+                session.Seek(TimeSpan.FromMilliseconds(100));
+                session.TogglePlay();
+                if (action != "during")
+                {
+                    session.Seek(2);
+                    if (!WaitFor(() => !player.IsPlaying) || player.CurrentTime != oldEnd)
+                        return false;
+                }
+                if (action == "finished")
+                {
+                    string wav = Path.Combine(env.Scratch, "direct-finished.wav");
+                    player.StartCacheRender(oldEnd, wav);
+                    if (!WaitFor(() => !player.CacheInfo.Rendering) || !File.Exists(wav))
+                        return false;
+                }
+                if (action == "pause") session.Pause();
+                // No Poll between the last device block and the length change.
+                session.SetHvscRoot(longRoot);
+                session.Poll();
+                if (player.CacheInfo.Total != TimeSpan.FromSeconds(9) || session.CurrentFile != external)
+                    return false;
+                if (action == "pause")
+                {
+                    if (player.IsPlaying || player.CurrentTime != oldEnd) return false;
+                }
+                else if (!player.IsPlaying || !WaitFor(() => player.CurrentTime > oldEnd))
+                    return false;
+            }
+            return true;
+        }, "play past the old end before or after its last block, but respect an explicit pause");
+
+        r.Check("turning auto-advance off retires a change waiting for a WAV", () =>
+        {
+            var (root, files) = Fixtures.ShortTuneCollection(env.Scratch, "retire-advance", ["A.sid", "B.sid"], 1, "0:06");
+            var end = TimeSpan.FromSeconds(6);
+            foreach (string action in new[] { "finish", "cancel", "before-poll" })
+            {
+                using var session = new PlayerSession(new SidPlayer(env.Roms),
+                    new AppConfiguration { AutoAdvance = true, Volume = 0, HvscRootFolder = root }, env.Roms);
+                var player = session.Player;
+                session.Reopen(files[0], 1);
+                if (!WaitFor(() => player.CacheInfo.Complete) || player.CacheInfo.Total != end)
+                    return false;
+                session.Seek(TimeSpan.FromMilliseconds(100));
+                session.TogglePlay();
+                session.ToggleVoice(session.Voices.Voices.First());
+                string wav = Path.Combine(env.Scratch, $"retire-{action}.wav");
+                player.StartCacheRender(end, wav);
+                session.Seek(2);
+                if (!WaitFor(() => !player.IsPlaying) || player.CurrentTime != end || session.ExportInProgress is null)
+                    return false;
+                if (action != "before-poll" && session.Poll()?.Contains("Moving on", StringComparison.Ordinal) != true)
+                    return false;
+                session.ToggleAutoAdvance();
+                if (action != "finish") session.CancelRender();
+                if (!WaitFor(() => !player.CacheInfo.Rendering) || File.Exists(wav) != (action == "finish"))
+                    return false;
+                session.Poll();
+                session.ToggleAutoAdvance();
+                session.Poll();
+                if (player.IsPlaying || session.HasPendingPlayback || session.CurrentFile != files[0] || player.CurrentTime != end)
+                    return false;
+                if (action == "finish")
+                {
+                    // A fresh start and end should still advance normally.
+                    session.TogglePlay();
+                    session.Seek(2);
+                    if (!WaitFor(() => !player.IsPlaying)) return false;
+                    session.Poll();
+                    if (session.CurrentFile != files[1] || !player.IsPlaying) return false;
+                }
+            }
+            return true;
+        }, "no delayed start on re-enabling, whether the old WAV finished or was cancelled");
+
         r.Check("a first Play delayed by a WAV records the choice only when playback starts", () =>
         {
-            var (shortRoot, files) = Fixtures.ShortTuneCollection(env.Scratch, "delayed-before", ["A.sid", "B.sid"], 1, "0:06");
-            var (longRoot, _) = Fixtures.ShortTuneCollection(env.Scratch, "delayed-after", ["A.sid", "B.sid"], 1, "0:12");
+            var (shortRoot, files) = Fixtures.ShortTuneCollection(env.Scratch, "delayed-before", ["A.sid", "B.sid"], 2, "0:06");
+            var (longRoot, _) = Fixtures.ShortTuneCollection(env.Scratch, "delayed-after", ["A.sid", "B.sid"], 2, "0:12");
             string external = Path.Combine(env.Scratch, "delayed.sid");
             File.Copy(files[0], external);
             var oldEnd = TimeSpan.FromSeconds(6);
@@ -360,7 +450,7 @@ internal static class PlaybackTransitionChecks
                 config.HvscRootFolder = shortRoot;
                 return new PlayerSession(new SidPlayer(env.Roms), config, env.Roms);
             }
-            foreach (string action in new[] { "finish", "cancel", "pause", "stop" })
+            foreach (string action in new[] { "finish", "cancel", "pause", "stop", "settings", "subtune" })
             {
                 using var session = NewSession();
                 var player = session.Player;
@@ -397,7 +487,12 @@ internal static class PlaybackTransitionChecks
                 if (!Chosen(files[1])) return Fail("waiting Play replaced B", firstPlay);
                 if (action == "pause") session.Pause();
                 if (action == "stop") session.Stop();
-                if (action != "finish") session.CancelRender();
+                if (action == "settings")
+                    session.ApplySettings(player.Settings with { DefaultSidModel = 1 - player.Settings.DefaultSidModel, ForceSidModel = true });
+                else if (action == "subtune")
+                    session.StepSubtune(1);
+                else if (action != "finish")
+                    session.CancelRender();
                 session.Poll();
                 if (action is "pause" or "stop")
                 {
@@ -405,7 +500,14 @@ internal static class PlaybackTransitionChecks
                     if (!Chosen(files[1])) return Fail("withdrawn Play replaced B");
                     continue;
                 }
-                if (!WaitFor(() => { session.Poll(); return player.CurrentTime > oldEnd; }))
+                if (action is "settings" or "subtune")
+                {
+                    int expected = action == "subtune" ? 2 : 1;
+                    if (!player.IsPlaying || player.CurrentInfo.CurrentSong != expected
+                        || AppConfigStore.Load().Config.LastSubtune != expected)
+                        return Fail("deferred restart lost the subtune");
+                }
+                else if (!WaitFor(() => { session.Poll(); return player.CurrentTime > oldEnd; }))
                     return Fail("no playback beyond 6 s");
                 if (!Chosen(external)) return Fail("deferred start did not select external SID");
                 session.Pause();
@@ -670,6 +772,48 @@ internal static class PlaybackTransitionChecks
             }
             return true;
         }, "use PAL and NTSC in both orders, checking the actual effect of X as well as the prompt");
+
+        r.Check("returning from a complete B never restarts a failed A", () =>
+        {
+            // This JAM occurs at 1.57 s on NTSC and 1.88 s on PAL.
+            var (root, files) = Fixtures.ShortTuneCollection(env.Scratch, "compare-one-failure", ["A.sid"], 1, "0:01.700", _ =>
+            {
+                byte[] sid = Fixtures.JamPsid();
+                sid[0x7c + 8] = 95;
+                return sid;
+            });
+            using var session = new PlayerSession(new SidPlayer(env.Roms),
+                new AppConfiguration { AutoAdvance = false, Volume = 0, HvscRootFolder = root }, env.Roms);
+            var player = session.Player;
+            player.ApplySettings(player.Settings with { DefaultC64Model = 1, ForceC64Model = true, PowerOnDelay = 1000 });
+            session.Reopen(files[0], 1);
+            if (!WaitFor(() => !player.CacheInfo.Rendering) || player.CacheInfo.LastResult >= 0)
+                return false;
+            long generation = session.RenderGeneration;
+            session.CompareWith(player.Settings with { DefaultC64Model = 0 });
+            if (!WaitFor(() => !player.CompareInfo.Rendering) || !player.CompareInfo.Complete)
+                return false;
+            session.Poll();
+            var end = player.CompareInfo.Rendered;
+            if (!player.CompareInfo.HeardOther || player.CacheInfo.Rendered >= end)
+                return false;
+            session.Seek(end - TimeSpan.FromMilliseconds(170));
+            session.TogglePlay();
+            if (!WaitFor(() => !player.IsPlaying) || player.CurrentTime != end
+                || session.Poll()?.Contains("Seek back", StringComparison.Ordinal) != true)
+                return false;
+            for (int attempt = 0; attempt < 3; attempt++)
+            {
+                string message = attempt == 1 ? session.ToggleCompare() : session.CancelRender();
+                if (!message.Contains("Seek back", StringComparison.Ordinal) || session.IsReturnPending
+                    || !player.CompareInfo.HeardOther || session.RenderGeneration != generation)
+                    return false;
+            }
+            session.Seek(-1);
+            session.CancelRender();
+            return !player.CompareInfo.Active && player.CurrentTime == TimeSpan.Zero
+                && player.CacheInfo.PlayingFromCache && session.RenderGeneration == generation;
+        }, "reject X and E beyond A's prefix, then exit immediately inside it without recalculating A");
 
         r.Check("X exits B at the shared end of two failed renders without another render", () =>
         {

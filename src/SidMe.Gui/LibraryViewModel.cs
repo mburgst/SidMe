@@ -218,12 +218,13 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
             var displayed = _all;
             CancellationToken token = cancel.Token;
             string[] files = [.. tunes.Select(tune => tune.Path)];
+            bool wholeFolder = Folder != PlaylistName;
             string? root = player.Session.Config.HvscRootFolder;
             string? current = player.Session.CurrentFile;
             await Task.Run(() =>
             {
                 int next = 0;
-                foreach (IReadOnlyList<TuneDetails> batch in FolderDetails.Read(files, root, token, current))
+                foreach (IReadOnlyList<TuneDetails> batch in FolderDetails.Read(files, root, token, current, wholeFolder))
                 {
                     int first = next;
                     next += batch.Count;
@@ -265,6 +266,8 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
     private IReadOnlyList<LibraryTune> _shownFavourites = [], _shownRecent = [];
     private LibraryEntry? _selectedFavourite, _selectedRecent;
     private int _listsVersion = -1;
+    private string? _markedFile;
+    private readonly List<LibraryEntry> _possibleAliases = [];
 
     public IReadOnlyList<LibraryEntry> Favourites { get => _favourites; private set => Set(ref _favourites, value); }
     public IReadOnlyList<LibraryEntry> Recent { get => _recent; private set => Set(ref _recent, value); }
@@ -273,9 +276,12 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
 
     public bool RefreshLists(string? file = null)
     {
-        var (version, favourites, recent, marked) = player.Session.Library.Snapshot(file);
+        var (version, favourites, recent, markedPath) = player.Session.Library.Snapshot(file);
         if (_listsVersion == version)
-            return marked;
+        {
+            MarkSavedRows(file ?? _playing, markedPath);
+            return markedPath is not null;
+        }
         if (!_shownFavourites.SequenceEqual(favourites))
         {
             string? path = SelectedFavourite?.Path;
@@ -291,7 +297,8 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
         _shownFavourites = favourites;
         _shownRecent = recent;
         _listsVersion = version;
-        return marked;
+        MarkSavedRows(file ?? _playing, markedPath, listsChanged: true);
+        return markedPath is not null;
 
         IReadOnlyList<LibraryEntry> Entries(IReadOnlyList<LibraryTune> tunes,
             IReadOnlyList<LibraryTune> before, IReadOnlyList<LibraryEntry> rows)
@@ -322,13 +329,38 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
                     ?? new LibraryEntry(tune.Title.Length > 0 ? tune.Title : Path.GetFileName(tune.Path),
                         tune.Path, isFolder: false, tune.Author);
             }
-            foreach (LibraryEntry row in result)
-                row.IsCurrent = _playing is not null && Paths.SameFile(row.Path, _playing);
             return result;
         }
 
         static LibraryEntry? Find(IReadOnlyList<LibraryEntry> entries, string? path) =>
             path is null ? null : entries.FirstOrDefault(entry => Paths.SameFile(entry.Path, path));
+    }
+
+    // A drive can reconnect without a change to library.json or the tune.
+    // On an idle tick only ambiguous rows need another look.
+    private void MarkSavedRows(string? file, string? markedPath, bool listsChanged = false)
+    {
+        if (listsChanged || _markedFile != file)
+        {
+            _markedFile = file;
+            _possibleAliases.Clear();
+            MarkList(Favourites);
+            MarkList(Recent);
+        }
+        if (file is not null)
+            foreach (LibraryEntry row in _possibleAliases)
+                row.IsCurrent = row.Path == markedPath || UserLibrary.MatchesAlias(row.Path, file);
+
+        void MarkList(IReadOnlyList<LibraryEntry> list)
+        {
+            foreach (LibraryEntry row in list)
+            {
+                if (file is not null && file != row.Path && UserLibrary.CouldBeAlias(row.Path, file))
+                    _possibleAliases.Add(row);
+                else
+                    row.IsCurrent = row.Path == file;
+            }
+        }
     }
 
     public void Up()
@@ -427,8 +459,10 @@ internal sealed class LibraryViewModel(PlayerViewModel player) : ViewModel
             if (entry.IsCurrent && _playingFacts is not null)
                 entry.Verify(_playingFacts);
         }
-        foreach (LibraryEntry entry in Found.Concat(Favourites).Concat(Recent))
+        foreach (LibraryEntry entry in Found)
             entry.IsCurrent = !entry.IsFolder && _playing is not null && Paths.SameFile(entry.Path, _playing);
+        if (_markedFile != _playing)
+            MarkSavedRows(_playing, null);
     }
 
     private void ApplyFilter()

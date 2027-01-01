@@ -433,7 +433,7 @@ public static class FileBrowser
             _ = Task.Run(() =>
             {
                 int next = 0;
-                foreach (IReadOnlyList<TuneDetails> batch in FolderDetails.Read(files, root, cancel, current))
+                foreach (IReadOnlyList<TuneDetails> batch in FolderDetails.Read(files, root, cancel, current, wholeFolder: true))
                 {
                     foreach (TuneDetails details in batch)
                         known[files[next++]] = details;

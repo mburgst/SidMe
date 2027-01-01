@@ -18,6 +18,7 @@ internal sealed class PlayQueue(AppConfiguration config)
     // whole-collection shuffle from repeating itself soon.
     private readonly List<string> _history = [];
     private readonly Dictionary<string, int> _positions = new(StringComparer.OrdinalIgnoreCase);
+    private List<(int First, int Other)>? _spellings;
 
     // The rest of the folder's shuffled round, and the folder it is of.
     private List<string> _round = [];
@@ -42,15 +43,48 @@ internal sealed class PlayQueue(AppConfiguration config)
         // in the existing round. Reordering the list starts a new round.
         if (SamePlaylist(files))
             return;
+        IndexPlaylist(files);
+        ResetRound();
+    }
+
+    private void IndexPlaylist(IReadOnlyList<string> files)
+    {
         Playlist = files;
         _positions.Clear();
+        _spellings = null;
         for (int i = 0; i < files.Count; i++)
         {
             string full = Path.GetFullPath(files[i]);
             if (!_positions.TryAdd(full, i))
-                _positions[full] = -1;   // both spellings exist, resolve exactly below
+            {
+                int first = _positions[full];
+                if (first < 0)
+                    first = ~first;
+                (_spellings ??= []).Add((first, i));
+                _positions[full] = ~first;   // ambiguous, resolve exactly below
+            }
         }
-        ResetRound();
+    }
+
+    // At drop time an offline file and its alternate spelling cannot be
+    // distinguished from two different files. Check only those collisions
+    // on subsequent steps, and keep the first confirmed copy in list order.
+    private void RecheckSpellings()
+    {
+        if (_spellings is null)
+            return;
+        HashSet<int>? redundant = null;
+        var scan = new Paths.NameScan();
+        foreach (var (first, other) in _spellings)
+            if (Paths.SameFile(Playlist[first], Playlist[other], scan))
+                (redundant ??= []).Add(other);
+        if (redundant is null)
+            return;
+
+        IndexPlaylist([.. Playlist.Where((_, index) => !redundant.Contains(index))]);
+        // Keep the remaining shuffle round. Restarting it would repeat
+        // already heard files just because a drive came back online.
+        _round.RemoveAll(file => _positions.TryGetValue(file, out int index) && index >= 0 && Playlist[index] != file);
     }
 
     private bool SamePlaylist(IReadOnlyList<string> files)
@@ -171,6 +205,8 @@ internal sealed class PlayQueue(AppConfiguration config)
         bool fullRound = false;
         if (!InRound(current))
             ResetRound();
+        if (_round.Count > 0)
+            RecheckSpellings();
         while (true)
         {
             if (_round.Count == 0)
@@ -184,7 +220,10 @@ internal sealed class PlayQueue(AppConfiguration config)
                     _round.RemoveAt(self);
                 // A failed load may bring us into the next round. Try
                 // any previously heard neighbours then, but no file twice.
-                fullRound = _manual.Count == 0 || _round.RemoveAll(_manual.Contains) == 0;
+                // A new scan for each draw, never retained across folder
+                // edits. One manual selection cannot cause repeated scans.
+                var manual = _manual.Count > 1 ? new HashSet<string>(_manual, Paths.ScannedFileNames()) : _manual;
+                fullRound = manual.Count == 0 || _round.RemoveAll(manual.Contains) == 0;
                 _manual.Clear();
                 if (attempted is not null)
                     _round.RemoveAll(attempted.Contains);
@@ -272,6 +311,7 @@ internal sealed class PlayQueue(AppConfiguration config)
     /// </summary>
     private (IReadOnlyList<string> Files, int Index, bool Present) Neighbours(string file)
     {
+        RecheckSpellings();
         int index = PlaylistIndex(file);
         if (index >= 0)
             return (Playlist, index, true);

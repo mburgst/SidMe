@@ -1071,6 +1071,84 @@ internal static class AppChecks
             return true;
         });
 
+        r.Check("an automatic fallback cannot reset another collection's usable play order", () =>
+        {
+            var (root, _) = Fixtures.ShortTuneCollection(env.Scratch, "fallback-first", ["A.sid"], 1, "0:02");
+            var (other, _) = Fixtures.ShortTuneCollection(env.Scratch, "fallback-second", ["B.sid"], 1, "0:02");
+            string catalogue = Path.Combine(root, "DOCUMENTS", "Songlengths.md5");
+            foreach (bool startup in new[] { false, true })
+            foreach (string order in new[] { PlayOrders.ShuffleHvsc, PlayOrders.ShuffleFolder, PlayOrders.FolderLoop })
+            {
+                AppConfigStore.Save(new() { HvscRootFolder = root, PlayOrder = PlayOrders.ShuffleHvsc, Volume = 0 });
+                using var a = new PlayerSession(new SidPlayer(env.Roms), AppConfigStore.Load().Config, env.Roms);
+                using var b = new PlayerSession(new SidPlayer(env.Roms), AppConfigStore.Load().Config, env.Roms);
+                File.Move(catalogue, catalogue + ".offline");
+                try
+                {
+                    if (startup && !a.FallBackToFolderOrder())
+                        return false;
+                    b.SetHvscRoot(other);
+                    b.SetPlayOrder(order);
+                    if (startup)
+                    {
+                        // A failed save must retain the reason for the local fallback.
+                        string path = AppConfigStore.ConfigPath;
+                        byte[] valid = File.ReadAllBytes(path);
+                        File.WriteAllText(path, "{");
+                        try
+                        {
+                            a.AdjustVolume(1);
+                            if (a.TrySaveConfig() is null)
+                                return false;
+                        }
+                        finally { File.WriteAllBytes(path, valid); }
+                        if (a.TrySaveConfig() is not null)
+                            return false;
+                    }
+                    else
+                        a.SetHvscRoot(root);
+                    var saved = AppConfigStore.Load().Config;
+                    if (a.Config.PlayOrder != PlayOrders.Folder || saved.HvscRootFolder != other
+                        || saved.PlayOrder != order || !a.Config.PlayOrderDiffersOnDisk || saved.Volume != a.Volume)
+                        return false;
+                    a.SetPlayOrder(PlayOrders.Folder);
+                    if (AppConfigStore.Load().Config.PlayOrder != PlayOrders.Folder)
+                        return false;
+                }
+                finally { File.Move(catalogue + ".offline", catalogue); }
+            }
+            return true;
+        }, "refresh and startup fallback stay local, a later explicit Folder choice is saved");
+
+        r.Check("a stale browser cannot replace a different collection's last folder", () =>
+        {
+            var (root, files) = Fixtures.ShortTuneCollection(env.Scratch, "browse-old", ["A.sid"], 1, "0:02");
+            var (other, next) = Fixtures.ShortTuneCollection(env.Scratch, "browse-new", ["B.sid"], 1, "0:02");
+            foreach (bool switchRoot in new[] { true, false })
+            {
+                AppConfigStore.Save(new() { HvscRootFolder = root, Volume = 0 });
+                using var a = new PlayerSession(new SidPlayer(env.Roms), AppConfigStore.Load().Config, env.Roms);
+                using var b = new PlayerSession(new SidPlayer(env.Roms), AppConfigStore.Load().Config, env.Roms);
+                if (switchRoot)
+                    b.SetHvscRoot(other);
+                string fromA = Path.GetDirectoryName(files[0])!;
+                string fromB = switchRoot ? Path.GetDirectoryName(next[0])! : root;
+                b.Views.Switch(true);
+                b.Views.Opened(fromB);
+                b.TrySaveConfig();
+                a.Views.Switch(true);
+                a.Views.Opened(fromA);
+                a.Views.Switch(false);
+                a.Views.Opened(env.Scratch);
+                if (a.TrySaveConfig() is not null)
+                    return false;
+                using var reopened = new PlayerSession(new SidPlayer(env.Roms), AppConfigStore.Load().Config, env.Roms);
+                if (reopened.Config.FilesFolder != env.Scratch || reopened.Views.Switch(true) != (switchRoot ? fromB : fromA))
+                    return false;
+            }
+            return true;
+        });
+
         r.Check("refreshing a different spelling of the same collection preserves a newer choice", () =>
         {
             var (root, _) = Fixtures.ShortTuneCollection(env.Scratch, "RootSpelling", ["A.sid"], 1, "0:01");
@@ -1274,19 +1352,36 @@ internal static class AppChecks
             var (longer, _) = Fixtures.ShortTuneCollection(env.Scratch, "after-end", ["A.sid"], 1, "0:03");
             string sid = Path.Combine(env.Scratch, "end-poll.sid");
             File.Copy(tunes[0], sid);
-            using var s = new PlayerSession(new SidPlayer(env.Roms), new() { HvscRootFolder = root, Volume = 0 }, env.Roms);
-            s.Reopen(sid, 1);
-            if (!Fixtures.WaitWhileRendering(s.Player, TimeSpan.FromSeconds(30)).Complete)
-                return false;
-            s.Seek(TimeSpan.FromMilliseconds(975));
-            s.TogglePlay();
-            if (!SpinWait.SpinUntil(() => !s.Player.IsPlaying, TimeSpan.FromSeconds(5)))
-                return false;
-            s.SetHvscRoot(longer);
-            string? message = s.Poll();
-            return s.Player.CacheInfo.Total == TimeSpan.FromSeconds(3) && s.Player.CurrentTime == TimeSpan.FromSeconds(1)
-                && !s.Player.IsPlaying && message?.Contains("end of the PCM cache") != true;
-        }, "a stopped player stays paused at the old end when the current cache is now longer");
+            var oldEnd = TimeSpan.FromSeconds(1);
+            foreach (bool pause in new[] { false, true })
+            {
+                using var s = new PlayerSession(new SidPlayer(env.Roms),
+                    new() { HvscRootFolder = root, Volume = 0, AutoAdvance = false }, env.Roms);
+                s.Reopen(sid, 1);
+                if (!Fixtures.WaitWhileRendering(s.Player, TimeSpan.FromSeconds(30)).Complete)
+                    return false;
+                s.Seek(TimeSpan.FromMilliseconds(975));
+                s.TogglePlay();
+                if (!SpinWait.SpinUntil(() => !s.Player.IsPlaying, TimeSpan.FromSeconds(5)) || s.Player.CurrentTime != oldEnd)
+                    return false;
+                // The device is idle in both cases. Only a deliberate pause
+                // withdraws the request to play the rest of the same tune.
+                if (pause) s.Pause();
+                s.SetHvscRoot(longer);
+                string? message = s.Poll();
+                if (s.Player.CacheInfo.Total != TimeSpan.FromSeconds(3)
+                    || message?.Contains("end of the PCM cache", StringComparison.OrdinalIgnoreCase) == true)
+                    return false;
+                if (pause)
+                {
+                    if (s.Player.IsPlaying || s.Player.CurrentTime != oldEnd) return false;
+                }
+                else if (!s.Player.IsPlaying || s.Player.CurrentTime < oldEnd
+                    || !SpinWait.SpinUntil(() => s.Player.CurrentTime > oldEnd, TimeSpan.FromSeconds(30)))
+                    return false;
+            }
+            return true;
+        }, "continue past the natural end without a false end message, but keep an explicit pause at the old end");
 
         r.Check("rejected drops and favourites keep the original playlist and navigation", () =>
         {

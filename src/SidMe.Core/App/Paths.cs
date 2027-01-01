@@ -1,3 +1,5 @@
+using System.IO.Enumeration;
+
 namespace SidMe.App;
 
 internal static class Paths
@@ -81,9 +83,18 @@ internal static class Paths
 
     private static bool IsUnique(string parent, string name)
     {
+        // An alias must be checked again after a drive reconnects. Compare
+        // names in the enumeration buffer, without materialising a path for
+        // every neighbour on each window refresh. Include hidden files too.
+        var entries = new FileSystemEnumerable<byte>(parent, static (ref FileSystemEntry _) => 1,
+            new EnumerationOptions { AttributesToSkip = 0, IgnoreInaccessible = false })
+        {
+            ShouldIncludePredicate = (ref FileSystemEntry entry) =>
+                entry.FileName.Equals(name.AsSpan(), StringComparison.OrdinalIgnoreCase)
+        };
         int matches = 0;
-        foreach (string entry in Directory.EnumerateFileSystemEntries(parent))
-            if (string.Equals(Path.GetFileName(entry), name, StringComparison.OrdinalIgnoreCase) && ++matches > 1)
+        foreach (byte _ in entries)
+            if (++matches > 1)
                 return false;
         return matches == 1;
     }

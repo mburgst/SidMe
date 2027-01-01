@@ -14,6 +14,9 @@ internal sealed class HvscPathList
     // Fingerprint of the bytes these exact paths came from, including the
     // declared keys. The on-disk title index is bound to this catalogue.
     internal string CatalogueId { get; init; } = string.Empty;
+    // A v4 checkpoint stores titles, not the digest of a row without a
+    // valid declaration. Verify just these exceptions before joining STIL.
+    internal int[] Unkeyed { get; init; } = [];
 
     public int Count => _paths.Length;
 

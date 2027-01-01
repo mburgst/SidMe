@@ -46,7 +46,7 @@ internal sealed partial class UserLibrary(string? path = null)
     private Guid _revision;
     private byte[]? _digest;
     private int _version;
-    private (int Version, string? Path, bool Marked) _lastStar;
+    private (int Version, string? Path, int Index) _lastStar;
 
     private (long Size, DateTime Written) Stamp()
     {
@@ -111,25 +111,30 @@ internal sealed partial class UserLibrary(string? path = null)
 
     public bool IsFavourite(string? file) => LibraryPath(file) is string path && IndexOf(Current.Favourites, path) >= 0;
 
-    // Sample the file and its revision only once for a window refresh. Keep
-    // resolving relative entries that may have come online since the last read.
-    public (int Version, IReadOnlyList<LibraryTune> Favourites, IReadOnlyList<LibraryTune> Recent, bool IsFavourite)
-        Snapshot(string? file)
+    internal readonly record struct LibrarySnapshot(int Version, IReadOnlyList<LibraryTune> Favourites,
+        IReadOnlyList<LibraryTune> Recent, string? MarkedPath)
+    {
+        public bool IsFavourite => MarkedPath is not null;
+    }
+
+    // Return the matching spelling so the star and the row can share one
+    // filesystem check even if a drive went offline since the last refresh.
+    public LibrarySnapshot Snapshot(string? file)
     {
         Lists view = Current;
-        bool marked = false;
+        int index = -1;
         if (LibraryPath(file) is string path)
         {
             if (_lastStar.Version == _version && _lastStar.Path == path)
-                marked = _lastStar.Marked;
+                index = _lastStar.Index;
             else
             {
-                marked = IndexOf(view.Favourites, path, out bool stable) >= 0;
+                index = IndexOf(view.Favourites, path, out bool stable);
                 if (stable)
-                    _lastStar = (_version, path, marked);
+                    _lastStar = (_version, path, index);
             }
         }
-        return (_version, view.Favourites, view.Recent, marked);
+        return new(_version, view.Favourites, view.Recent, index < 0 ? null : view.Favourites[index].Path);
     }
 
     /// <summary>Whether the tune is a favourite now. Throws an IOException when that cannot be saved.</summary>
@@ -216,24 +221,24 @@ internal sealed partial class UserLibrary(string? path = null)
             string path = tunes[i].Path;
             if (path == file)
                 return i;
-            if (string.Equals(path, file, StringComparison.OrdinalIgnoreCase))
+            if (CouldBeAlias(path, file))
             {
                 stable = false;
-                if (Paths.SameFile(path, file))
-                    return i;
-            }
-            // A relative entry may have come online since the last read.
-            // Only probe the filesystem for a plausible candidate.
-            if (!Path.IsPathFullyQualified(path)
-                && Path.GetFileName(path.AsSpan()).Equals(Path.GetFileName(file.AsSpan()), StringComparison.OrdinalIgnoreCase))
-            {
-                stable = false;
-                if (LibraryPath(path) is string resolved && Paths.SameFile(resolved, file))
+                if (MatchesAlias(path, file))
                     return i;
             }
         }
         return -1;
     }
+
+    internal static bool CouldBeAlias(string path, string file) =>
+        string.Equals(path, file, StringComparison.OrdinalIgnoreCase) ||
+        (!Path.IsPathFullyQualified(path) && Path.GetFileName(path.AsSpan())
+            .Equals(Path.GetFileName(file.AsSpan()), StringComparison.OrdinalIgnoreCase));
+
+    internal static bool MatchesAlias(string path, string file) =>
+        Path.IsPathFullyQualified(path) ? Paths.SameFile(path, file)
+            : LibraryPath(path) is string resolved && Paths.SameFile(resolved, file);
 
     private void Change(Func<Lists, bool, bool> change, LibraryTune? played = null)
     {

@@ -102,6 +102,8 @@ internal sealed class HvscSearch(string root, string songLengthsPath, string? st
             TuneIndex? previous = !rebuild && lengthsPath == _lastDatabase ? _last : null;
             bool validate = !sameTitles || _index is null;
             bool refreshStil = stil != _lastStil || paired != _lastPaired || previous?.StilError is not null;
+            bool checkText = refreshStil && textPath is not null && textPath == _lastStil?.Path
+                && paired == _lastPaired && previous?.StilError is null;
             if (!sameFiles)
                 _index = null;
             (_lengths, _stil, _paired) = (lengths, stil, paired);
@@ -109,20 +111,26 @@ internal sealed class HvscSearch(string root, string songLengthsPath, string? st
             Volatile.Write(ref _progress, 0);
             CancellationToken token = _cancel.Token;
             bool rescan = rebuild;
-            return _loading = Task.Run(() => Load(previous, lengthsPath, textPath, token, rescan, validate, retry, refreshStil));
+            return _loading = Task.Run(() => Load(previous, lengthsPath, textPath, token, rescan, validate, retry, refreshStil, checkText));
         }
     }
 
     private void Load(TuneIndex? previous, string lengths, string? text, CancellationToken token,
-        bool rescan, bool validate, bool retry, bool refreshStil)
+        bool rescan, bool validate, bool retry, bool refreshStil, bool checkText)
     {
         try
         {
-            TuneIndex index = previous is null || (validate && !previous.MatchesCatalogue(lengths, token))
-                ? TuneIndex.Load(root, lengths, text, done => Volatile.Write(ref _progress, done), token, rebuild: rescan)
-                : retry || (validate && previous.Unavailable is > 0 and <= 32)
+            TuneIndex index;
+            if (previous is null || (validate && !previous.MatchesCatalogue(lengths, token)))
+                index = TuneIndex.Load(root, lengths, text, done => Volatile.Write(ref _progress, done), token, rebuild: rescan);
+            else
+            {
+                if (checkText && text is not null && previous.MatchesStil(text))
+                    refreshStil = false;
+                index = retry || (validate && previous.Unavailable is > 0 and <= 32)
                     ? previous.RetryTitles(root, lengths, text, refreshStil, token)
                     : refreshStil ? previous.RetryStil(root, lengths, text, token) : previous;
+            }
             lock (_gate)
             {
                 if (token.IsCancellationRequested)

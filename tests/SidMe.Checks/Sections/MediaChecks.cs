@@ -169,6 +169,47 @@ internal static class MediaChecks
             return session.CurrentFile == tunes[2] && session.Player.IsPlaying;
         }, "S, Space, X and a new list win over queued keys. Volume and callbacks during or after a command preserve Next");
 
+        r.Check("changing order or refreshing the collection keeps pending media commands", () =>
+        {
+            var (root, tunes) = Fixtures.ShortTuneCollection(env.Scratch, "media-order", ["A.sid", "B.sid"], 1, "0:05");
+            foreach (bool refresh in new[] { false, true })
+            foreach (var command in new[] { MediaCommand.Stop, MediaCommand.Pause, MediaCommand.Next })
+            {
+                using var session = new PlayerSession(new SidPlayer(env.Roms),
+                    new AppConfiguration { HvscRootFolder = root, AutoAdvance = false, Volume = 0 }, env.Roms);
+                session.LoadTune(tunes[0]);
+                var app = new PlayerApp(session, null, null);
+                app.UseMediaKeys(press => { press(command); return null; });
+                if (refresh)
+                    ((IDialogHost)app).Run(() => session.SetHvscRoot(root));
+                else
+                    app.Dispatch(ConsoleKey.Z);
+                app.InputReady(() => false);
+                bool next = command == MediaCommand.Next;
+                if (session.CurrentFile != tunes[next ? 1 : 0] || session.Player.IsPlaying != next ||
+                    (command == MediaCommand.Stop && session.Player.CurrentTime != TimeSpan.Zero))
+                    return false;
+            }
+            return true;
+        }, "Stop, Pause and Next survive Z and a refresh of the current HVSC folder");
+
+        r.Check("a media Pause after a live failure prevents an unannounced advance", () =>
+        {
+            var (root, tunes) = Fixtures.ShortTuneCollection(env.Scratch, "media-live-failure", ["A.sid", "B.sid"], 1, "0:10",
+                i => i == 0 ? Fixtures.JamPsid() : null);
+            using var session = new PlayerSession(new SidPlayer(env.Roms),
+                new AppConfiguration { HvscRootFolder = root, AutoAdvance = true, Volume = 0 }, env.Roms);
+            using var driver = new SessionDriver(session, new StatusLine());
+            session.LoadTune(tunes[0]);
+            if (!SpinWait.SpinUntil(() => !session.Player.IsPlaying, TimeSpan.FromSeconds(10)))
+                return false;
+            driver.UseMediaKeys(press => { press(MediaCommand.Pause); return null; });
+            driver.WatchPlayback();
+            driver.WatchPlayback();
+            return driver.Status.Message?.Contains("Illegal instruction", StringComparison.Ordinal) == true &&
+                session.CurrentFile == tunes[0] && !session.HasPendingFiles && !session.Player.IsPlaying;
+        }, "A stays quiet and its playback error is retained when Pause arrives before Poll");
+
         r.Check("Play respects a pending shuffle across batch boundaries", () =>
         {
             var (root, tunes) = Fixtures.ShortTuneCollection(env.Scratch, "media-resume", ["A.sid", "B.sid"], 1, "0:05");

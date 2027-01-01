@@ -154,15 +154,14 @@ internal sealed partial class PlayerSession
         return "Comparison ended; playing your settings.";
     }
 
+    private const string ReturnToAHelp = "Seek back to the shared part or press S, then X to end the comparison.";
+
     private void EnsureReturnRender()
     {
         AudioCacheInfo cache = Player.CacheInfo;
-        if (cache.Rendering || cache.Complete)
-            return;
-        // Two failed renders can still share a playable prefix. Keep their
-        // final extents available to the bridge instead of restarting A on
-        // every attempt to leave B at the last sample.
-        if (cache.LastResult < 0 && Player.CompareInfo is { HeardOther: true, Rendering: false, LastResult: < 0 })
+        // A failed A cannot reach any further, even if B finishes normally.
+        // Keep its playable prefix. A cancelled A can still be restarted.
+        if (cache.Rendering || cache.Complete || cache.LastResult < 0)
             return;
         if (TryStartPrerender().Failure is string failure)
             throw new InvalidOperationException($"PCM cache not started: {failure}");
@@ -195,8 +194,8 @@ internal sealed partial class PlayerSession
             // Past the end of what is rendered, as a tune without a known length plays on.
             _compareTarget = null;
             if (!other && Player.CacheInfo is { Complete: false, LastResult: < 0 }
-                && Player.CompareInfo is { HeardOther: true, LastResult: < 0 })
-                return $"{ex.Message} Seek back to the shared part or press S, then X to end the comparison.";
+                && Player.CompareInfo.HeardOther)
+                return $"{ex.Message} {ReturnToAHelp}";
             return ex.Message;
         }
 

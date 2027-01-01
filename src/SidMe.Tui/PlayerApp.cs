@@ -105,7 +105,7 @@ internal sealed class PlayerApp : IDialogHost
             }, "C", "configure the emulation: engine, C64 and SID models, filter, sampling"),
             new([ConsoleKey.E], NeedsTune: true, Modal: false, _ => _session.ToggleCompare(), "E", "compare two settings (A/B): start, then change over at the same position; C sets B"),
             new([ConsoleKey.Y], NeedsTune: true, Modal: false, _ => _session.KeepCompared(), "Y", "keep the settings of B; X ends the comparison"),
-            new([ConsoleKey.Spacebar], NeedsTune: true, Modal: false, _ => _session.TogglePlay(), "Space", "play / pause"),
+            new([ConsoleKey.Spacebar], NeedsTune: false, Modal: false, _ => _session.TogglePlay(), "Space", "play / pause"),
             new([ConsoleKey.S], NeedsTune: false, Modal: false, _ => _session.Stop(), "S", "stop and rewind, or cancel a file selection"),
             new([ConsoleKey.N], NeedsTune: true, Modal: false, _ => _session.StepSubtune(+1), "N", "next subtune"),
             new([ConsoleKey.P], NeedsTune: true, Modal: false, _ => _session.StepSubtune(-1), "P", "previous subtune"),

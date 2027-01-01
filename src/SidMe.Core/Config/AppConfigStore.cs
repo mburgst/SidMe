@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
+using SidMe.App;
 using SidMe.Hvsc;
 using SidMe.Model;
 
@@ -21,6 +22,9 @@ public sealed class AppConfiguration
     internal bool ClearCollectionRequested { get; set; }
     internal bool CollectionDiffersOnDisk { get; set; }
     internal bool PlayOrderSelected { get; set; }
+    // A missing catalogue can force this session into Folder without the
+    // user choosing that order for the collection saved by another player.
+    internal bool PlayOrderFellBack { get; set; }
     internal bool PlayOrderDiffersOnDisk { get; set; }
 
     public SidPlaybackSettings Playback { get; set; } = new();
@@ -454,7 +458,11 @@ public static partial class AppConfigStore
                 // Discard a hidden duplicate before changing the other address,
                 // otherwise clearing SID 2 could bring SID 3 back on restart.
                 write = RemoveDuplicates(result);
-                write |= MergeChanges(result, before, local, configuration.ComparedSelected, configuration.ResumeSelected, detached);
+                bool foreignCollection = !configuration.ClearCollectionRequested
+                    && JsonNode.DeepEquals(before[nameof(AppConfiguration.HvscRootFolder)], local[nameof(AppConfiguration.HvscRootFolder)])
+                    && disk.HvscRootFolder != configuration.HvscRootFolder;
+                write |= MergeChanges(result, before, local, configuration, detached,
+                    foreignCollection ? disk : null);
                 // A stale shuffle choice can previously have been saved as
                 // Folder. Honour an explicit re-selection on a usable root.
                 if (configuration.PlayOrderSelected
@@ -505,6 +513,7 @@ public static partial class AppConfigStore
         configuration.ResumeSelected = false;
         configuration.ClearCollectionRequested = false;
         configuration.PlayOrderSelected = false;
+        configuration.PlayOrderFellBack = false;
         configuration.PlayOrderDiffersOnDisk = PlayOrders.Normalize(result[nameof(AppConfiguration.PlayOrder)]?.GetValue<string>())
             != configuration.PlayOrder;
         configuration.CollectionDiffersOnDisk = root != configuration.HvscRootFolder;
@@ -534,11 +543,11 @@ public static partial class AppConfigStore
         return Repair(configuration[nameof(AppConfiguration.Playback)]) | Repair(configuration[nameof(AppConfiguration.Compared)]);
     }
 
-    private static bool MergeChanges(JsonObject disk, JsonObject before, JsonObject local, bool comparedSelected = false,
-        bool resumeSelected = false, bool detached = false)
+    private static bool MergeChanges(JsonObject disk, JsonObject before, JsonObject local, AppConfiguration? edits = null,
+        bool detached = false, AppConfiguration? foreignCollection = null)
     {
         bool changed = false;
-        bool newSong = resumeSelected || !JsonNode.DeepEquals(before[nameof(AppConfiguration.LastSidFile)], local[nameof(AppConfiguration.LastSidFile)])
+        bool newSong = edits?.ResumeSelected == true || !JsonNode.DeepEquals(before[nameof(AppConfiguration.LastSidFile)], local[nameof(AppConfiguration.LastSidFile)])
             || !JsonNode.DeepEquals(before[nameof(AppConfiguration.LastSubtune)], local[nameof(AppConfiguration.LastSubtune)]);
         foreach (var (key, value) in local)
         {
@@ -546,7 +555,18 @@ public static partial class AppConfigStore
             if (resume && detached)
                 continue; // Changing a subtune on an unplugged drive is not an explicit clear.
             bool compared = key == nameof(AppConfiguration.Compared);
-            if (!(resume && newSong) && !(compared && comparedSelected) && JsonNode.DeepEquals(before[key], value))
+            if (!(resume && newSong) && !(compared && edits?.ComparedSelected == true) && JsonNode.DeepEquals(before[key], value))
+                continue;
+            // Validate shuffle against the final root in WriteSnapshot. A
+            // fallback in this player does not change a usable order on disk.
+            if (key == nameof(AppConfiguration.PlayOrder) && edits is { PlayOrderFellBack: true, PlayOrderSelected: false })
+                continue;
+            // A position in the old collection must not displace the other
+            // player's remembered folder. Resolve aliases only on a conflict.
+            if (key == nameof(AppConfiguration.HvscFolder) && foreignCollection is not null &&
+                !(HvscDatabaseLocator.NormalizeExistingDirectory(foreignCollection.HvscRootFolder) is string saved &&
+                  HvscDatabaseLocator.NormalizeExistingDirectory(edits?.HvscRootFolder) is string active &&
+                  Paths.SameFile(saved, active)))
                 continue;
             if (value is JsonObject options)
             {

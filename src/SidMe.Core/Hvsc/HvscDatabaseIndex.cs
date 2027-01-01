@@ -223,12 +223,11 @@ internal static class HvscDatabaseIndex
             try { MD5.HashData(bytes, digest); }
             catch (Exception ex) when (ex is CryptographicException or PlatformNotSupportedException) { return null; }
             UInt128 key = BinaryPrimitives.ReadUInt128BigEndian(digest);
-            // Without a declared digest, a local STIL path is still usable.
-            // Another collection needs the actual bytes to prove a match.
-            if (!index.HasKey[ordinal])
-                return new Redirect(paths[ordinal], key);
+            // A confirmed original takes precedence over an unkeyed path.
+            // Keep the latter for local STIL only when no original is known.
+            string? fallback = index.HasKey[ordinal] ? null : paths[ordinal];
             if (!index.ByMd5.TryGetValue(key, out var first))
-                return new Redirect(null, key);
+                return new Redirect(fallback, key);
             if (first.Ordinal == ordinal)
                 return null;
             if (index.Duplicates.TryGetValue(key, out var copies))
@@ -236,7 +235,7 @@ internal static class HvscDatabaseIndex
                     if (copy.Ordinal == ordinal)
                         return null;
             int original = index.FirstPath(key, first);
-            return new Redirect(original < 0 ? null : paths[original], key);
+            return new Redirect(original < 0 ? fallback : paths[original], key);
         };
     }
 
@@ -313,18 +312,49 @@ internal static class HvscDatabaseIndex
     private static HvscPathList ListPaths(byte[] bytes, CancellationToken cancel)
     {
         var paths = new List<string>(bytes.Length / 85);
+        List<int>? unkeyed = null;
+        int pending = -1;
         foreach ((int start, int length) in Lines(bytes))
         {
             cancel.ThrowIfCancellationRequested();
             ReadOnlySpan<byte> line = TrimLatin1(bytes.AsSpan(start, length));
-            if (line.IsEmpty || line[0] != (byte)';')
+            if (line.IsEmpty)
                 continue;
-
-            ReadOnlySpan<byte> comment = TrimLatin1(line[1..]);
-            if (comment is [(byte)'/', ..])
+            if (line[0] == (byte)';')
+            {
+                ReadOnlySpan<byte> comment = TrimLatin1(line[1..]);
+                if (comment is not [(byte)'/', ..])
+                    continue;
+                if (pending >= 0)
+                    (unkeyed ??= []).Add(pending);
+                pending = paths.Count;
                 paths.Add(SidCharset.HvscDocuments.GetString(comment));
+            }
+            else if (pending >= 0)
+            {
+                if (!TryKey(line, out _))
+                    (unkeyed ??= []).Add(pending);
+                pending = -1;
+            }
         }
-        return new HvscPathList([.. paths]) { CatalogueId = Convert.ToHexString(SHA256.HashData(bytes)) };
+        if (pending >= 0)
+            (unkeyed ??= []).Add(pending);
+        return new HvscPathList([.. paths])
+        {
+            CatalogueId = Convert.ToHexString(SHA256.HashData(bytes)),
+            Unkeyed = unkeyed?.ToArray() ?? []
+        };
+    }
+
+    private static bool TryKey(ReadOnlySpan<byte> line, out UInt128 value)
+    {
+        value = 0;
+        int separator = line.IndexOf((byte)'=');
+        if (separator <= 0)
+            return false;
+        ReadOnlySpan<byte> key = TrimLatin1(line[..separator]);
+        return key.Length == 32
+            && UInt128.TryParse(key, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out value);
     }
 
     /// <summary>
@@ -403,7 +433,7 @@ internal static class HvscDatabaseIndex
             // A new preferred copy can leave the old hit intact at its
             // original offset, even with unchanged size and timestamp.
             if (ReadSongLength(databasePath, found, expected!) is { } hit
-                && (preferredPath is null || preferredPath == hit.HvscPath || cached.Edges.Matches(databasePath)))
+                && ((preferredPath is not null && preferredPath == hit.HvscPath) || cached.Edges.Matches(databasePath)))
                 return (hit.Line, hit.HvscPath ?? fallbackPath);
             Invalidate();
         }
@@ -508,19 +538,35 @@ internal static class HvscDatabaseIndex
                 return found;
             var wantedNames = selectNames?.Invoke(runs.Sum(run => run.Count));
             bool complete = true;
-            foreach (FileRange run in runs)
+            // Catalogues can interleave directories line by line. Group nearby
+            // runs into one read, but parse only the indexed slices, in order.
+            for (int first = 0; first < runs.Count;)
             {
                 cancel.ThrowIfCancellationRequested();
-                file.Position = run.Start;
-                byte[] bytes = ArrayPool<byte>.Shared.Rent(run.Length);
+                int start = runs[first].Start;
+                int end = start + runs[first].Length;
+                int next = first + 1;
+                while (next < runs.Count && runs[next].Start - end <= 4096
+                    && runs[next].Start + runs[next].Length - start <= 64 * 1024)
+                {
+                    end = runs[next].Start + runs[next].Length;
+                    next++;
+                }
+                file.Position = start;
+                int length = end - start;
+                byte[] bytes = ArrayPool<byte>.Shared.Rent(length);
                 try
                 {
-                    if (file.ReadAtLeast(bytes.AsSpan(0, run.Length), run.Length, throwOnEndOfStream: false) != run.Length)
+                    if (file.ReadAtLeast(bytes.AsSpan(0, length), length, throwOnEndOfStream: false) != length)
                     {
                         complete = false;
                         break;
                     }
-                    AddFolder(bytes, run.Length, folder, wantedNames, found, cancel);
+                    while (first < next)
+                    {
+                        FileRange run = runs[first++];
+                        AddFolder(bytes.AsSpan(run.Start - start, run.Length), folder, wantedNames, found, cancel);
+                    }
                 }
                 finally
                 {
@@ -536,21 +582,23 @@ internal static class HvscDatabaseIndex
         Invalidate();
         found.Clear();
         byte[] all = File.ReadAllBytes(songLengthsPath);
-        AddFolder(all, all.Length, folder, selectNames?.Invoke(int.MaxValue), found, cancel);
+        AddFolder(all, folder, selectNames?.Invoke(int.MaxValue), found, cancel);
         return found;
     }
 
-    private static void AddFolder(byte[] bytes, int count, string folder, HashSet<string>? wantedNames,
+    private static void AddFolder(ReadOnlySpan<byte> bytes, string folder, HashSet<string>? wantedNames,
         List<(string Path, string Line)> found, CancellationToken cancel)
     {
         // A single unlisted file used to allocate both strings for every
         // neighbour. Filter on the Latin-1 text before retaining any strings.
         Span<char> name = stackalloc char[256];
         string? path = null;
-        foreach ((int start, int length) in Lines(bytes, count))
+        // Avoid allocating an iterator for every short run. Empty lines,
+        // including the second half of a CRLF, are ignored below.
+        foreach (Range range in bytes.SplitAny("\r\n"u8))
         {
             cancel.ThrowIfCancellationRequested();
-            ReadOnlySpan<byte> line = TrimLatin1(bytes.AsSpan(start, length));
+            ReadOnlySpan<byte> line = TrimLatin1(bytes[range]);
             if (line.IsEmpty)
                 continue;
             if (line[0] == (byte)';')
@@ -679,15 +727,10 @@ internal static class HvscDatabaseIndex
 
             int thisPath = pathComment;
             pathComment = -1;
-            int separator = line.IndexOf((byte)'=');
-            if (separator <= 0)
-                continue;
 
             // A key that is not an MD5 can never match one, so it is not indexed.
             // TryAdd keeps the first occurrence, as a top-down scan finds it.
-            ReadOnlySpan<byte> key = TrimLatin1(line[..separator]);
-            if (key.Length == 32
-                && UInt128.TryParse(key, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out UInt128 value))
+            if (TryKey(line, out UInt128 value))
             {
                 int ordinal = thisPath < 0 ? -1 : hasKey.Count - 1;
                 var entry = new SongLengthEntry(start, thisPath, ordinal);
@@ -767,9 +810,9 @@ internal static class HvscDatabaseIndex
     }
 
     /// <summary>Each line's start and length in <paramref name="bytes"/>, split the way StreamReader.ReadLine splits.</summary>
-    private static IEnumerable<(int Start, int Length)> Lines(byte[] bytes, int? count = null)
+    private static IEnumerable<(int Start, int Length)> Lines(byte[] bytes)
     {
-        int end = count ?? bytes.Length;
+        int end = bytes.Length;
         int start = 0;
         for (int i = 0; i < end; i++)
         {

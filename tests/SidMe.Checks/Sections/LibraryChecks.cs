@@ -263,6 +263,27 @@ internal static class LibraryChecks
             return saved.Favourites.SequenceEqual(stars.Append(extra)) && saved.Recent.SequenceEqual([extra]);
         });
 
+        r.Check("a single case collision does not allocate every neighbouring file name", () =>
+        {
+            string folder = Directory.CreateDirectory(Path.Combine(env.Scratch, "one-alias")).FullName;
+            string a = Path.Combine(folder, "Mixed.sid"), b = Path.Combine(folder, "MIXED.SID");
+            File.WriteAllBytes(a, Fixtures.SilentPsid());
+            bool same = File.Exists(b);
+            if (!same)
+                File.WriteAllBytes(b, Fixtures.SilentPsid());
+            for (int i = 0; i < 256; i++)
+                File.WriteAllBytes(Path.Combine(folder, $"Neighbour-{i:D4}.sid"), []);
+            if (Paths.SameFile(a, b) != same)
+                return false;
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 5; i++)
+                if (Paths.SameFile(a, b) != same)
+                    return false;
+            long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+            File.Delete(b);
+            return !Paths.SameFile(a, b) && bytes < 128 * 1024;
+        }, "unique aliases and separate files stay distinct, with bounded allocations");
+
         r.Check("a cached star follows the title and rechecks case-dependent matches", () =>
         {
             string path = Path.Combine(env.Scratch, "star-snapshot.json");
@@ -491,6 +512,85 @@ internal static class LibraryChecks
 
     internal static void Window(CheckRunner r, TestEnv env, HeadlessUnitTestSession headless)
     {
+        r.Check("the star click keeps its displayed intent across an unrelated menu lookup", () =>
+            headless.Dispatch(() =>
+            {
+                var (root, songs) = Fixtures.ShortTuneCollection(env.Scratch, "star-intent", ["A.sid", "B.sid"], 1, "0:05");
+                using var session = new PlayerSession(new SidPlayer(env.Roms),
+                    new AppConfiguration { HvscRootFolder = root, Volume = 0 }, env.Roms);
+                session.Reopen(songs[0], 1);
+                var player = new PlayerViewModel(session, null, null);
+                var other = new UserLibrary();
+                var a = new LibraryTune(songs[0], "A", "");
+                foreach (bool desired in new[] { true, false })
+                {
+                    if (player.IsFavourite == desired)
+                        return false;
+                    other.SetFavourite(a, desired);
+                    _ = session.Library.IsFavourite(songs[1]);
+                    player.ToggleFavourite();
+                    if (player.IsFavourite != desired || new UserLibrary().IsFavourite(songs[0]) != desired)
+                        return false;
+                }
+                return true;
+            }, CancellationToken.None).GetAwaiter().GetResult(), "both adding and removing agree with the visible star");
+
+        r.Check("reconnected favourites and recent rows follow the star without rebuilding the list", () =>
+            headless.Dispatch(() =>
+            {
+                var (root, songs) = Fixtures.ShortTuneCollection(env.Scratch, "star-reconnect", ["A.sid", "B.sid"], 1, "0:05");
+                var a = new LibraryTune(Path.ChangeExtension(songs[0], ".SID"), "Alias", "");
+                var b = new LibraryTune(songs[1], "Other", "");
+                bool same = File.Exists(a.Path);
+                if (!same)
+                    File.WriteAllBytes(a.Path, Fixtures.SilentPsid());
+                var other = new UserLibrary();
+                other.SetFavourite(a, true);
+                other.Played(a);
+                using var session = new PlayerSession(new SidPlayer(env.Roms),
+                    new AppConfiguration { HvscRootFolder = root, Volume = 0 }, env.Roms);
+                session.Reopen(songs[0], 1);
+                var player = new PlayerViewModel(session, null, null);
+                var view = player.Library;
+                var star = view.Favourites.Single(e => e.Path == a.Path);
+                var recent = view.Recent.Single(e => e.Path == a.Path);
+                view.SelectedFavourite = star;
+                bool Matches(bool expected) => player.IsFavourite == expected && star.IsCurrent == expected
+                    && recent.IsCurrent == expected && view.SelectedFavourite == star;
+                try
+                {
+                    if (!Matches(same))
+                        return false;
+                    void Unplug(bool edit)
+                    {
+                        File.Move(songs[0], songs[0] + ".offline");
+                        try
+                        {
+                            if (edit) other.SetFavourite(b, true);
+                            player.Run(() => null);
+                            if (!Matches(false))
+                                throw new InvalidOperationException("The disconnected alias still appears current.");
+                        }
+                        finally { File.Move(songs[0] + ".offline", songs[0]); }
+                    }
+                    Unplug(true);
+                    var rows = view.Favourites;
+                    player.Run(() => null);
+                    if (!Matches(same) || view.Favourites != rows)
+                        return false;
+                    Unplug(false);
+                    player.ToggleFavourite();
+                    return player.IsFavourite && new UserLibrary().IsFavourite(songs[0]);
+                }
+                finally
+                {
+                    other.SetFavourite(a, false);
+                    other.SetFavourite(a with { Path = songs[0] }, false);
+                    other.SetFavourite(b, false);
+                }
+            }, CancellationToken.None).GetAwaiter().GetResult(),
+            "selection, star and both rows follow reconnect, separate files stay separate");
+
         r.Check("a filtered playlist reactivates in full and Up follows the playing file out of HVSC", () =>
             headless.Dispatch(async () =>
             {
