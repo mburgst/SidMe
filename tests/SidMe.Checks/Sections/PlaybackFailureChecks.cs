@@ -248,19 +248,30 @@ internal static class PlaybackFailureChecks
             return s.Player.CacheInfo.PlayingFromCache && s.Player.CurrentTime == TimeSpan.FromMilliseconds(100);
         });
 
-        foreach (string action in new[] { "file", "subtune", "failed", "reported" })
+        foreach (string action in new[] { "file", "subtune", "file race", "subtune race", "failed", "reported" })
         r.Check($"one WAV outcome when a live failure triggers auto-advance ({action})", () =>
         {
-            int songs = action == "file" ? 1 : 2;
-            byte[] sid = Fixtures.JamPsid();
+            bool cancel = action is "file" or "subtune";
+            int songs = action is "file" or "file race" ? 1 : 2;
+            byte[] sid = cancel ? Fixtures.SilentPsid(songs) : Fixtures.JamPsid();
             sid[15] = (byte)songs;
             var (root, files) = Fixtures.ShortTuneCollection(env.Scratch, $"wav-auto-{action}",
                 ["A.sid", "B.sid"], songs, "0:04", i => i == 0 ? sid : null);
             using var s = Open(root);
             var p = s.Player;
             s.LoadTune(files[0]);
+            // Stop the live device below the session for the cancellation
+            // cases. A long, playable source keeps the WAV worker busy.
+            // With a real JAM the offline engine can hit the same fault
+            // before the device has stopped. Exercise both orders below.
+            if (cancel)
+            {
+                if (!p.IsPlaying || p.CacheInfo.PlayingFromCache)
+                    return false;
+                p.Pause();
+            }
             WaitFor(() => !p.IsPlaying && !p.CacheInfo.Rendering);
-            if (string.IsNullOrEmpty(p.AudioDebug.LastError) || p.CurrentTime >= TimeSpan.FromSeconds(4))
+            if ((!cancel && string.IsNullOrEmpty(p.AudioDebug.LastError)) || p.CurrentTime >= TimeSpan.FromSeconds(4))
                 return false;
 
             // Start the export after the device has stopped, before the
@@ -271,8 +282,11 @@ internal static class PlaybackFailureChecks
             string path = Path.Combine(root, "first.wav");
             byte[] original = "earlier export"u8.ToArray();
             File.WriteAllBytes(path, original);
-            p.StartCacheRender(TimeSpan.FromSeconds(action == "reported" ? 1 : 4), path);
-            driver.ObserveRender(p.CacheInfo with { Rendering = true, WavPath = path }, out _);
+            p.StartCacheRender(TimeSpan.FromSeconds(cancel ? 60 : action == "reported" ? 1 : 4), path);
+            var started = p.CacheInfo;
+            if (cancel && (!started.Rendering || started.WavPath != path))
+                return false;
+            driver.ObserveRender(started with { Rendering = true, WavPath = path }, out _);
             if (action is "failed" or "reported")
                 WaitFor(() => !p.CacheInfo.Rendering);
             if (action == "reported")
@@ -286,10 +300,12 @@ internal static class PlaybackFailureChecks
             if (songs == 1 ? s.CurrentFile != files[1] : p.CurrentInfo.CurrentSong != 2)
                 return false;
             string next = songs == 1 ? "B.sid" : "Subtune 2 of 2";
-            if (!status.History.Any(e => e.Text.Contains("Playback stopped:") && e.Text.Contains(next)))
+            string stopped = cancel ? "Playback stopped unexpectedly." : "Playback stopped:";
+            if (!status.History.Any(e => e.Text.Contains(stopped) && e.Text.Contains(next)))
                 return false;
             var reports = status.History.Where(e => e.Text.Contains("WAV")).ToArray();
             var final = p.LastExport(path);
+            Console.WriteLine($"          {action}: result={final.LastResult}, reports={string.Join(" | ", reports.Select(e => e.Text))}");
             if (reports.Length != 1 || final.Rendering)
                 return false;
             if (action == "reported")
@@ -297,9 +313,10 @@ internal static class PlaybackFailureChecks
                     && new FileInfo(path).Length == 44 + p.SampleRate * 4;
             if (!File.ReadAllBytes(path).SequenceEqual(original))
                 return false;
-            return action == "failed"
-                ? final.LastResult < 0 && reports[0].IsError && reports[0].Text.Contains("WAV export failed:")
-                : final.LastResult == 1 && !reports[0].IsError && reports[0].Text.Contains("first.wav was cancelled");
+            if (final.LastResult < 0)
+                return !cancel && final.LastResult == -93 && reports[0].IsError && reports[0].Text.Contains("WAV export failed:");
+            return action != "failed" && final.LastResult == 1 && !reports[0].IsError
+                && reports[0].Text.Contains("first.wav was cancelled");
         });
 
         foreach (string action in new[] { "drop", "shuffle", "direct", "later batch" })
